@@ -6,7 +6,7 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 
 首发验证设备为 FakePod Nano Pro（ESP32-S31，460×460 CO5300），保留 ESP32-S3 Zephyr 和 ESP32-P4 ESP-IDF 原有平台支持。
 
-> 当前版本已实现固件内 FLUX / Probe 静态主题切换及压力诊断。外部桌面、APP View 分包、自动下载和主题商城属于 v0.5.1 后续开发目标，尚未实现。
+> 当前版本已实现固件内 FLUX / Probe 静态主题切换及压力诊断。外部桌面、APP View 分包、自动下载和主题商城属于 v0.5.2 后续开发目标，尚未实现。
 
 ## 系统架构
 
@@ -33,7 +33,7 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
                  现有 HAL / BSP
 ```
 
-主题不仅是换色。手绘/涂鸦、黏土拟态、像素、蒸汽波等风格可以拥有独立桌面和适配 APP 的独立布局、控件、动画及导航。具体首个外部主题风格待选择。
+主题不仅是换色。手绘/涂鸦、黏土拟态、像素、蒸汽波等风格拥有独立桌面和一套全 APP 共用的通用 UI 皮肤。普通 APP 保留自己的页面布局，只需接入一次 Prism UI 公共组件 API，按钮、图标、背景、卡片、滑块、开关、字体角色及导航等就会随主题变化。少数需要完全不同布局、动画或交互的 APP，才额外制作独立 View。
 
 ## 独立主题与 APP 分包（计划）
 
@@ -41,17 +41,17 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 | --- | --- |
 | APP | 功能逻辑与默认界面；保留原 .ast 安装兼容 |
 | Theme | 可下载桌面主题及资源，提供建议字体/提示音、View 依赖提示 |
-| View | 绑定 Theme ID + APP ID + View API 的独立 APP 表现层 |
+| UI Theme | Theme 包内的全局通用组件皮肤，所有已适配 APP 共用 |\n| APP Override | 可选的 APP 专属图标、背景及局部资源覆盖 |\n| View | 可选的 L3 独立 APP 表现层，绑定 Theme ID + APP ID + View API |
 | Font / Sound | 可独立选择及更新的字体、提示音 |
 | Asset | 按需共享图标、图片及动画，不要求单独包框架 |
 
-例如 HiFi 的播放、索引、歌单、歌词、封面数据及频谱查询由同一 Core 提供；不同 View 可以实现完全不同的播放器布局。独立主题包与 View 包的目标是无需为每个主题重新编译 APP。现有旧 APP 不需要强制升级。
+普通 APP 只需接入一次 Prism UI，即可共用所有主题的通用组件皮肤，无需每个主题都制作专属 APP View。HiFi 的播放、索引、歌单、歌词、封面及频谱仍由同一 Core 提供；它可以进一步提供可选 L3 View，实现完全不同的播放器布局。旧 APP 无需强制升级。
 
-用户选择服务器主题后，设备下载并验证核心桌面包，按本机已安装 APP、Theme ID、APP ID、接口版本和硬件能力补齐兼容 View。无需下载未安装 APP 的适配包；没有匹配、下载失败或版本不兼容则使用 APP 自带 View。前台 APP 不热替换 View，下次启动采用新的匹配。断网、缺卡、主题损坏时内置 FLUX 仍作为救援桌面。下载不阻塞 UI，不抢占后台音乐资源。
+用户选择服务器主题后，设备下载并验证核心桌面包，按本机已安装 APP 下载主题 L1 通用组件资源，以及可选 L2 专属覆盖和 L3 View。无需为每个 APP 下载独立 View；没有 L2 时使用通用 L1，没有兼容 L3 时保留 APP 原布局，未接入 Prism UI 的旧 APP 使用自带界面。前台 APP 不热替换 View，下次启动采用新的匹配。断网、缺卡、主题损坏时内置 FLUX 仍作为救援桌面。下载不阻塞 UI，不抢占后台音乐资源。
 
 外部桌面与 View 的执行方式（候选 WAMR AOT 或受限布局）须先通过技术验证；尚未确定二进制格式，不假定独立 AOT 模块可以共享 C 指针或线性内存。所有可执行分包必须校验可信来源、权限、版本及资源完整性。
 
-## 多仓库工程与 Aster 复用
+## APP 通用主题适配原则\n\n采用三级模型：**L1 通用主题组件（普通 APP 首选）→ L2 APP 专属资源覆盖（可选）→ L3 独立 APP View（高级可选）**。主题包提供统一按钮、图标、背景、字体角色、卡片、列表、滑块、开关、导航、对话框和进度等组件皮肤。APP 保留自己的页面布局和业务逻辑，只通过 prism-sdk 的语义组件 API 使用当前主题。prism-themes 管理全局皮肤、可选 APP 覆盖和少量 L3 View；prism-apps 不需要为每套主题重复制作完整界面。HiFi 可作为 L3 高级适配示例。详细接口、资源组织、回退和验收见开发计划第 5.1、14 章。\n\n## 多仓库工程与 Aster 复用
 
 | 仓库 | 职责 | 来源/状态 |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 | [prism-sdk](https://github.com/a505283042/prism-sdk) | SDK、编译、打包、部署及契约副本 | 待继承 [aster-sdk](https://github.com/a505283042/aster-sdk) |
 | [prism-apps](https://github.com/a505283042/prism-apps) | APP Core、默认 View、AppStore、StoreServer | 待继承 [aster-apps](https://github.com/a505283042/aster-apps) |
 | prism-sim（拟新增） | 原生桌面与 WASM 模拟、预览、截图及录屏 | 待继承 [aster-sim](https://github.com/a505283042/aster-sim) |
-| [prism-themes](https://github.com/a505283042/prism-themes) | 桌面主题、APP View、图标、动画及提示音 | 待初始化 |
+| [prism-themes](https://github.com/a505283042/prism-themes) | 桌面主题、全局通用 UI 皮肤、可选 APP 覆盖及独立 View、图标、动画及提示音 | 待初始化 |
 | [prism-fonts](https://github.com/a505283042/prism-fonts) | 字体源、cpfont 转换、字形集合及许可 | 待初始化 |
 | [prism-releases](https://github.com/a505283042/prism-releases) | 统一资源索引、版本、签名及发布产物 | 待初始化 |
 
@@ -81,9 +81,9 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 | P1.3.3 | 外部 Theme / APP View 分包架构设计 | 待开发 |
 | P1.4.1 | 外部桌面运行技术验证 | 待开发 |
 | P1.4.2 | 本地主题包解析、注册、选择及卸载 | 待开发 |
-| P1.4.3 | 第二套正式可安装主题 | 待开发 |
+| P1.4.3 | 第二套正式可安装主题（含全局 UI 皮肤） | 待开发 |\n| P1.4.4 | Prism UI 公共组件库 | 待开发 |\n| P1.4.5 | 普通 APP 通用主题适配验证 | 待开发 |
 | P1.5.1 | HiFi Core / 默认 View 分离 | 待开发 |
-| P1.5.2 | 版本化 APP View 接口 | 待开发 |
+| P1.5.2 | 可选 L3 版本化 APP View 接口 | 待开发 |
 | P1.5.3 | 外部 View 加载与 ID 绑定 | 待开发 |
 | P1.5.4 | 默认回退及独立 HiFi 主题 View | 待开发 |
 | P2 | 独立字体包 | 待开发 |
