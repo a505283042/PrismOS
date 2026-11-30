@@ -252,10 +252,10 @@ e. 按实际需要将 FLUX KV 中全局字段与主题私有字段分离，旧�
 - 首先用测试布局或故障注入验证 mount/hide 及失败回退，再引入正式第二主题。
 通过条件：切换事务、输入释放、重复请求、失败恢复和重启恢复正确；无额外 UI 任务或常驻帧缓冲。
 
-### P1.3.3.0：多仓库工程初始化与 Aster 继承（下一阶段）
+### P1.3.3.0：多仓库工程初始化与 Aster 继承（进行中，0a 已验收）
 不在本阶段实现新主题 ABI 或迁移运行时。按照第 13 章的仓库职责及基线，逐项完成：
-- P1.3.3.0a：完整继承 aster-sdk 至 prism-sdk，保留 Git 历史、工具链、公开 ABI、导入/导出工具、测试与许可；先验证原 CLI 和构建路径，不全面改名。
-- P1.3.3.0b：完整继承 aster-apps 至 prism-apps，保留 APP ID、源码、素材、商城、StoreServer、测试及第三方许可；暂不重构 HiFi Core/View。
+- P1.3.3.0a（已完成，2026-12-01）：完整继承 aster-sdk 至 prism-sdk，保留 Git 历史、工具链、公开 ABI、导入/导出工具、测试与许可；原 CLI、构建路径及 S31 Hello AOT 已验收，不全面改名。基准及验收证据见 13.6。
+- P1.3.3.0b（下一步，待开始）：完整继承 aster-apps 至 prism-apps，保留 APP ID、源码、素材、商城、StoreServer、测试及第三方许可；暂不重构 HiFi Core/View。
 - P1.3.3.0c：创建 prism-sim 并继承 aster-sim，保留原生 C/LVGL 桌面和 Node/WASM 模拟方式；接入 PrismOS Shell 源码及 S31 460×460 设备配置，验证原桌面、APP 启停与虚拟 SD。S31 媒体/蓝牙模拟能力不得虚报。
 - P1.3.3.0d：初始化 prism-fonts、prism-themes、prism-releases 的 README、职责、目录说明及许可记录；本阶段不机械移动固件字体、不提前发布或部署服务器。
 - P1.3.3.0e：整理跨仓库路径和固定版本、CI 检出及契约同步；检查旧发布工作流和目标地址，未完成 PrismOS 独立配置前保持发布禁用，不向 Aster 源仓库或原公共资源源推送。
@@ -476,14 +476,14 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 | 仓库 | 来源 | 职责 | 当前状态 |
 |---|---|---|---|
 | [PrismOS](https://github.com/a505283042/PrismOS) | aster-firmware | 固件、HAL/BSP、WAMR、Shell、内置 FLUX、资源加载安装及权威系统 ABI | 已继承 |
-| [prism-sdk](https://github.com/a505283042/prism-sdk) | aster-sdk | SDK 头文件及契约导出副本、编译/打包/部署、主题和 View 模板 | 空仓库，待继承 |
+| [prism-sdk](https://github.com/a505283042/prism-sdk) | aster-sdk | SDK 头文件及契约导出副本、编译/打包/部署、主题和 View 模板 | 已继承，0a 基础验收通过；固定基准 `33df68f`（见 13.6） |
 | [prism-apps](https://github.com/a505283042/prism-apps) | aster-apps | APP Core、自带默认 View、应用源码/资源、AppStore、StoreServer 及测试 | 空仓库，待继承 |
 | prism-sim | aster-sim | 桌面 UI 与 WASM 模拟器、虚拟 SD、预览、回放、截图与录屏 | 拟新增，尚未创建或验证存在 |
 | [prism-themes](https://github.com/a505283042/prism-themes) | 新主题工程 | 桌面 Theme、全局 L1 组件皮肤、可选 L2 APP 覆盖、可选 L3 View、图标/动画/提示音 | 空仓库，待初始化 |
 | [prism-fonts](https://github.com/a505283042/prism-fonts) | 固件既有字体资源及工具 | 字体家族、字形集合、cpfont 生成、许可与预览 | 空仓库，待初始化 |
 | [prism-releases](https://github.com/a505283042/prism-releases) | 继承 SDK/APPS 静态分发工具 | 发布配置、版本目录、资源索引、兼容矩阵、构建产物及签名清单 | 空仓库，待初始化 |
 
-状态来自此前 GitHub 仓库检查，不代表已完成迁移。本计划只规定后续工作，不增加额外 prism-views/prism-sounds/服务器源码仓库。
+状态以各阶段实际验收记录为准；prism-sdk 已于 2026-12-01 完成 0a 基础迁移验收，其余仓库尚未在本次更新中重新核验。本计划只规定后续工作，不增加额外 prism-views/prism-sounds/服务器源码仓库。
 
 ### 13.2 已核对的继承来源
 
@@ -515,6 +515,26 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 
 开发流程：PrismOS 定义并实现契约 → prism-sdk 导入固定版本 → prism-apps / prism-themes / prism-fonts 生成包 → prism-sim 主机预览与自动化 → S31 真机回归 → prism-releases 校验、签名及发布。每阶段记录各仓库提交及构建标识，只有匹配的组合才标为通过。保留原始迁移提交与已验证组合，独立回退，不要求一次跨仓库大改。P1.3.3.0 仅初始化和兼容基线，P1.3.3/P1.4.1 才决定外部模块实际执行方式，P4 才启用新资源发布与下载。
 
+
+### 13.6 P1.3.3.0a SDK 迁移验收记录（2026-12-01）
+
+**结论：0a 基础迁移验收通过，进入 0b；不代表 0f 跨仓库完整回归通过。** 固定来源为 aster-sdk `9e8d1e9fd1ed11d3fb94b12ddbb58fbb1976ce42`，Prism SDK 已验证基准为 [`33df68f8a76389a7398f453ed11015791341afca`](https://github.com/a505283042/prism-sdk/commit/33df68f8a76389a7398f453ed11015791341afca)。保留公开 ABI 4.5.0、aster_* 接口、原 APP ID 和安装路径；本次未修改固件。
+
+| 验收项目 | 实测结果 |
+|---|---|
+| Git 迁移及提交 | 完整继承上游历史；main 已推送，用户确认本地工作区干净 |
+| Windows 环境 | Python 3.13、MSYS2 UCRT64 GCC 16.2.0、WASI SDK 24.0 / Clang 18.1.2；原生 C 测试及 Hello WASM 构建通过 |
+| WSL2 Ubuntu 环境 | Ubuntu 26.04.1、GCC 15.2.0、Python 3.14.4；ASan、UBSan、POSIX 串口及 Pillow 测试通过 |
+| Linux 完整回归 | 134/134 通过，17.369 s，无失败、错误或跳过 |
+| GitHub CI | [运行 46458321391](https://github.com/a505283042/prism-sdk/actions/runs/46458321391)，success |
+| RISC-V AOT | WASI SDK 24.0、wamrc 2.4.3；Hello WASM 485 B、AOT 1752 B（Target 2）、AST 2676 B，3 个导入均可解析 |
+| S31 真机 | 用户实测串口传输 2676 B、安装及启动成功、AOT ready、收到帧回调、生命周期通过、退出 result=0；未记录本次固件精确提交号 |
+
+本次 SDK 提交仅涉及三处：`lib/aster/aster_text.h` 复用统一 libc 声明以解决 Windows LLP64 类型冲突；`contract/lock.json` 同步上游新增 JPEG V2 头文件哈希（仅修复锁定一致性，不代表固件 V2 功能已验收）；`tests/test_portable_release.py` 使用无序计数比较验证目标文件集合，不削弱覆盖。
+
+环境复现：Windows 保留原生 WASI SDK；Linux 将 Git 中的 WASI 工具链通过 `git archive HEAD toolchain/wasi-sdk-24.0-x86_64-linux` 提取到 WSL 原生文件系统，通过 `ASTER_WASI_SDK` 指定路径，避免 Windows `core.symlinks=false` 将 clang 链接检出为文本。AOT 使用继承的 Linux `toolchain/wamrc`，通过 `ASTER_WAMRC` 指定。使用 SDK 自带 requirements.txt 和 requirements-assets.txt 安装依赖；Linux 执行 `python -m unittest discover -s tests -v`，再执行 `python tools/build.py apps/hello --target riscv --aot`。Windows 以 `py -3.13 tools/deploy.py dist/riscv/aster.hello.ast --target riscv --port auto --run` 完成真机部署。当前 Windows GCC 无 ASan/UBSan 运行库，相关测试由 Linux 执行，不删除 Sanitizer 参数或降低测试要求。
+
+待验证及回退：运行时仍有既有警告 `Cannot override max memory with value greater than module max memory`，本次 Hello 正常结束，暂不修改 WAMR 内存机制。Hello 未覆盖 JPEG V2、复杂图形、音频、后台播放、大型 APP 内存和模拟器；上述功能及固件精确提交/契约组合留待 0e/0f 记录与验收。Windows 与 Linux Hello WASM 体积不同，原因及字节级可复现性尚未核实。保留原继承提交与已验证 SDK 基准，后续依赖绑定在 0e 完成；如发生回归，优先回退依赖至 `33df68f`，不得修改原 Aster 仓库。下一步为 0b APP 仓库迁移，不提前重构 HiFi Core/View。
 
 ## 14. 通用 APP 主题组件与独立 View 的边界（v0.5.2）
 
