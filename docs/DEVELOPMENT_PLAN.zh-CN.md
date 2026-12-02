@@ -255,7 +255,7 @@ e. 按实际需要将 FLUX KV 中全局字段与主题私有字段分离，旧�
 ### P1.3.3.0：多仓库工程初始化与 Aster 继承（进行中，0a 已验收）
 不在本阶段实现新主题 ABI 或迁移运行时。按照第 13 章的仓库职责及基线，逐项完成：
 - P1.3.3.0a（已完成，2026-12-01）：完整继承 aster-sdk 至 prism-sdk，保留 Git 历史、工具链、公开 ABI、导入/导出工具、测试与许可；原 CLI、构建路径及 S31 Hello AOT 已验收，不全面改名。基准及验收证据见 13.6。
-- P1.3.3.0b（下一步，待开始）：完整继承 aster-apps 至 prism-apps，保留 APP ID、源码、素材、商城、StoreServer、测试及第三方许可；暂不重构 HiFi Core/View。
+- P1.3.3.0b（进行中，2026-12-02）：已完成 aster-apps Git 镜像、prism-apps 工作树恢复、HiFiPlayer RISC-V AOT 构建/包校验及 22 项 HiFiPlayer 主机测试；S31 已安装并启动 HiFiPlayer，AOT ready，动态歌词字体恢复。当前继续 work/0b-sdk-path-binding，完成跨仓库 SDK/固件路径绑定和其余 APP/工具回归；尚未将 0b 标记为整体完成。详细证据及 SD 卡事件见 13.7。
 - P1.3.3.0c：创建 prism-sim 并继承 aster-sim，保留原生 C/LVGL 桌面和 Node/WASM 模拟方式；接入 PrismOS Shell 源码及 S31 460×460 设备配置，验证原桌面、APP 启停与虚拟 SD。S31 媒体/蓝牙模拟能力不得虚报。
 - P1.3.3.0d：初始化 prism-fonts、prism-themes、prism-releases 的 README、职责、目录说明及许可记录；本阶段不机械移动固件字体、不提前发布或部署服务器。
 - P1.3.3.0e：整理跨仓库路径和固定版本、CI 检出及契约同步；检查旧发布工作流和目标地址，未完成 PrismOS 独立配置前保持发布禁用，不向 Aster 源仓库或原公共资源源推送。
@@ -477,7 +477,7 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 |---|---|---|---|
 | [PrismOS](https://github.com/a505283042/PrismOS) | aster-firmware | 固件、HAL/BSP、WAMR、Shell、内置 FLUX、资源加载安装及权威系统 ABI | 已继承 |
 | [prism-sdk](https://github.com/a505283042/prism-sdk) | aster-sdk | SDK 头文件及契约导出副本、编译/打包/部署、主题和 View 模板 | 已继承，0a 基础验收通过；固定基准 `33df68f`（见 13.6） |
-| [prism-apps](https://github.com/a505283042/prism-apps) | aster-apps | APP Core、自带默认 View、应用源码/资源、AppStore、StoreServer 及测试 | 空仓库，待继承 |
+| [prism-apps](https://github.com/a505283042/prism-apps) | aster-apps | APP Core、自带默认 View、应用源码/资源、AppStore、StoreServer 及测试 | 已完成 Git 镜像及工作树恢复；0b 路径绑定与全仓库回归进行中（2026-12-02，见 13.7） |
 | prism-sim | aster-sim | 桌面 UI 与 WASM 模拟器、虚拟 SD、预览、回放、截图与录屏 | 拟新增，尚未创建或验证存在 |
 | [prism-themes](https://github.com/a505283042/prism-themes) | 新主题工程 | 桌面 Theme、全局 L1 组件皮肤、可选 L2 APP 覆盖、可选 L3 View、图标/动画/提示音 | 空仓库，待初始化 |
 | [prism-fonts](https://github.com/a505283042/prism-fonts) | 固件既有字体资源及工具 | 字体家族、字形集合、cpfont 生成、许可与预览 | 空仓库，待初始化 |
@@ -576,3 +576,51 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 4. L3 View 仅用于 HiFi 等高级示例；卸载/损坏/接口不兼容时回退原 APP 默认 View。
 5. 主题切换不增加每 APP 一套全屏缓冲，不引入额外 UI 所有者；缓存可释放，后台音乐无新增可归因断音。
 6. 旧 APP、未接入 Prism UI 的 APP 仍使用原界面，系统及首次开机流程不受影响。
+
+
+### 13.7 P1.3.3.0b 继承进度与 SD 卡字体恢复记录（2026-12-02）
+
+**阶段状态：P1.3.3.0b 进行中；本节记录已验证事实，不代表整个 0b 验收完成。**
+
+#### a. prism-apps Git 继承与工作树
+
+- 来源仓库 aster-apps 的固定 main 基线：`f0f217f3428d086071fd0574446f7220f8e09d3b`。目标仓库 `a505283042/prism-apps` 的 `main` 已核对为同一提交。
+- Git 镜像共检查 8,049 个对象；`git fsck --full` 完成，无对象损坏。保留 `main`、`feat/hifi-cover-audio-priority-20261123` 两个分支及两个 archive 标签。源仓库的 `refs/pull/*` 属于 GitHub 隐藏引用，目标仓库拒绝推送是平台限制，不视为普通分支/标签迁移失败；不尝试覆盖 GitHub 隐藏引用。
+- 已从本地镜像恢复工作树至 `D:/ESP32/prism-apps`，并设置 origin 为 `git@github.com:a505283042/prism-apps.git`。当前开发分支为 `work/0b-sdk-path-binding`，跟踪 `origin/work/0b-sdk-path-binding`；此前检查工作区干净。
+- 采用同级仓库布局：`D:/ESP32/PrismOS`、`D:/ESP32/prism-sdk`、`D:/ESP32/prism-apps`。WSL2 中 SDK 环境已通过 `source /mnt/d/ESP32/prism-sdk/env.sh` 激活，`aster doctor` 报告 Python、serial、cryptography、clang、wamrc 正常，支持 riscv/xtensa。
+
+#### b. HiFiPlayer 构建与设备验证
+
+| 项目 | 已取得证据 |
+|---|---|
+| SDK 依赖定位 | 构建环境变量 `ASTER_SDK=/mnt/d/ESP32/prism-sdk` |
+| HiFiPlayer 构建 | `aster build HiFiPlayer --target riscv --aot` 成功；版本 `0.5.0-alpha.10` |
+| ASTR 包 | `HiFiPlayer/dist/riscv/aster.hifi.ast`，1,063,532 bytes；RISC-V AOT Target 2 |
+| 离线校验 | `aster verify` 通过；31 个 `aster_*` 与 4 个 libc-builtin 导入均可解析 |
+| HiFiPlayer 主机测试 | 22 passed（0.42 s） |
+| S31 真机部署 | COM3 串口传输完成；安装成功、APP start 成功，日志显示 AOT ready、HiFi catalog scan start、HiFi home ready |
+| 当前限制 | 上述证据验证了 HiFiPlayer 单个 APP 的构建、安装和启动，不等于 prism-apps 全部 APP、商城发布链或 0b 全阶段回归完成 |
+
+#### c. SD 卡 FAT32 修复及动态歌词字体恢复
+
+本次设备维护事件已解决，记录如下：
+
+1. Windows 对 F:（FAT32）执行只读 CHKDSK 时发现 `\\aster\\shared` 第一个分配单元无效，并提示存在可修复的文件系统错误。
+2. 随后执行 `chkdsk F: /f`，选择将丢失链转换为文件后，Windows 报告“已更正文件系统。无需采取进一步操作”。修复前后文件/文件夹计数变化，故该盘曾存在目录/FAT 分配信息不一致。
+3. 从 `prism-apps/HiFiPlayer/text` 将两个字体文件复制到 `F:/aster/shared/hifi/fonts`，并完成源/目标 SHA-256 一致性校验：
+
+| 字体 | 文件大小 | SHA-256 | 结果 |
+|---|---:|---|---|
+| `paper-serif.bin` | 2,518,748 bytes | `454CC2E3B7B5B2510B16FE4D46159A3109282485BF71FB68F52E48969772391F` | 通过 |
+| `paper-bold.bin` | 1,766,506 bytes | `5311EE34EEAF3446EC205007C2BCB475943DAC7E7BA989AE7603F6E03A4B55B7` | 通过 |
+
+4. 用户在 S31 真机确认 HiFiPlayer 动态歌词字体已恢复正常。字体恢复故障关闭。
+
+**根因状态：未确认。** USB MSC 与固件 FATFS 并发访问是需要检查的风险假设，不得仅凭本次 CHKDSK 结果断言为根因。后续存储层任务记录为 **SD Storage Ownership & USB MSC Safety**：核对 USB MSC 启停时 FATFS 的卸载/挂载与访问锁；MSC 活跃期间禁止固件文件系统并发读写；异常断开后验证重新挂载与文件系统一致性。此项作为后续独立整改/回归，不阻塞当前恢复后的 HiFiPlayer 使用。
+
+#### d. 回到 0b 主线的下一步
+
+- 继续当前 `work/0b-sdk-path-binding` 分支；先检查 prism-apps 与 prism-sdk 的分支、工作区和未提交差异，再完成 SDK/固件依赖路径绑定，不切换回旧 Aster 路径。
+- 核对 `tools/build-market.py`、`tools/prepare-publication.py` 及各 APP 构建脚本对 SDK、固件和资源仓库根目录的默认定位；使用显式参数/环境变量或仓库布局配置，避免硬编码某台机器的绝对路径。
+- 对可构建 APP 逐项执行构建/校验及现有测试；保留第三方许可证、NOTICE、素材来源和原 APP ID。尚未验证的 APP、工具链和发布流程逐项标为未验证。
+- 只有在路径绑定、全仓库回归、Git 历史/标签/工作流核对完成后，才将 P1.3.3.0b 标记为通过；随后进入 0c，不提前重构 HiFi Core/View。
