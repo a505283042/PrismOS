@@ -620,7 +620,7 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 
 #### d. 回到 0b 主线的下一步
 
-- 继续当前 `work/0b-sdk-path-binding` 分支；先检查 prism-apps 与 prism-sdk 的分支、工作区和未提交差异，再完成 SDK/固件依赖路径绑定，不切换回旧 Aster 路径。
+- 当前 `work/0b-sdk-path-binding` 相对 `prism-apps/main` 超前 8 个提交、无落后提交；GitHub 比较显示改动集中于 `AppStore/tools/build.py`、`OpenTyrian/tools/build.py`、`tools/build-market.py`、`tools/prepare-publication.py` 和 `docs/market-apps.zh-CN.md`。下一步逐文件审查路径解析及回退行为，再检查 prism-sdk/PrismOS 依赖绑定和测试；不切换回旧 Aster 路径。
 - 核对 `tools/build-market.py`、`tools/prepare-publication.py` 及各 APP 构建脚本对 SDK、固件和资源仓库根目录的默认定位；使用显式参数/环境变量或仓库布局配置，避免硬编码某台机器的绝对路径。
 - 对可构建 APP 逐项执行构建/校验及现有测试；保留第三方许可证、NOTICE、素材来源和原 APP ID。尚未验证的 APP、工具链和发布流程逐项标为未验证。
 - 只有在路径绑定、全仓库回归、Git 历史/标签/工作流核对完成后，才将 P1.3.3.0b 标记为通过；随后进入 0c，不提前重构 HiFi Core/View。
