@@ -624,3 +624,53 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 - 核对 `tools/build-market.py`、`tools/prepare-publication.py` 及各 APP 构建脚本对 SDK、固件和资源仓库根目录的默认定位；使用显式参数/环境变量或仓库布局配置，避免硬编码某台机器的绝对路径。
 - 对可构建 APP 逐项执行构建/校验及现有测试；保留第三方许可证、NOTICE、素材来源和原 APP ID。尚未验证的 APP、工具链和发布流程逐项标为未验证。
 - 只有在路径绑定、全仓库回归、Git 历史/标签/工作流核对完成后，才将 P1.3.3.0b 标记为通过；随后进入 0c，不提前重构 HiFi Core/View。
+
+
+### 13.8 P1.3.3.0b 范围收敛与 SDK 路径审计（2026-12-03）
+
+**阶段状态：P1.3.3.0b 继续进行；本次明确收敛验收范围，并完成首轮远程源码审计。尚未标记 0b 通过。**
+
+#### a. 范围调整（用户确认）
+
+P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验证应用开发基础链路；**不要求现阶段将仓库内全部 APP 移植或编译通过**。游戏类 APP 的引擎移植、第三方依赖准备和专项构建，延后至实际制作/适配对应游戏 APP 时开展。
+
+当前保留的代表性验证对象：
+- **HiFiPlayer**：复杂现有 APP 回归基准；已在本节前的 13.7(b) 记录 RISC-V AOT 构建、ASTR 校验、22 项主机测试及 S31 安装启动证据。后续路径清理后需复验。
+- **Hello**：使用 prism-sdk 自带示例，验证 SDK 基础 WASM/AOT/ASTR 工具链；不将其误记为 prism-apps 内的 APP。
+- **TouchTest**：验证应用层触摸接口和基础 APP 构建/部署链路；先检查其 README 与构建入口的 SDK 路径，不要求当前开展多板完整触摸验收。
+
+明确暂缓：OpenTyrian、OpenOMF、OutRun、PixelWheels、GoldMiner、PAL 等游戏/大型移植项目的完整构建与第三方依赖下载。不得因这些项目尚未构建而判定 0b 失败；也不得将其未验证状态写成通过。
+
+#### b. 当前远程分支身份
+
+- 仓库：`a505283042/prism-apps`。
+- 工作分支：`work/0b-sdk-path-binding`，远程 HEAD：`486e9b710c2cacfec3807047f2551101c753e8ac`（2026-12-03，提交说明：`fix(opentyrian): honor proxy environment during dependency downloads`）。
+- 相对 `prism-apps/main`（`f0f217f3428d086071fd0574446f7220f8e09d3b`）：ahead 12、behind 0。此前已知的 12 项提交改动涉及 AppStore、OpenTyrian、商城构建/发布脚本及商城构建文档；当前分支仍是独立工作分支，不代表已合并 main。
+
+#### c. 首轮 SDK/固件路径审计（以该分支远程源码为准）
+
+已确认的现状：
+- `tools/build-market.py`、`AppStore/tools/build.py`、`OpenTyrian/tools/build.py` 已优先解析同级 `prism-sdk`，但仍保留同级 `aster-sdk` 回退。
+- `tools/prepare-publication.py` 已优先解析同级 `prism-sdk` 和 `PrismOS`，但仍保留 `aster-sdk` 与 `aster-firmware` 回退。
+- `GoldMiner/tools/build.py` 与 `PAL/tools/build.py` 的默认 SDK 路径仍直接指向同级 `aster-sdk`，需修正。
+- `OpenTyrian/tools/prepare.py` 仍以 `ASTER_SDK`、同级 SDK 路径和 `ASTER_WASI_SDK` 定位依赖准备工具；该游戏依赖准备流程本轮不作为构建验收项，避免为完成 0b 而继续下载大型游戏依赖。
+- `TouchTest/README.md` 仍使用 `../../aster-sdk/tools/aster.py` 和 `../../aster-sdk/tools/deploy.py`。
+- `HiFiPlayer/README.md` 含多处开发机绝对路径 `D:\ESP32\aster-sdk-4.5.0\env.ps1`；其中固件仓库/历史来源的 `aster-firmware` 说明不等同于 SDK 路径，须按语义分别处理，不做机械全局替换。
+
+路径绑定修正原则：
+1. SDK 解析优先级统一为显式 `--sdk` → `ASTER_SDK` → 同级 `prism-sdk`；不得静默回退至旧的同级 `aster-sdk`，避免误用旧 SDK。
+2. 固件仓库解析优先级统一为显式 `--firmware` → `ASTER_FIRMWARE` → 同级 `PrismOS`；不得静默回退至旧的同级 `aster-firmware`。
+3. 保留 SDK 当前实际使用的 `aster` CLI、`ASTER_SDK` / `ASTER_FIRMWARE` 环境变量名、ABI 4.5.0、`aster_*` 接口、APP ID 与安装路径；本阶段只统一路径解析，不进行 API/ABI 改名或 APP 业务逻辑重构。
+4. 文档使用可迁移的相对路径、环境变量或 SDK 激活方式，不保留指向个人机器旧 Aster SDK 安装目录的操作示例。
+5. 不修改第三方上游源码、许可证、素材或游戏引擎实现；不为暂缓的游戏 APP 下载/构建第三方依赖。
+
+#### d. 本轮执行顺序与验收边界
+
+1. 修正并测试通用商城构建/发布入口及 GoldMiner、PAL 等仍指向旧 SDK 的路径解析；清除无意的旧 Aster SDK/固件默认回退。
+2. 更新 TouchTest、HiFiPlayer 和商城构建文档中的旧 SDK 路径示例；保留明确标注的上游来源、固件历史分支及 ABI 兼容说明。
+3. 对路径解析建立主机单元测试，覆盖显式参数、环境变量、同级 Prism 仓库默认路径、缺失路径时报错，以及不会选中旧 Aster 同级目录。
+4. 运行 Python 语法检查及相关路径/构建脚本测试；再以 HiFiPlayer 为主 APP 做 RISC-V AOT 构建、`aster verify` 和必要的真机安装启动回归。Hello 继续使用 prism-sdk 自带示例验证。
+5. TouchTest 按当前可用目标执行基础构建与接口校验；实机触摸专项结果单独记录，不将其扩大为所有板型验收。
+6. 对未纳入本轮的游戏 APP 仅做路径静态审计并标记“暂缓/未构建”，不运行会触发大型依赖下载的 prepare/build 流程。
+
+**0b 通过条件：** Prism Apps 的基础 SDK/固件路径解析明确且可测试；不再因同级旧 Aster SDK 目录存在而误选旧 SDK；HiFiPlayer 代表性构建与校验回归通过；Hello 工具链验证通过；TouchTest 基础构建链路可复现；相关文档和本节日志同步。全仓库所有游戏 APP 编译、游戏资源准备、商城完整发布、跨板真机测试均不属于本轮必要条件，后续按项目需要独立验收。
