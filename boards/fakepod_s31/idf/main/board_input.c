@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "board_input.h"
 #include "board_pins.h"
+#include "cst820_frame.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
@@ -191,22 +192,25 @@ esp_err_t fakepod_input_init(void)
     return err;
 }
 
-int fakepod_touch_read(uint32_t *x, uint32_t *y)
+int fakepod_touch_frame(aster_idf_touch_point_t points[ASTER_IDF_MAX_TOUCH])
 {
     if (!touch)
         return -1;
-    uint8_t reg = 0x02, data[5];
-    if (i2c_master_transmit_receive(touch, &reg, 1, data, sizeof(data), 30) != ESP_OK)
+    uint8_t raw[13];
+    if (read_register(touch, 0x00, raw, sizeof(raw)) != ESP_OK)
         return -1;
-    if (!(data[0] & 0x0f))
-        return 0;
-    uint32_t px = ((data[1] & 0x0f) << 8) | data[2], py = ((data[3] & 0x0f) << 8) | data[4];
-    if (px >= FP_LCD_WIDTH || py >= FP_LCD_HEIGHT)
+    cst820_point_t decoded[2] = {0};
+    int mask = cst820_decode_frame(raw, FP_LCD_WIDTH, FP_LCD_HEIGHT, decoded);
+    if (mask < 0)
         return -1;
-    *x = px;
-    *y = py;
-    return 1;
+    for (unsigned slot = 0; slot < 2; slot++)
+        if (mask & (1 << slot)) {
+            points[slot].x = decoded[slot].x;
+            points[slot].y = decoded[slot].y;
+        }
+    return mask;
 }
+
 
 /* Read-only AXP2101 telemetry: STATUS1 0x00, STATUS2 0x01, SOC 0xa4.
  * Register semantics cross-checked against XPowersLib AXP2101 implementation.

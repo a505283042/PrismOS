@@ -41,8 +41,8 @@ void app_main(void)
                                .height = FP_LCD_HEIGHT,
                                .present = fakepod_lcd_present,
                                .imu_read = fakepod_imu_read,
-                               .touch = touch == ESP_OK ? fakepod_touch_read : NULL,
-                               .max_touch_points = 1,
+                               .touch_frame = touch == ESP_OK ? fakepod_touch_frame : NULL,
+                               .max_touch_points = 2,
                                .system_info = &identity,
                                .backlight = fakepod_lcd_brightness};
     aster_idf_set_io(&io);

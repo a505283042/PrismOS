@@ -1,6 +1,8 @@
 # FAKE POD NANO PRO S31 V1
 
-460×460 CO5300 AMOLED、CST820 单点触摸、ESP32-S31、16 MiB Flash 和 16 MiB PSRAM。设备标识 `fakepod-s31`，应用构建目标 `riscv`。此板使用独立的 ESP-IDF 6.1 环境。资料中的 GPIO 对应 V1 接线。
+460×460 CO5300 AMOLED、CST820 双点触摸、ESP32-S31、16 MiB Flash 和 16 MiB PSRAM。设备标识 `fakepod-s31`，应用构建目标 `riscv`。此板使用独立的 ESP-IDF 6.1 环境。资料中的 GPIO 对应 V1 接线。
+
+S31 实机原始 I²C 报文确认 `0x02` 的低四位可为 2；两个触点记录始于 `0x03` 和 `0x09`，Y 高字节的高四位是触点 ID。板级驱动按 ID 维持两个稳定槽位，并通过 `touch_frame` 上报。双指解析样例和松手重排样例见 `tests/test_cst820_frame.c`。
 
 ## 构建
 
