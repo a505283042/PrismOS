@@ -536,6 +536,35 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 
 待验证及回退：运行时仍有既有警告 `Cannot override max memory with value greater than module max memory`，本次 Hello 正常结束，暂不修改 WAMR 内存机制。Hello 未覆盖 JPEG V2、复杂图形、音频、后台播放、大型 APP 内存和模拟器；上述功能及固件精确提交/契约组合留待 0e/0f 记录与验收。Windows 与 Linux Hello WASM 体积不同，原因及字节级可复现性尚未核实。保留原继承提交与已验证 SDK 基准，后续依赖绑定在 0e 完成；如发生回归，优先回退依赖至 `33df68f`，不得修改原 Aster 仓库。下一步为 0b APP 仓库迁移，不提前重构 HiFi Core/View。
 
+### 13.9 P1.3.3.0c.3 Prism Sim API 差异审计（2026-12-05）
+
+**阶段结论：完成首轮 ABI 4.5.0 静态源码审计；尚未完成 S31 profile 实现或 0c.3 全部验收。** 审计基于 Prism Sim `work/0c-sdk-path-binding`，提交 `9a6d1c78c7ef7cc1164e58b1828c6d2b53704471`，以及 prism-sdk 固定契约提交 `cb12da0878bb51e969b0f6c587a7dbdba0082700`。详细兼容性矩阵及源码定位见 [Prism Sim ABI 4.5.0 兼容性审计](https://github.com/a505283042/prism-sim/blob/work/0c-sdk-path-binding/docs/PRISMOS-ABI-4.5-COMPATIBILITY.zh-CN.md)。
+
+#### a. 已确认的可用模拟范围
+
+- 基础 display/surface/GFX、RGB565 绘制、触摸/按键事件、timer/event、app sandbox FS/KV、IMU 回放及部分图片绘制均有宿主实现和对应主机测试，可用于 APP 逻辑与 ABI 调用回归。
+- 字体只有在提供 CPFONT v4 资源目录时才按固件字形/指标渲染；否则退回主机字体。图片 BMP/PNG/JPEG 走主机内存解码，不代表固件常数内存流式解码。
+- Wi-Fi、摄像头、音频输入、系统时间、后台音频、网络均属于配置夹具或主机替代模型，不能视为真实设备外设/实时行为。
+- 系统媒体播放器 imports 明确返回不支持；Bluetooth feature 不开放；Audio Stream 五个 imports 返回 -16；PSRAM feature 不开放。
+- 虚拟 FS/MemoryFS 不能验证 S31 FATFS、真实 SD、USB MSC ownership、拔卡、掉电或文件系统一致性。
+
+#### b. 发现的 S31 关键缺口
+
+1. 当前 Prism Sim 未定义 `fakepod-s31` 设备 profile。README 列出的既有完整 profile 为 P4C5 480×480 和立创 S3 240×320；CLI 的自定义分辨率仅改变画布尺寸，不能代表板级身份、能力位或外设行为。
+2. `src/graphics.js` 的 GFX frame staging 面积限制按 SOC 分支：非 P4 153600 pixels，P4 230400 pixels。S31 460×460 = 211600 pixels，会超过当前非 P4 限制。因此不能把 460×460 仅作为 resolution 参数就标记为 S31 支持，也不能伪装 P4 绕过限制。
+3. `aster_img_probe` 当前完整解码图片，和 SDK 头文件描述的 header-only probe 不一致；`aster_img_render` 当前没有设备专属 cover V2 快速路径。
+4. `aster_gfx_fonts_pending` 固定返回 0；没有提供固件 CPFONT 时的主机字体 fallback 不能作为像素级一致性验收。
+
+#### c. 后续实施边界
+
+- 先定义 S31 profile 的 board/soc/arch、460×460、方向、刷新/格式、触点数、feature map 与 graphics staging 预算；每项硬件事实必须来自 PrismOS 板级配置或明确标记待确认。
+- 为 460×460 GFX frame transaction 设计独立、可解释的预算和测试边界，不按像素面积简单放大而忽略宿主/guest 内存。
+- 固定与 PrismOS 同来源/哈希的 CPFONT 测试资源，补齐 image probe/render 差异测试；设备专属 V2 cover path 可以继续标记为 unsupported，不要求模拟器伪造硬件加速。
+- 对 Bluetooth、media-player、audio-stream、PSRAM、真实 Wi-Fi、SD/FATFS/USB MSC 明确显示 unsupported 或 fixture；不通过伪实现误导 APP 能力探测。
+- 分开记录三种验收：Prism Sim WASM 主机测试、PrismOS 固件构建、S31 真机验收。主机 PASS 不替代后两者。
+
+**本节状态：** API 差异首轮审计已记录；S31 profile、460×460 staging、字体/图像一致性和完整回归尚未实施。当前不修改 ABI 4.5.0，不新增 aster_* import，不宣称 0c.3 全阶段通过。
+
 ## 14. 通用 APP 主题组件与独立 View 的边界（v0.5.2）
 
 本章是 v0.5.2 的新增正式约束，优先于早期将每个 APP 都视为独立 View 分包的笼统表述。
