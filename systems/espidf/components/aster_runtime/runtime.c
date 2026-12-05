@@ -302,10 +302,8 @@ static int call(wasm_module_inst_t instance, wasm_exec_env_t env, const char *na
                 uint32_t *args)
 {
     wasm_function_inst_t function = wasm_runtime_lookup_function(instance, name);
-    if (!function) {
-        fprintf(stderr, "missing lifecycle export: %s\n", name);
-        return 0;
-    }
+    if (!function)
+        return 1; /* Optional lifecycle exports are no-ops. */
 #ifndef CONFIG_ASTER_APP_WATCHDOG_MS
 #define CONFIG_ASTER_APP_WATCHDOG_MS 2000
 #endif
@@ -539,6 +537,12 @@ static int run_wasm(const char *path, const char *id, uint32_t perms, unsigned f
     wasm_exec_env_t env = instance ? wasm_runtime_create_exec_env(instance, 65536) : NULL;
     if (!env) {
         fprintf(stderr, "runtime: %s\n", error);
+        goto cleanup;
+    }
+    /* The ABI requires init/event; start/pause/resume/stop/destroy are optional. */
+    if (!wasm_runtime_lookup_function(instance, "aster_app_init") ||
+        !wasm_runtime_lookup_function(instance, "aster_app_event")) {
+        fprintf(stderr, "runtime: app missing required aster_app_init/aster_app_event exports\n");
         goto cleanup;
     }
     if (!aster_idf_bind_main_aux_stack(env)) {
