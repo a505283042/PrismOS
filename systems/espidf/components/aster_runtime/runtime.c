@@ -434,81 +434,62 @@ static int run_wasm(const char *path, const char *id, uint32_t perms, unsigned f
     init.native_module_name = "env";
     init.native_symbols = symbols;
     init.n_native_symbols = sizeof(symbols) / sizeof(symbols[0]);
-    if (!wasm_runtime_full_init(&init)) {
-        free(bytes);
-        return 2;
-    }
+    /* Scope APP permissions even when WAMR setup fails before guest entry. */
+    bool runtime_initialized = false;
+    if (!wasm_runtime_full_init(&init))
+        goto init_failed;
+    runtime_initialized = true;
     uint32_t extra_count;
     NativeSymbol *extra = aster_idf_graphics_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
 #ifdef ESP_PLATFORM
     extra = aster_idf_file_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     extern NativeSymbol *aster_idf_app_symbols(uint32_t *);
     extra = aster_idf_app_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     extern NativeSymbol *aster_idf_image_symbols(uint32_t *);
     extra = aster_idf_image_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
 #ifndef ASTER_IDF_HOST_TEST
     extern NativeSymbol *aster_idf_wifi_symbols(uint32_t *);
     extra = aster_idf_wifi_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     extern NativeSymbol *aster_idf_network_symbols(uint32_t *);
     extra = aster_idf_network_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     extern NativeSymbol *aster_idf_audio_symbols(uint32_t *);
     extra = aster_idf_audio_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
 #endif
 #endif
     extra = aster_idf_timer_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     extern NativeSymbol *aster_idf_clock_symbols(uint32_t *);
     extra = aster_idf_clock_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     extern NativeSymbol *aster_idf_device_symbols(uint32_t *);
     extra = aster_idf_device_symbols(&extra_count);
     if (!wasm_runtime_register_natives("env", extra, extra_count)) {
-        wasm_runtime_destroy();
-        free(bytes);
-        return 2;
+        goto init_failed;
     }
     char error[256] = {0};
     bool aot_image = wasm_size >= 4 && !memcmp(wasm_bytes, "\0aot", 4);
@@ -739,13 +720,14 @@ cleanup:
     wasm_runtime_destroy();
     free(bytes);
     return result;
-#ifdef ESP_PLATFORM
 init_failed:
+#ifdef ESP_PLATFORM
     aster_idf_files_cleanup();
-    wasm_runtime_destroy();
+#endif
+    if (runtime_initialized)
+        wasm_runtime_destroy();
     free(bytes);
     return 2;
-#endif
 }
 
 int aster_idf_run_wasm(const char *path)
