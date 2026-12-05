@@ -565,6 +565,42 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 
 **本节状态：** API 差异首轮审计已记录；S31 profile、460×460 staging、字体/图像一致性和完整回归尚未实施。当前不修改 ABI 4.5.0，不新增 aster_* import，不宣称 0c.3 全阶段通过。
 
+### 13.10 P1.3.3.0c.3.2 FakePod S31 设备 Profile（2026-12-05）
+
+**阶段结论：standalone WASM host 的 S31 Profile 已实现，ABI 信息与 CLI 选择通过 CI；不代表桌面 Python/Qt launcher 已接入，也不代表 S31 真机验收。**
+
+实现仓库：`a505283042/prism-sim`  
+分支：`work/p1-3-3-0c3-s31-profile`  
+当前提交：`4a2929821d3c3d5ec4f36e35454801c6cfc0e91a`  
+ABI/SDK 固定基线：4.5.0 / `cb12da0878bb51e969b0f6c587a7dbdba0082700`  
+实现说明：[FakePod S31 设备 Profile](https://github.com/a505283042/prism-sim/blob/work/p1-3-3-0c3-s31-profile/docs/FAKEPOD-S31-DEVICE-PROFILE.zh-CN.md)；[ABI 4.5.0 差异审计更新](https://github.com/a505283042/prism-sim/blob/work/p1-3-3-0c3-s31-profile/docs/PRISMOS-ABI-4.5-COMPATIBILITY.zh-CN.md)。
+
+#### a. 已实现
+
+- 新增 `src/device-profiles.js`，注册 `generic` 与 `fakepod-s31` 两个 profile；保留 generic 原有 240×320 默认行为。
+- standalone CLI 新增 `--profile fakepod-s31`，默认 460×460；`--resolution` / `--width` / `--height` 只覆盖画布尺寸，不篡改 board/soc/arch 身份。
+- ABI `aster_system_get_info` 返回 platform=`esp-idf`、board=`fakepod-s31`、soc=`esp32-s31`、arch=3（RISC-V）；N16R8 容量元数据 external RAM=8 MiB、flash=16 MiB。
+- 未确认的 CPU 频率、核心数、internal SRAM、DPI 均返回 0；不把推测值写入 profile。
+- ABI display info 返回 460×460、RGB565、nominal refresh 60 Hz。CO5300、QSPI 80 MHz、TE 59.86 Hz 作为模拟器 profile metadata，不冒充 ABI 字段或真实时序。
+- Touch 当前以 2 点作为模拟输入 fixture，不宣称是物理触控 IC 最大触点数。
+- PSRAM 容量元数据与模拟能力分离：PSRAM feature bit 13 仍关闭，不提供虚构 allocator。
+- GFX frame staging 预算改为从 profile 读取；S31 暂保留 153600 pixels，460×460 完整事务仍拒绝，留待 0c.3.3 完成内存预算后调整。
+
+#### b. 自动化验收
+
+- 新增 `test/device-profiles.test.js`，覆盖 profile 注册、CLI 默认尺寸与显式覆盖、未知 profile 拒绝、ABI system/display/input 信息、N16R8 容量和未开放能力位，以及 generic 兼容性。
+- GitHub Actions：[运行 47501645154](https://github.com/a505283042/prism-sim/actions/runs/47501645154)，success；SDK contract check 通过，4 个 pinned SDK APP 构建通过，主机测试 127 项（109 pass、0 fail、18 skipped）。
+- 本轮早期中间提交曾因源码插入的转义换行造成 SyntaxError；已修复，最终通过的提交为 `74bd1b179fde2c38b7d13a4cc0327423cbfa975f`。最终 Profile 文档提交后 HEAD 为 `4a2929821d3c3d5ec4f36e35454801c6cfc0e91a`；文档变更不影响已通过的代码。
+
+#### c. 未完成与下一步
+
+- 桌面 Python/Qt launcher 使用独立 profile 路径，本次没有接入 `fakepod-s31`；本阶段只验收 standalone WASM host。
+- 不模拟 CO5300/QSPI/TE 电气行为、LCD DMA/PPA、真实 PSRAM allocator、真实触摸采样或设备音频实时性。
+- 当前 460×460 GFX frame staging 仍受 153600 pixel 上限约束。下一步 P1.3.3.0c.3.3 应先计算 guest/host staging 的峰值内存、生命周期及安全边界，再决定 460×460 是否可启用完整帧事务。
+- 后续独立阶段再评估桌面 launcher profile 复用与外设 fixture；不得把 profile 身份报告等同硬件模拟。
+
+**本节状态：** 0c.3.2 standalone host profile 实现及 CI 通过；桌面 launcher、GFX 460×460 staging 和真机验收仍未完成。
+
 ## 14. 通用 APP 主题组件与独立 View 的边界（v0.5.2）
 
 本章是 v0.5.2 的新增正式约束，优先于早期将每个 APP 都视为独立 View 分包的笼统表述。
