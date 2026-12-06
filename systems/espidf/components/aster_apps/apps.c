@@ -33,7 +33,7 @@ static void app_heap_trace(const char *phase)
     multi_heap_info_t in = {0}, ext = {0};
     heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    printf("APP HEAP TRACE phase=%s internal_free=%zu internal_blocks=%zu psram_free=%zu psram_blocks=%zu\\n",
+    printf("APP HEAP TRACE phase=%s internal_free=%zu internal_blocks=%zu psram_free=%zu psram_blocks=%zu\n",
            phase, in.total_free_bytes, in.allocated_blocks,
            ext.total_free_bytes, ext.allocated_blocks);
 #else
