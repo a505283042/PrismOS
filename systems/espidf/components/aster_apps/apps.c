@@ -80,9 +80,10 @@ static void worker(void *unused)
                 app_heap_trace("after_diagnostic_runtime");
             }
 #ifndef ASTER_REQUIRE_AOT
-            if (!aot || (result == ASTER_EABI && !aster_idf_stop_is_requested()))
+            if (!aot || (result == ASTER_EABI && !aster_idf_stop_is_requested())) {
                 result = aster_idf_run_queued_diagnostic("/SD/app.wasm");
                 app_heap_trace("after_diagnostic_runtime");
+            }
 #else
             if (!aot)
                 ESP_LOGE("aster_apps", "AOT diagnostic required: /SD/app.aot");
