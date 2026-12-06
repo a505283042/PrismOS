@@ -43,6 +43,7 @@ static lv_display_t *display;
 static lv_indev_t *pointer;
 static uint32_t pointer_x, pointer_y;
 static bool pressed, app_active;
+static bool app_remount_trace_pending;
 static int (*launch_callback)(const char *);
 static atomic_int perf_request;
 static atomic_bool theme_stats_request;
@@ -72,6 +73,21 @@ static struct {
 } perf;
 
 static uint64_t bench_warm, bench_end, bench_step;
+
+/* Temporary lifecycle diagnostic: sample after the launcher remounts. */
+static void ui_heap_trace(const char *phase)
+{
+#ifndef ASTER_IDF_HOST_TEST
+    multi_heap_info_t in = {0}, ext = {0};
+    heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    printf("APP HEAP TRACE phase=%s internal_free=%zu internal_blocks=%zu psram_free=%zu psram_blocks=%zu\n",
+           phase, in.total_free_bytes, in.allocated_blocks,
+           ext.total_free_bytes, ext.allocated_blocks);
+#else
+    (void)phase;
+#endif
+}
 
 static void perf_reset(void)
 {
@@ -864,6 +880,10 @@ void aster_idf_ui_idle(void)
     theme_stress_poll(theme_blocked);
     uint64_t start = esp_timer_get_time();
     aster_ui_shell_pump_idle();
+    if (app_remount_trace_pending) {
+        ui_heap_trace("after_ui_remount");
+        app_remount_trace_pending = false;
+    }
     uint32_t us = (uint32_t)(esp_timer_get_time() - start);
     perf.pump_us += us;
     if (us > perf.max_pump_us)
@@ -910,6 +930,7 @@ void aster_idf_ui_after_app(void)
     app_active = false;
     aster_qpanel_on_app_stop();
     aster_ui_shell_request_show();
+    app_remount_trace_pending = true;
 }
 
 /* Installer runs on this same UI/APP worker after the guest has stopped.
