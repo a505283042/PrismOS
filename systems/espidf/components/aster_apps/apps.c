@@ -14,6 +14,7 @@
 #include "ui_shell.h"
 #include "esp_timer.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -24,6 +25,21 @@
 static QueueHandle_t queue;
 static SemaphoreHandle_t state_lock;
 static bool busy;
+
+/* Temporary lifecycle diagnostic: locate the stage retaining internal heap. */
+static void app_heap_trace(const char *phase)
+{
+#ifndef ASTER_IDF_HOST_TEST
+    multi_heap_info_t in = {0}, ext = {0};
+    heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    printf("APP HEAP TRACE phase=%s internal_free=%zu internal_blocks=%zu psram_free=%zu psram_blocks=%zu\\n",
+           phase, in.total_free_bytes, in.allocated_blocks,
+           ext.total_free_bytes, ext.allocated_blocks);
+#else
+    (void)phase;
+#endif
+}
 
 static void watchdog(void *unused)
 {
@@ -52,17 +68,21 @@ static void worker(void *unused)
             aster_idf_ui_idle();
             continue;
         }
+        app_heap_trace("before_ui_before_app");
         aster_idf_ui_before_app();
+        app_heap_trace("after_ui_before_app");
         int result = ASTER_ENOENT;
         if (job.diagnostic) {
             FILE *aot = fopen("/SD/app.aot", "rb");
             if (aot) {
                 fclose(aot);
                 result = aster_idf_run_queued_diagnostic("/SD/app.aot");
+                app_heap_trace("after_diagnostic_runtime");
             }
 #ifndef ASTER_REQUIRE_AOT
             if (!aot || (result == ASTER_EABI && !aster_idf_stop_is_requested()))
                 result = aster_idf_run_queued_diagnostic("/SD/app.wasm");
+                app_heap_trace("after_diagnostic_runtime");
 #else
             if (!aot)
                 ESP_LOGE("aster_apps", "AOT diagnostic required: /SD/app.aot");
@@ -86,6 +106,7 @@ static void worker(void *unused)
                 char actual[256];
                 snprintf(actual, sizeof(actual), "/SD%s", path + 4);
                 result = aster_idf_run_installed(actual, job.id, rec.perm_mask);
+                app_heap_trace("after_runtime_run");
 #ifndef ASTER_REQUIRE_AOT
                 if (rec.has_aot && result == ASTER_EABI && !aster_idf_stop_is_requested()) {
                     /* AOT failure before guest entry (including SRAM pressure)
@@ -100,6 +121,7 @@ static void worker(void *unused)
 #endif
                 aster_app_mgr_set_state(
                     job.id, result ? ASTER_APP_STATE_CRASHED : ASTER_APP_STATE_STOPPED, result);
+                app_heap_trace("after_app_mgr_state");
             } else {
                 if (!result)
                     result = ASTER_ENOENT;
@@ -111,7 +133,9 @@ static void worker(void *unused)
         bool installed = aster_app_mgr_finish_install_progress(
             job.id, !result && !aster_idf_stop_is_requested(), aster_idf_ui_install_progress, NULL);
         aster_idf_ui_install_end();
+        app_heap_trace("before_ui_after_app");
         aster_idf_ui_after_app();
+        app_heap_trace("after_ui_after_app_request");
         char next[64];
         if (installed && !aster_power_pending() && !result && !aster_idf_stop_is_requested()) {
             aster_idf_clear_stop();
