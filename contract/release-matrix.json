@@ -1,12 +1,14 @@
 {
   "schema": 1,
   "sdk": {
-    "repository": "hello-myj/aster-sdk",
-    "revision": "893afc5c6c034cd4fed8ed16401d66e9d1a2409f"
+    "repository": "a505283042/prism-sdk",
+    "branch": "work/s31-surface-lifecycle-acceptance",
+    "revision": "50e3ee1e4501fb3fefcab018318cd74beb491ac2"
   },
   "simulator": {
-    "repository": "hello-myj/aster-sim",
-    "revision": "e14ac57471b7940e2a8bade858c15adb321b9a10"
+    "repository": "a505283042/prism-sim",
+    "branch": "work/p1-3-3-0e-cross-repo-dependency-binding",
+    "revision": "ba302d677bd6d5851cd4c8b6299aefeff943d223"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3ef0c0870e7b37d5b87905a51ede18bc010ab8eebdee4ab0b9bd7b332988be7a",
