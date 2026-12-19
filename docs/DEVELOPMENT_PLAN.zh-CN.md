@@ -757,3 +757,40 @@ P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验�
 - 验收方法：确认三个空仓的缺省分支；创建 README 后提交目录及登记文本；重新读取三个 main 的 HEAD 以及 18 个文件，全部与预定文本一致。此阶段不涉及运行时代码，未进行固件、APP 或模拟器编译和 S31 实机测试，不声明 0e/0f 或外部主题验收通过。
 
 结论：0d 初始化范围完成。下一步 0e 整理实际跨仓库依赖路径与精确提交、契约同步及发布禁用核验，继而 0f 进行兼容回归，之后才设计并实现外部主题加载。
+
+
+### 13.12 P1.3.3.0e 跨仓库依赖绑定（2026-12-19，进行中）
+
+**当前结论：已建立独立 0e 工作分支、第一版精确依赖锁及本地校验入口；尚未完成跨仓库构建回归、CI 和 S31 真机验收，不标记 0e 通过。**
+
+- PrismOS 分支：`work/p1-3-3-0e-cross-repo-dependency-binding`，起点为 0d 已验收文档提交 `25cf8a0beb256018248f37b2af6485ac5031418c`。
+- 模拟器分支：`prism-sim/work/p1-3-3-0e-cross-repo-dependency-binding`，起点为 S31 系统媒体队列/虚拟 IMU 提交 `80a1175a344cb4aa07a653833e7482cf2d8a4e34`。
+- 工作区权威清单：`config/prism-workspace.lock.json`。仓库路径采用同级目录；分支名只作来源记录，实际依赖只按完整 40 位 commit SHA 锁定。禁止自动跟踪分支、隐式回退旧 Aster 仓库；Theme/Font/Release 仍是 0d 脚手架，不代表存在可安装资源或已启用发布。
+
+| 仓库 | 锁定分支 | 锁定提交 | 绑定说明 |
+|---|---|---|---|
+| PrismOS | 本阶段工作分支 | 0d 基线 `25cf8a0` | 系统 ABI 与运行时实现权威 |
+| prism-sdk | `work/s31-surface-lifecycle-acceptance` | `50e3ee1e4501fb3fefcab018318cd74beb491ac2` | 相对 main ahead 49 / behind 0；用于 S31 Surface/GFX 验收工具链 |
+| prism-apps | `main` | `b6e4f6b2c05d3c13728c1122800d9ae9247406b3` | 0b 路径绑定分支已包含于 main；继续使用显式参数、ASTER_SDK/ASTER_FIRMWARE 或同级 Prism 仓库 |
+| prism-sim | 本阶段工作分支 | `ba302d677bd6d5851cd4c8b6299aefeff943d223` | S31 Qt/Node host；移除自动探测 `aster-firmware`，显式旧路径仍可用于兼容诊断 |
+| prism-themes | `main` | `53a4ad5da44d1ddb8a57bc0320710a1af0c178fa` | 0d 文档与目录脚手架 |
+| prism-fonts | `main` | `7c9923eb3312781c97743119c202e2ffbad334ae` | 0d 文档与目录脚手架 |
+| prism-releases | `main` | `9508edf78716ac37e3f534e2b8f1a8f32a17b926` | 0d 发布目录脚手架，未启用生产发布 |
+
+#### 已实施
+
+1. 新增 `config/prism-workspace.lock.json`，集中记录六个 peer 仓库的来源、相对路径、分支元数据和精确 commit；固定 ABI 4.5.0、SDK API 摘要及 `aster/system.h` 摘要。
+2. 更新 `contract/release-matrix.json`，将历史 `hello-myj/aster-sdk` 与 `hello-myj/aster-sim` 引用替换为已迁移 Prism 仓库及固定提交，保留原工具链 profile 和必需测试包定义。
+3. 新增 `tools/check_workspace.py`：检查各同级仓库 origin/HEAD、SDK contract lock 中的文件哈希、PrismOS 与 SDK 头文件字节一致、由 PrismOS 重新导出的 runtime API 与 SDK API 一致，以及 release matrix 与 workspace lock 一致。
+4. 新增 `tests/test_workspace_dependencies.py`，覆盖完整 SHA、仓库集合、ABI/发布矩阵一致性、禁止分支自动漂移及 SSH/HTTPS remote 归一化。
+5. 在 prism-sim 移除自动选择同级 `aster-firmware` 的旧路径；保留显式 `PRISM_FIRMWARE`/参数兼容。新增测试确保只有旧 Aster 目录时不会被自动选中。
+
+#### 当前待验收
+
+- 远程源码已回读；GitHub Actions 状态尚未取得有效 PASS，尚未在用户的 `D:/ESP32` 同级工作区执行 `py -3.13 tools/check_workspace.py`。
+- 尚未执行 PrismOS 导出 → prism-sdk 导入的实际同步流程；当前锁定头文件和 API 摘要来自现有 SDK lock，必须由校验脚本复核，不能仅凭 ABI 字符串认定同步。
+- 尚未执行 PrismOS host/firmware tests、SDK 全量测试、prism-apps HiFiPlayer RISC-V AOT/verify、prism-sim npm tests；尚无 S31 烧录或听感证据。
+- `config/distribution.json`、原首次开机 11 项下载流程、设备默认下载源、签名密钥及发布工作流均未更改或启用。
+- `contract/abi-baseline.json` 是现有 ABI 兼容基线，不因其历史快照版本字段而手工改写；ABI 权威仍由 `contract/include/aster/system.h` 和导出的 runtime API 决定。
+
+**0e 通过条件：** 所有 peer 仓库固定 SHA 和 origin 可复现；路径解析无隐式旧 Aster 回退；SDK contract lock、PrismOS headers/runtime API 字节级一致；release matrix 与 workspace lock 一致；对应主机测试、代表性 APP AOT/verify 和模拟器测试通过。S31 实机结果及未覆盖项单独记录，不以主机 PASS 替代。
