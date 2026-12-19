@@ -1214,7 +1214,7 @@ themes/prism.preview/
 
 ## 16. P1.4.1a 外部桌面最小预览（Windows-first）
 
-- 源码候选：PrismOS `c590f0ee4f226a25a2aa19b758d04db6e88b5445`，prism-sim `a6a54b44a9a3a2f1990fdc9c31e8d9e65dfaf7ff`（同名分支 `work/p1-4-1a-external-desktop-poc`）。原 ABI 4.5.0 及其他五仓锁保持不变。
+- 源码候选：PrismOS `c590f0ee4f226a25a2aa19b758d04db6e88b5445`，prism-sim `9a76f5243a3c7fef1b94a8c34bc316f3df18a8c1`（同名分支 `work/p1-4-1a-external-desktop-poc`）。原 ABI 4.5.0 及其他五仓锁保持不变；保持 0e 锁格式的 milestone 标识，不放宽严格校验。
 - 共享 C 解析器读取固定 `/SD:/aster/themes/prism.preview/desktop/layout.json`，schema 1、最大 4096 字节、受限组件/颜色/动作、严格 UTF-8、未知/重复字段拒绝、解析失败输出不变。最小预览只支持 460×460，时钟、可分页 APP 列表、返回 FLUX、可选标题。字体继续使用系统字体，APP 安装包不变。文件缺失/非法则回 FLUX。
 - 适配器只在原生模拟器显式编译 `--external-theme-poc` 后可用；启动时 `--theme-poc` 选主题。使用 LVGL 单 owner、既有应用注册和启动/返回，未接入 WAMR 新 runtime、任意脚本、资源安装/签名/商城或真机固件。隔离 SD state 中编辑 JSON 后重启或重新挂载即可验证布局变化。
 - 隔离 Linux 工作区共享 parser 5 组测试通过，原有 host Shell 单测通过；Windows 本地操作、实际 WASM APP 交互、字体和时钟视觉、故障回退及重启均待验收。原生 core CI 增加真实 LVGL 文件布局及点击/交接/回退测试；CI 结果独立于 Windows 本机与 S31 真机验收。
