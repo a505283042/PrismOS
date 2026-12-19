@@ -16,5 +16,10 @@
     "ASTER_SIM_2048_AST": "aster.game.2048.ast",
     "ASTER_SIM_IMUCUBE_AST": "aster.imucube.ast",
     "ASTER_SIM_BREAKOUT_AST": "com.example.breakout.ast"
+  },
+  "apps": {
+    "repository": "a505283042/prism-apps",
+    "branch": "work/hifi-alpha12-performance",
+    "revision": "411c0b02bec1b01e27bacce06274a5600bf7e36a"
   }
 }
