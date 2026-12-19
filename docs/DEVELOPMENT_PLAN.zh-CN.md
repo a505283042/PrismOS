@@ -794,3 +794,10 @@ P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验�
 - `contract/abi-baseline.json` 是现有 ABI 兼容基线，不因其历史快照版本字段而手工改写；ABI 权威仍由 `contract/include/aster/system.h` 和导出的 runtime API 决定。
 
 **0e 通过条件：** 所有 peer 仓库固定 SHA 和 origin 可复现；路径解析无隐式旧 Aster 回退；SDK contract lock、PrismOS headers/runtime API 字节级一致；release matrix 与 workspace lock 一致；对应主机测试、代表性 APP AOT/verify 和模拟器测试通过。S31 实机结果及未覆盖项单独记录，不以主机 PASS 替代。
+
+
+#### 0e 依赖基线校正（2026-12-19）
+
+首次生成 workspace lock 时，prism-apps 错误地锁定 main（`b6e4f6b`），未反映正在进行的 HiFiPlayer alpha12 开发分支。现已校正为远程分支 `work/hifi-alpha12-performance` 的精确提交 `411c0b02bec1b01e27bacce06274a5600bf7e36a`。GitHub 分支查询确认该分支 HEAD 与本地 HEAD 一致；本地 `git rev-list --left-right --count HEAD...origin/main` 为 `22 0`，即本地分支包含 main 且领先 22 个提交，无落后提交。工作区 `git status --short` 为空。执行 `git fetch origin` 时 SSH 返回 `Permission denied (publickey)`，因此本次不以本地 fetch 成功作为依据；远程分支 SHA 已通过 GitHub 仓库 API 独立核实。
+
+同步更新 `contract/release-matrix.json` 增加 `apps` 项，并扩展 `tools/check_workspace.py` 与 `tests/test_workspace_dependencies.py`，确保 apps 的 repository/revision 也必须与 workspace lock 一致。该校正保留 HiFiPlayer alpha12 工作成果，不切回 main、不修改 prism-apps 工作区。
