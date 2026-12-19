@@ -2,7 +2,7 @@
   "schema": 1,
   "sdk": {
     "repository": "a505283042/prism-sdk",
-    "branch": "work/s31-surface-lifecycle-acceptance",
+    "branch": "work/p1-3-3-0c3-3-s31-gfx-budget",
     "revision": "50e3ee1e4501fb3fefcab018318cd74beb491ac2"
   },
   "simulator": {
