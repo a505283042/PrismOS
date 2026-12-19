@@ -252,12 +252,12 @@ e. 按实际需要将 FLUX KV 中全局字段与主题私有字段分离，旧�
 - 首先用测试布局或故障注入验证 mount/hide 及失败回退，再引入正式第二主题。
 通过条件：切换事务、输入释放、重复请求、失败恢复和重启恢复正确；无额外 UI 任务或常驻帧缓冲。
 
-### P1.3.3.0：多仓库工程初始化与 Aster 继承（进行中，0a 已验收）
+### P1.3.3.0：多仓库工程初始化与 Aster 继承（进行中，0a 已验收，0d 初始化已验收）
 不在本阶段实现新主题 ABI 或迁移运行时。按照第 13 章的仓库职责及基线，逐项完成：
 - P1.3.3.0a（已完成，2026-12-01）：完整继承 aster-sdk 至 prism-sdk，保留 Git 历史、工具链、公开 ABI、导入/导出工具、测试与许可；原 CLI、构建路径及 S31 Hello AOT 已验收，不全面改名。基准及验收证据见 13.6。
 - P1.3.3.0b（进行中，2026-12-02）：已完成 aster-apps Git 镜像、prism-apps 工作树恢复、HiFiPlayer RISC-V AOT 构建/包校验及 22 项 HiFiPlayer 主机测试；S31 已安装并启动 HiFiPlayer，AOT ready，动态歌词字体恢复。当前继续 work/0b-sdk-path-binding，完成跨仓库 SDK/固件路径绑定和其余 APP/工具回归；尚未将 0b 标记为整体完成。详细证据及 SD 卡事件见 13.7。
 - P1.3.3.0c：创建 prism-sim 并继承 aster-sim，保留原生 C/LVGL 桌面和 Node/WASM 模拟方式；接入 PrismOS Shell 源码及 S31 460×460 设备配置，验证原桌面、APP 启停与虚拟 SD。S31 媒体/蓝牙模拟能力不得虚报。
-- P1.3.3.0d：初始化 prism-fonts、prism-themes、prism-releases 的 README、职责、目录说明及许可记录；本阶段不机械移动固件字体、不提前发布或部署服务器。
+- P1.3.3.0d（已完成，2026-12-19）：初始化 prism-fonts、prism-themes、prism-releases 的 README、职责、目录说明及许可/来源登记；三个默认分支及 18 个文本文件已回读核验。未移动固件字体、未引入第三方资源、未启用发布或部署服务器。见 13.11。
 - P1.3.3.0e：整理跨仓库路径和固定版本、CI 检出及契约同步；检查旧发布工作流和目标地址，未完成 PrismOS 独立配置前保持发布禁用，不向 Aster 源仓库或原公共资源源推送。
 - P1.3.3.0f：建立跨仓库回归基线：原 SDK 导入 PrismOS ABI 4.5.0 契约，编译 HiFi RISC-V AOT、校验并通过串口安装至现有 S31 固件；验证原默认界面、应用退出及后台音乐。同步测试可用的模拟器 WASM 包（不等同实机 AOT 验证），记录构建及来源提交、失败项、回退路径。
 通过条件：各仓库职责明确、继承可追溯、原 APP 编译/安装/运行兼容；主仓库现有构建及首启资源不因拆仓失效。未取得环境的测试须明确标记，不能当作通过。先完成基线验证再进入 P1.3.3。
@@ -479,11 +479,11 @@ APP 表现层解析：先判断 APP 是否已接入 Prism UI；若接入，加�
 | [prism-sdk](https://github.com/a505283042/prism-sdk) | aster-sdk | SDK 头文件及契约导出副本、编译/打包/部署、主题和 View 模板 | 已继承，0a 基础验收通过；固定基准 `33df68f`（见 13.6） |
 | [prism-apps](https://github.com/a505283042/prism-apps) | aster-apps | APP Core、自带默认 View、应用源码/资源、AppStore、StoreServer 及测试 | 已完成 Git 镜像及工作树恢复；0b 路径绑定与全仓库回归进行中（2026-12-02，见 13.7） |
 | prism-sim | aster-sim | 桌面 UI 与 WASM 模拟器、虚拟 SD、预览、回放、截图与录屏 | 拟新增，尚未创建或验证存在 |
-| [prism-themes](https://github.com/a505283042/prism-themes) | 新主题工程 | 桌面 Theme、全局 L1 组件皮肤、可选 L2 APP 覆盖、可选 L3 View、图标/动画/提示音 | 空仓库，待初始化 |
-| [prism-fonts](https://github.com/a505283042/prism-fonts) | 固件既有字体资源及工具 | 字体家族、字形集合、cpfont 生成、许可与预览 | 空仓库，待初始化 |
-| [prism-releases](https://github.com/a505283042/prism-releases) | 继承 SDK/APPS 静态分发工具 | 发布配置、版本目录、资源索引、兼容矩阵、构建产物及签名清单 | 空仓库，待初始化 |
+| [prism-themes](https://github.com/a505283042/prism-themes) | 新主题工程 | 桌面 Theme、全局 L1 组件皮肤、可选 L2 APP 覆盖、可选 L3 View、图标/动画/提示音 | 0d 已初始化；无可安装主题 |
+| [prism-fonts](https://github.com/a505283042/prism-fonts) | 固件既有字体资源及工具 | 字体家族、字形集合、cpfont 生成、许可与预览 | 0d 已初始化；未迁移字体 |
+| [prism-releases](https://github.com/a505283042/prism-releases) | 继承 SDK/APPS 静态分发工具 | 发布配置、版本目录、资源索引、兼容矩阵、构建产物及签名清单 | 0d 已初始化；发布未启用 |
 
-状态以各阶段实际验收记录为准；prism-sdk 已于 2026-12-01 完成 0a 基础迁移验收，其余仓库尚未在本次更新中重新核验。本计划只规定后续工作，不增加额外 prism-views/prism-sounds/服务器源码仓库。
+状态以各阶段实际验收记录为准；prism-sdk 已于 2026-12-01 完成 0a 基础迁移验收，三个独立资源仓库已于 2026-12-19 完成 0d 文档与目录核验；其他阶段不因本次初始化而标记通过。本计划只规定后续工作，不增加额外 prism-views/prism-sounds/服务器源码仓库。
 
 ### 13.2 已核对的继承来源
 
@@ -739,3 +739,21 @@ P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验�
 6. 对未纳入本轮的游戏 APP 仅做路径静态审计并标记“暂缓/未构建”，不运行会触发大型依赖下载的 prepare/build 流程。
 
 **0b 通过条件：** Prism Apps 的基础 SDK/固件路径解析明确且可测试；不再因同级旧 Aster SDK 目录存在而误选旧 SDK；HiFiPlayer 代表性构建与校验回归通过；Hello 工具链验证通过；TouchTest 基础构建链路可复现；相关文档和本节日志同步。全仓库所有游戏 APP 编译、游戏资源准备、商城完整发布、跨板真机测试均不属于本轮必要条件，后续按项目需要独立验收。
+
+### 13.11 P1.3.3.0d 独立资源仓库初始化验收（2026-12-19）
+
+本轮依据 0d 的限定范围执行，三个仓库由空仓开始初始化 main，最终固定提交如下；不把文档脚手架视为运行时功能。
+
+| 仓库 | 已回读的 main 提交 | 文件数 | 核验结果 |
+| --- | --- | ---: | --- |
+| prism-themes | [`53a4ad5da44d1ddb8a57bc0320710a1af0c178fa`](https://github.com/a505283042/prism-themes/commit/53a4ad5da44d1ddb8a57bc0320710a1af0c178fa) | 5 | PASS |
+| prism-fonts | [`7c9923eb3312781c97743119c202e2ffbad334ae`](https://github.com/a505283042/prism-fonts/commit/7c9923eb3312781c97743119c202e2ffbad334ae) | 6 | PASS |
+| prism-releases | [`9508edf78716ac37e3f534e2b8f1a8f32a17b926`](https://github.com/a505283042/prism-releases/commit/9508edf78716ac37e3f534e2b8f1a8f32a17b926) | 7 | PASS |
+
+- themes：目录规划覆盖桌面、L1 通用皮肤、L2 局部覆盖、L3 独立 View、声音和预览；未冻结 Theme/View ABI、包格式或清单 schema，内置 FLUX 仍归固件。
+- fonts：记录现有 cpfont v4 系统 UI 与 HiFiPlayer ALV1 艺术歌词字体分别管理。ALV1 保持 `/sd/aster/shared/hifi/fonts/` 安装路径，普通 APP 安装包不再引入专用大字库；保留现有读者对旧包的回退。没有搬运字体或修改首启资源、转换器、APP 或用户 SD 卡。
+- releases：建立配置、索引、来源及验收清单、工具目录；未部署服务器、设置活动下载地址、创建签名密钥或启用发布工作流。沿用经过后续核验的旧分发工具，不修改 Aster 上游。
+- 许可：已建立来源及许可登记规范；未复制第三方源码、字体或素材，新增仓库统一代码/文档许可待维护者确认；实际资源必须先核实许可与来源再迁移。
+- 验收方法：确认三个空仓的缺省分支；创建 README 后提交目录及登记文本；重新读取三个 main 的 HEAD 以及 18 个文件，全部与预定文本一致。此阶段不涉及运行时代码，未进行固件、APP 或模拟器编译和 S31 实机测试，不声明 0e/0f 或外部主题验收通过。
+
+结论：0d 初始化范围完成。下一步 0e 整理实际跨仓库依赖路径与精确提交、契约同步及发布禁用核验，继而 0f 进行兼容回归，之后才设计并实现外部主题加载。
