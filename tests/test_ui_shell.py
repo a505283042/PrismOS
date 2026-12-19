@@ -52,6 +52,9 @@ FIXTURE = r"""
 #include "ui_theme.h"
 
 static bool fvis,pvis,fail,contacts,off,pages,power,closing,exit_open,boot_busy;
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+static bool evis,efail;
+#endif
 static bool drain_fail,frame_fail,kv_fail;
 static unsigned frames,writes,drains,exits;
 static int page,steps;
@@ -59,7 +62,12 @@ static char stored[32];
 static const aster_qpanel_theme_ops_t *panel;
 
 static int init(void) {return 0;}
-static bool fshow(void) {assert(!pvis);fvis=true;return true;}
+static bool fshow(void) {
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+ assert(!evis);
+#endif
+ assert(!pvis);fvis=true;return true;
+}
 static bool pshow(void) {assert(!fvis);pvis=true;return !fail;}
 static void fhide(aster_ui_hide_reason_t reason) {assert(reason==ASTER_UI_HIDE_APP || reason==ASTER_UI_HIDE_SWITCH);fvis=false;}
 static void phide(aster_ui_hide_reason_t reason) {assert(reason==ASTER_UI_HIDE_SWITCH || reason==ASTER_UI_HIDE_APP);pvis=false;}
@@ -80,6 +88,16 @@ const aster_ui_theme_t aster_ui_theme_probe = {
  .id="probe",.name="Probe",.init=init,.show=pshow,.hide=phide,
  .request_show=request,.show_page=setpage,.step_page=step,.tick=tick,
  .idle_wait_ms=wait,.is_visible=pv,.can_switch=pv,.palette=palette};
+
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+static bool eshow(void) {assert(!fvis && !pvis);evis=true;return !efail;}
+static void ehide(aster_ui_hide_reason_t reason) {(void)reason;evis=false;}
+static bool ev(void) {return evis;}
+const aster_ui_theme_t prism_ui_theme_external_poc = {
+ .id="prism.preview",.name="External POC",.init=init,.show=eshow,.hide=ehide,
+ .request_show=request,.show_page=setpage,.step_page=step,.tick=tick,
+ .idle_wait_ms=wait,.is_visible=ev,.can_switch=ev,.palette=palette};
+#endif
 
 bool aster_device_has(int method) {(void)method;return true;}
 int aster_device_display_flush_drain_checked(void) {drains++;return drain_fail?-1:0;}
@@ -120,6 +138,60 @@ int main(int argc,char **argv)
  assert(!aster_ui_shell_init());
  aster_ui_shell_show();
  aster_ui_shell_bind_panel();
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+ assert(fvis && !pvis && !evis && panel->count()==3);
+ if(!strcmp(scenario,"external_restore")) {
+  strcpy(stored,"prism.preview");
+  aster_ui_shell_pump_idle();
+  assert(evis && !fvis && !strcmp(stored,"prism.preview"));
+  return 0;
+ }
+ if(!strcmp(scenario,"external_reject")) {
+  efail=true;strcpy(stored,"prism.preview");
+  aster_ui_shell_pump_idle();
+  assert(fvis && !evis && !strcmp(stored,"flux"));
+  return 0;
+ }
+ if(!strcmp(scenario,"external_drain") || !strcmp(scenario,"external_frame")) {
+  aster_ui_shell_pump_idle();
+  drain_fail=!strcmp(scenario,"external_drain");
+  frame_fail=!drain_fail;
+  assert(aster_ui_shell_theme_request_id("prism.preview"));
+  aster_ui_shell_pump_idle();
+  assert(!writes);
+  aster_ui_theme_stats_t fault_stats={0};
+  aster_ui_shell_theme_stats(&fault_stats);
+  assert(fault_stats.fault && fault_stats.failures==1);
+  assert(drain_fail ? fvis && !evis : !fvis && evis);
+  assert(aster_ui_shell_theme_request_id("flux"));
+  aster_ui_shell_pump_idle();
+  assert(!writes && fault_stats.fault);
+  return 0;
+ }
+ assert(!strcmp(scenario,"external"));
+ aster_ui_shell_pump_idle();
+ efail=true;
+ assert(aster_ui_shell_theme_request_id("prism.preview"));
+ aster_ui_shell_pump_idle();assert(fvis && !evis && !strcmp(stored,"flux"));
+ efail=false;
+ for(unsigned i=0;i<50;i++) {
+  assert(aster_ui_shell_theme_request_id("prism.preview"));
+  aster_ui_shell_pump_idle();assert(evis && !fvis && !strcmp(stored,"prism.preview"));
+  assert(aster_ui_shell_theme_request_id("flux"));
+  aster_ui_shell_pump_idle();assert(fvis && !evis && !strcmp(stored,"flux"));
+ }
+ aster_ui_theme_stats_t external_stats={0};
+ aster_ui_shell_theme_stats(&external_stats);
+ assert(external_stats.switches==100 && external_stats.failures==1 && external_stats.rollbacks==1);
+ assert(aster_ui_shell_theme_request_id("prism.preview"));aster_ui_shell_pump_idle();
+ aster_ui_shell_hide();assert(!evis && !fvis && panel->count()==1);
+ aster_ui_shell_show();assert(evis && !fvis);
+ aster_ui_shell_hide();efail=true;aster_ui_shell_show();aster_ui_shell_pump_idle();
+ assert(fvis && !evis && !strcmp(stored,"flux"));
+ aster_ui_shell_theme_stats(&external_stats);
+ assert(external_stats.remount_failures==1 && external_stats.rollbacks==2);
+ return 0;
+#else
  assert(fvis && !pvis && panel->count()==2);
  assert(aster_ui_shell_idle_wait_ms()==37);
  aster_ui_shell_pump_idle();
@@ -178,6 +250,7 @@ int main(int argc,char **argv)
  aster_launcher_slider_stats_t stats={0};
  aster_ui_shell_slider_stats(&stats);assert(stats.value==42);
  return 0;
+#endif
 }
 """
 
@@ -200,6 +273,14 @@ class UiShellTest(unittest.TestCase):
                             str(directory / "ui_shell.c"), str(fixture),
                             "-o", str(binary)], check=True)
             for scenario in ("switch", "restore", "invalid", "drain", "frame", "kv"):
+                subprocess.run([str(binary), scenario], check=True)
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-DCONFIG_PRISM_EXTERNAL_THEME_POC=1",
+                            "-I", str(directory), "-I", str(UI.parent),
+                            str(directory / "ui_shell.c"), str(fixture),
+                            "-o", str(binary)], check=True)
+            for scenario in ("external", "external_restore", "external_reject",
+                             "external_drain", "external_frame"):
                 subprocess.run([str(binary), scenario], check=True)
 
 

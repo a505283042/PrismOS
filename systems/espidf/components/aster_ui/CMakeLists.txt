@@ -22,3 +22,20 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CONFIG_ASTER_DISPLAY_WIDTH=${CONFIG_ASTER_DISPLAY_WIDTH}
     CONFIG_ASTER_DISPLAY_HEIGHT=${CONFIG_ASTER_DISPLAY_HEIGHT}
     "CONFIG_ASTER_BOARD_ID=\"${CONFIG_ASTER_BOARD_ID}\"")
+
+# Same parser and adapter as the Windows-native desktop. Do not enable on
+# other boards or in default firmware images; no ABI or guest runtime changes.
+if(PRISM_EXTERNAL_THEME_POC)
+    if(NOT CONFIG_ASTER_BOARD_FAKEPOD_S31 OR NOT CONFIG_IDF_TARGET_ESP32S31 OR
+       NOT CONFIG_ASTER_BOARD_ID STREQUAL "fakepod-s31" OR
+       NOT CONFIG_ASTER_DISPLAY_WIDTH EQUAL 460 OR NOT CONFIG_ASTER_DISPLAY_HEIGHT EQUAL 460)
+        message(FATAL_ERROR "PRISM_EXTERNAL_THEME_POC requires FakePod ESP32-S31 460x460")
+    endif()
+    set(PRISM_THEME "${CMAKE_CURRENT_LIST_DIR}/../../../../common/theme")
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${UI}/launcher/theme_external_poc.c"
+        "${PRISM_THEME}/prism_theme_layout.c")
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${PRISM_THEME}")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_PRISM_EXTERNAL_THEME_POC=1)
+    message(STATUS "PrismOS external desktop POC enabled for FakePod S31")
+endif()
