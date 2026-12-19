@@ -926,3 +926,24 @@ $state = "D:\ESP32\prism-sim\state\$run"
 **当前 0f 状态：主机及 APP 包 gate PASS；Windows 本机交互、S31 硬件固件构建/实际安装运行与性能回归 PENDING。** Linux Qt 既有自动化结果不能替代 Windows 本机或物理硬件。用户本地 DevSpace 未能连接，本轮远端操作不修改用户电脑、设备或虚拟卡。
 
 固件编译可按 `boards/fakepod_s31/README.md` 所记独立 ESP-IDF 6.1 工具链执行 S31 build（仅 build，不 flash）；取得设备版本、备份和用户同意后再决定是否烧录。
+
+
+#### e. Windows/WSL 本机构建验收（2026-12-19）
+
+用户提供本机 `D:/ESP32` 联调输出：
+
+```text
+PASS aster.hello aot
+PASS aster.hello wasm
+PASS aster.game.2048 aot
+PASS aster.game.2048 wasm
+PASS aster.imucube aot
+PASS aster.imucube wasm
+PASS aster.s31.gfx.acceptance aot
+PASS aster.s31.surface.acceptance aot
+PASS aster.hifi aot
+PASS aster.hifi wasm
+S31 package gate: PASS; report: /mnt/d/ESP32/PrismOS/artifacts/p1-3-3-0f-20261219-232329/report.json
+```
+
+据此 Windows/WSL 本机离线包 gate（6 个 AOT、4 个纯 WASM）PASS。报告路径由用户提供，未远程读取报告附件或擅自检查用户本地文件。候选分支文档提交 [57ccf53](https://github.com/a505283042/PrismOS/commit/57ccf5395c3ec9818748c5b4ad3deb988e129639) 的 [工作区与包 CI](https://github.com/a505283042/PrismOS/actions/runs/50503544430) 及 [固件 host CI](https://github.com/a505283042/PrismOS/actions/runs/50503544431) 亦已成功。下一步执行 Windows GUI（新虚拟卡、此次 WASM 包、实际虚拟 IMU 和音乐、专用字库缺失降级/独立安装后的动态歌词）及 S31 真机测试；均尚待用户验证，不把主机编译 PASS 写为设备 PASS。
