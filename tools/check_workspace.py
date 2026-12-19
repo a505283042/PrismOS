@@ -119,7 +119,7 @@ def verify_contract(lock):
 def verify_release_matrix(lock):
     matrix = json.loads((ROOT / "contract/release-matrix.json").read_text(encoding="utf-8"))
     by_id = {item["id"]: item for item in lock["repositories"]}
-    for key, repo_id in (("sdk", "prism-sdk"), ("simulator", "prism-sim")):
+    for key, repo_id in (("sdk", "prism-sdk"), ("apps", "prism-apps"), ("simulator", "prism-sim")):
         item = by_id[repo_id]
         if matrix[key].get("repository") != item["repository"]:
             raise ValueError("Release matrix repository differs for " + key)
