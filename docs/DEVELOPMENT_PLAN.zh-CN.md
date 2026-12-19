@@ -252,14 +252,14 @@ e. 按实际需要将 FLUX KV 中全局字段与主题私有字段分离，旧�
 - 首先用测试布局或故障注入验证 mount/hide 及失败回退，再引入正式第二主题。
 通过条件：切换事务、输入释放、重复请求、失败恢复和重启恢复正确；无额外 UI 任务或常驻帧缓冲。
 
-### P1.3.3.0：多仓库工程初始化与 Aster 继承（进行中，0a 已验收，0d 初始化已验收）
+### P1.3.3.0：多仓库工程初始化与 Aster 继承（0a–0f 限定范围已验收，2026-12-20）
 不在本阶段实现新主题 ABI 或迁移运行时。按照第 13 章的仓库职责及基线，逐项完成：
 - P1.3.3.0a（已完成，2026-12-01）：完整继承 aster-sdk 至 prism-sdk，保留 Git 历史、工具链、公开 ABI、导入/导出工具、测试与许可；原 CLI、构建路径及 S31 Hello AOT 已验收，不全面改名。基准及验收证据见 13.6。
-- P1.3.3.0b（进行中，2026-12-02）：已完成 aster-apps Git 镜像、prism-apps 工作树恢复、HiFiPlayer RISC-V AOT 构建/包校验及 22 项 HiFiPlayer 主机测试；S31 已安装并启动 HiFiPlayer，AOT ready，动态歌词字体恢复。当前继续 work/0b-sdk-path-binding，完成跨仓库 SDK/固件路径绑定和其余 APP/工具回归；尚未将 0b 标记为整体完成。详细证据及 SD 卡事件见 13.7。
-- P1.3.3.0c：创建 prism-sim 并继承 aster-sim，保留原生 C/LVGL 桌面和 Node/WASM 模拟方式；接入 PrismOS Shell 源码及 S31 460×460 设备配置，验证原桌面、APP 启停与虚拟 SD。S31 媒体/蓝牙模拟能力不得虚报。
+- P1.3.3.0b（继承及代表性兼容范围完成，见 13.7、13.8、13.12、13.13）：已完成 aster-apps Git 镜像、prism-apps 工作树恢复及后续主线归并、SDK/固件路径绑定、HiFiPlayer RISC-V AOT 构建/包校验和 S31 实际运行。动态歌词字体恢复事件见 13.7；未纳入本轮的 APP 及 TouchTest 专项不扩大为通过。
+- P1.3.3.0c（S31 代表性桌面链路通过，见 13.12、13.13）：创建 prism-sim 并继承 aster-sim，保留原生 C/LVGL 桌面和 Node/WASM 模拟方式；接入 PrismOS Shell 源码及 S31 460×460 设备配置，验证原桌面、APP 启停与虚拟 SD。S31 媒体/蓝牙模拟能力不得虚报。
 - P1.3.3.0d（已完成，2026-12-19）：初始化 prism-fonts、prism-themes、prism-releases 的 README、职责、目录说明及许可/来源登记；三个默认分支及 18 个文本文件已回读核验。未移动固件字体、未引入第三方资源、未启用发布或部署服务器。见 13.11。
-- P1.3.3.0e：整理跨仓库路径和固定版本、CI 检出及契约同步；检查旧发布工作流和目标地址，未完成 PrismOS 独立配置前保持发布禁用，不向 Aster 源仓库或原公共资源源推送。
-- P1.3.3.0f：建立跨仓库回归基线：原 SDK 导入 PrismOS ABI 4.5.0 契约，编译 HiFi RISC-V AOT、校验并通过串口安装至现有 S31 固件；验证原默认界面、应用退出及后台音乐。同步测试可用的模拟器 WASM 包（不等同实机 AOT 验证），记录构建及来源提交、失败项、回退路径。
+- P1.3.3.0e（通过，见 13.12）：整理跨仓库路径和固定版本、CI 检出及契约同步；检查旧发布工作流和目标地址，未完成 PrismOS 独立配置前保持发布禁用，不向 Aster 源仓库或原公共资源源推送。
+- P1.3.3.0f（限定范围通过，见 13.13）：建立跨仓库回归基线：原 SDK 导入 PrismOS ABI 4.5.0 契约，编译 HiFi RISC-V AOT、校验并通过串口安装至现有 S31 固件；验证原默认界面、应用退出及后台音乐。同步测试可用的模拟器 WASM 包（不等同实机 AOT 验证），记录构建及来源提交、失败项、回退路径。
 通过条件：各仓库职责明确、继承可追溯、原 APP 编译/安装/运行兼容；主仓库现有构建及首启资源不因拆仓失效。未取得环境的测试须明确标记，不能当作通过。先完成基线验证再进入 P1.3.3。
 
 ### P1.3.3：外部主题与 APP 分包架构设计
@@ -401,7 +401,7 @@ prism-themes 维护主题音效与独立提示音资源，固件保留播放入�
 - [ ] P1.3 主题接口与切换（S31 静态主题功能及内存压力回归通过；重启恢复、后台音乐听感及完整 APP 返回验收待补，外部包架构待设计）。
   - [x] P1.3.1 主题及内存诊断（提交 ca6157e，S31 编译烧录和命令已验证）。
   - [x] P1.3.2 生命周期、音频资源隔离及内存排查（提交 c043bb6，累计 140 次切换稳定，原 EBUSY 未复现；听感仍待确认）。
-  - [ ] P1.3.3.0 多仓库初始化及 Aster 继承（0a–0f，下一阶段）。
+  - [x] P1.3.3.0 多仓库初始化及 Aster 继承（0a–0f 限定范围验收通过；证据与未覆盖项见 13.13）。
   - [ ] P1.3.3 外部 Theme / APP View 分包架构设计。
 - [ ] P1.4 外部桌面、Prism UI 公共组件及普通 APP 通用主题适配（P1.4.1–P1.4.5）。
 - [ ] P1.5 HiFi Core/View 分离及可选 L3 独立 View（P1.5.1–P1.5.4）。
@@ -862,7 +862,7 @@ Prism workspace: PASS
 下一阶段 P1.3.3.0f：以锁定版本验证 Hello、HiFiPlayer（RISC-V AOT/AST verify 与 WASM 桌面执行）、代表性图形与 IMU APP、系统首次初始化和 APP 生命周期、S31 实机基本兼容。各项按真实结果登记 PASS/FAIL/SKIP，未覆盖的硬件特性不计为通过。未经用户确认不发布或烧录固件。
 
 
-### 13.13 P1.3.3.0f 全系统兼容性回归（进行中）
+### 13.13 P1.3.3.0f 全系统兼容性回归（2026-12-20，限定范围验收通过）
 
 0e 联合依赖锁已验收并快进合并。0f 使用 `PrismOS/main@5644c66228944860055d8ba23dead30ff0076d4b` 为集成基线；SDK/APP/模拟器继续使用 0e 精确 SHA，三个资源仓库保持 main 锁定版本。不引入新的主题运行时或替换系统下载地址；不自动签名、发布、烧录、格式化或覆盖用户数据。
 
@@ -954,3 +954,43 @@ S31 package gate: PASS; report: /mnt/d/ESP32/PrismOS/artifacts/p1-3-3-0f-2026121
 在上一轮已向用户给出独立虚拟卡 `state/0f-acceptance`、本机刚构建的 4 个 WASM 包、原生桌面重新构建及 Hello/2048/IMU Cube/HiFiPlayer 的交互验收清单（含曲库、96 kHz FLAC、独立字体和动态歌词、后台播放、返回桌面、截图与重启）。用户回复“验收完成 完成”，据此登记 **0f.4 Windows 模拟器交互验收：用户确认完成（PASS）**。未收到逐项勾选结果、截图或串口/录屏附件，不虚构具体帧率、音频性能、测试时长或独立日志证据。该结果为用户确认，不是远端直接操控 Windows 得出的记录。
 
 [文档及本机包验收记录提交 da0c49e 的 workspace/package CI](https://github.com/a505283042/PrismOS/actions/runs/50504945947) 与 [firmware host CI](https://github.com/a505283042/PrismOS/actions/runs/50504945955) 均成功。仍需独立验证 **0f.5 S31 真机兼容性回归**：先只读探测当前固件的 Aster ABI、目标、SD 状态及串口；使用此前本机真实构建的 AOT 包安装 Hello、确认启动和退出后再逐步验收其他 APP；不自动烧录或更新用户已有音乐 APP，未做实机验收不得将 0f 整体标为完成。
+
+#### g. 0f.5 S31 真机兼容性回归及收尾（2026-12-20，中国标准时间）
+
+用户在既有 FakePod S31 固件上以 COM3 执行验收，未要求重新烧录。只读探测：`PONG sd=1 product=aster target=riscv abi=4.5 caps=fffee3 serial=shared transfer=packages board=fakepod-s31`。设备运行时 ABI/板型与候选包匹配；未读取设备固件精确源码提交或镜像哈希，不宣称此次重新构建/烧录了锁定固件。
+
+全部实机安装使用 13.13(e) 的同一批本机 AOT 产物：`D:/ESP32/PrismOS/artifacts/p1-3-3-0f-20261219-232329/aot/dist/riscv/fakepod-s31/`，由用户在 SDK 下执行 deploy 等验收工具。以下证据为用户提供的真实串口输出、报告与人工确认，未远程读取其本地附件。
+
+| 测试包 | 字节数 | 真机证据及结论 |
+| --- | ---: | --- |
+| `aster.hello` | 2676 | 串口完整传输、安装、AOT ready、Frame received、lifecycle passed、result=0；PASS |
+| `aster.game.2048` v1.3.0 | 254796 | 安装与 AOT 运行、460×460 初始化、MP3 16 kHz 双声道解码启动；PASS。复测安装目录 .v1 → .v0，best=16 表明读到了非零最高分；未单独取得触控全流程/退出的独立录像 |
+| `aster.imucube` | 73324 | 安装、AOT ready、460×460 初始化；IMU sample seq=1 err=0（加速度/陀螺仪均有返回值）；启动与传感器读取 PASS，未独立记录旋转画面 |
+| `aster.s31.gfx.acceptance` | 28908 | 1000 次事务、500 commits、500 cancels、500 cancel_verified、0 errors；PASS |
+| `aster.s31.surface.acceptance` | 见 SDK 验收报告 | 40 cycles、395 stale checks、39 live stale calls、40 busy checks、0 failures；功能与内存复核 PASS |
+| `aster.hifi` v0.5.0-alpha.12 | 1066200 | 串口全量传输，6 个资源、647628 B，安装 .v1；AOT ready、ABI min/target 4.5。用户明确回复“音乐 APP实际运行正常”，记为用户确认实际运行 PASS；不据此填写每种码率、字体、后台时长或性能的独立测量结果 |
+
+**GFX 详细证据：** board=fakepod-s31、460×460、pitch=920、format=4098；guest_surface=423200、frame_staging=423200、app_ring=6144、app_arena=131072 bytes；copy_peak=137216、logical_peak=1120832，COPY 与 MAX_BATCH（256 条 commands）result=PASS。DONE cycles=1000 commits=500 cancels=500 cancel_verified=500 errors=0 elapsed_ms=34055；STOP surface_destroy=0，APP finished result=0。比较 after_ui_before_app 与 after_runtime_run：内部 free 132543 → 132263 B（−280），blocks 324 → 330；PSRAM 15247248 → 15247248 B、blocks 118 → 118。该比较是运行时边界，不等于 UI 重建后的稳定快照；未取得独立视觉记录，不报告物理 FPS。
+
+**Surface 详细证据：** SDK `s31_surface_acceptance.py` 使用 prebuilt AOT package；SHA-256 `2330a3b2de77d411fe23cd017ce25c2f4eaf841b28f085861be82c3c3f8c7f8d`。报告目录 `D:/ESP32/prism-sdk/artifacts/s31-surface-acceptance/0f-20261220-010106/`；Tested UTC 2026-12-19T17:02:27+00:00。10 simple、10 cancelled、10 active_destroy、10 scale_fit，failures=0；STOP active_surface=0、cleanup_rc=0、result=0。用户提交 `report --run-dir $surfaceRun --memory-result PASS` 的正式 Overall: PASS，8 个验收 checks 全部 PASS。
+
+| UI-owner heap snapshot | Before | After | Delta |
+| --- | ---: | ---: | ---: |
+| Internal free (B) | 132571 | 132463 | -108 |
+| Internal largest (B) | 43008 | 52224 | +9216 |
+| Internal blocks | 322 | 326 | +4 |
+| PSRAM free (B) | 14613336 | 14613336 | 0 |
+| PSRAM largest (B) | 14417920 | 14417920 | 0 |
+| PSRAM blocks | 132 | 132 | 0 |
+
+本轮功能/内存通过，仅证明本次测试范围内的资源回收表现，不宣称无限次运行无泄漏。报告列出的 device.log、memory-before.log、memory-after.log、acceptance.json 保留在用户本地，未上传至仓库。
+
+**重复部署与遗留风险：** 首次 2048 完整安装运行后，紧接一次部署在 205824/254796 B 处返回 `ERR -110`，未安装成功；根因未确认。后续 HiFi 1066200 B 完整传输成功，按返回桌面后再安装的操作指导，2048 连续两次全量传输、安装、AOT 加载成功（.v1、.v0），第二次有 2048 初始化与音频输出日志；本轮复测 PASS，保留历史传输异常，不宣称已修复根因或验证活动 APP 下并发传输。多款 APP 仍出现 WAMR `Cannot override max memory with value greater than module max memory` 警告，未阻止本轮 AOT 加载；后续单独核对 WAMR 内存上限策略，不在本阶段改变运行时。
+
+#### h. 0f 兼容基线结论与下一阶段
+
+**P1.3.3.0f：限定的 S31 代表性兼容基线验收通过（2026-12-20）。** P1.3.3.0a–0f 的七仓库初始化、继承、契约绑定与代表性回归范围完成。该结论不扩大为每个 APP、每种编码/码率、所有板型、物理固件重建、完整触控/IMU 视觉回归、主题切换专项、外部主题、下载/签名发布或所有资源的完整验收；TouchTest 与未纳入本批的游戏/板型专测、独立性能/听感量化、固件镜像精确指纹及未记录的交互子项保留未独立验证状态。Windows GUI 与 HiFi 实际运行是用户确认，不虚构细项日志。
+
+0f 代码提交 044e135、用户确认 Windows GUI 的文档提交 [0b1ea81](https://github.com/a505283042/PrismOS/commit/0b1ea81361a0623cb8b92b4bb93c900dab86fd9e) 已通过主机与包 CI（[50508168241](https://github.com/a505283042/PrismOS/actions/runs/50508168241)、[50508168254](https://github.com/a505283042/PrismOS/actions/runs/50508168254)），本节新增内容仅为验收归档。锁定的六个 peer 提交仍为 13.12 的归并后基线；固件运行时代码与公开 ABI 不变，旧生产发布保持禁用。保留 0f 代码/测试与实际锁定历史，优先快进合并到 main，不重写历史，不自动删除分支、发布或烧录。
+
+下一步按第 7 章既有顺序先开始 **P1.3.3 外部 Theme / APP View 分包架构设计**，以已验证的 PrismOS/SDK/模拟器基线审计模块隔离与安全边界；之后进入 P1.4 最小外部桌面可行性验证。HiFi 优化、字体独立分发及 NAS 商城按原路线独立开展，不在本轮提前更改代码。
