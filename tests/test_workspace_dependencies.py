@@ -29,10 +29,13 @@ class WorkspaceDependencyLockTests(unittest.TestCase):
         lock = load_lock(ROOT / "config/prism-workspace.lock.json")
         self.assertEqual(lock["contract"]["abi"], "4.5.0")
         sdk = next(item for item in lock["repositories"] if item["id"] == "prism-sdk")
+        apps = next(item for item in lock["repositories"] if item["id"] == "prism-apps")
         sim = next(item for item in lock["repositories"] if item["id"] == "prism-sim")
         matrix = json.loads((ROOT / "contract/release-matrix.json").read_text(encoding="utf-8"))
         self.assertEqual(matrix["sdk"]["repository"], sdk["repository"])
         self.assertEqual(matrix["sdk"]["revision"], sdk["revision"])
+        self.assertEqual(matrix["apps"]["repository"], apps["repository"])
+        self.assertEqual(matrix["apps"]["revision"], apps["revision"])
         self.assertEqual(matrix["simulator"]["repository"], sim["repository"])
         self.assertEqual(matrix["simulator"]["revision"], sim["revision"])
 
