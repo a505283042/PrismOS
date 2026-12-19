@@ -15,7 +15,15 @@
 
 #define THEME_KV "prism.ui"
 #define THEME_KEY "theme"
-static const aster_ui_theme_t *const themes[] = {&aster_ui_theme_flux, &aster_ui_theme_probe};
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+extern const aster_ui_theme_t prism_ui_theme_external_poc;
+#endif
+static const aster_ui_theme_t *const themes[] = {
+    &aster_ui_theme_flux, &aster_ui_theme_probe,
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+    &prism_ui_theme_external_poc,
+#endif
+};
 static atomic_int active_index;
 static atomic_int pending_index = -1;
 static atomic_bool show_requested;
@@ -209,7 +217,19 @@ static void switch_at_safe_point(void)
 
 /* 启动仍先使用 FLUX，保留首次资源准备及字体预热流程。 */
 int aster_ui_shell_init(void) { return themes[0]->init(); }
-void aster_ui_shell_show(void) { (void)active()->show(); }
+void aster_ui_shell_show(void)
+{
+    bool ok = active()->show();
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+    /* Desktop home() can remount directly instead of requesting an idle show.
+     * Report a failure only for the experimental adapter here; the regular
+     * switch transaction handles its own failure/rollback. */
+    if (!ok && active() == &prism_ui_theme_external_poc)
+        aster_ui_shell_theme_report_mount_failure();
+#else
+    (void)ok;
+#endif
+}
 void aster_ui_shell_request_show(void) { atomic_store(&show_requested, true); }
 void aster_ui_shell_show_page(int page) { atomic_store(&page_requested, page ? 1 : 0); }
 void aster_ui_shell_step_page(int dir) { active()->step_page(dir); }
