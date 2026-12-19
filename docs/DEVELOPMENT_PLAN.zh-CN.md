@@ -1219,3 +1219,11 @@ themes/prism.preview/
 - 适配器只在原生模拟器显式编译 `--external-theme-poc` 后可用；启动时 `--theme-poc` 选主题。使用 LVGL 单 owner、既有应用注册和启动/返回，未接入 WAMR 新 runtime、任意脚本、资源安装/签名/商城或真机固件。隔离 SD state 中编辑 JSON 后重启或重新挂载即可验证布局变化。
 - 隔离 Linux 工作区共享 parser 5 组测试通过，原有 host Shell 单测通过；Windows 本地操作、实际 WASM APP 交互、字体和时钟视觉、故障回退及重启均待验收。原生 core CI 增加真实 LVGL 文件布局及点击/交接/回退测试；另增 Qt 空虚拟 SD（本地字体，无需商城）安装 2048、主题点击启动实际 WASM 并返回原桌面测试；CI 结果独立于 Windows 本机与 S31 真机验收。
 - P1.4.1a 验收后进入 P1.4.1b 补足 Windows 生命周期、设置及资源指标；再 P1.4.1c 验证 S31（暂不烧录）。
+
+### 16.1 自动化验收（2026-12-20，北京时间）
+
+候选锁提交 `5e4db6ea69c15b21adeb44e5fa7d899ea9b24f97`，模拟器 `dc925060c290221d3880ce5331d49b22d2fc4fa9`：四个工作流均成功。
+
+- [固件契约与宿主运行时](https://github.com/a505283042/PrismOS/actions/runs/50522645642)；[精确工作区契约](https://github.com/a505283042/PrismOS/actions/runs/50522645647)。
+- [模拟器与 SDK](https://github.com/a505283042/prism-sim/actions/runs/50522616447)；[原生 LVGL 与完整 Qt/2048、HiFiPlayer 回归](https://github.com/a505283042/prism-sim/actions/runs/50522616436)。原生测试通过文件布局/换色/顺序、触摸启动/返回、重启恢复、缺失/非法/符号链接拒绝与 FLUX 退回；Qt 在独立空虚拟 SD 中读取外部主题、安装 2048、点击启动真实 WASM、返回同一主题，截图与日志作为 CI artifact 保存。
+- 结论：自动化 Linux host gate PASS；Windows 本机（MinGW/Qt）仍待用户验收，S31 真机未测试未烧录，不将本步骤视为正式主题包发布或 ABI 更改。主分支不改动。
