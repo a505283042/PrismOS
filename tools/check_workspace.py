@@ -70,6 +70,9 @@ METADATA_CHANGES = {
     'tools/check_workspace.py', 'tests/test_workspace_dependencies.py',
     '.github/workflows/workspace-contract.yml', '.github/workflows/publish-release.yml',
     'docs/DEVELOPMENT_PLAN.zh-CN.md', 'README.md',
+    # Host test fixture updates do not alter the compiled firmware source.
+    'tests/test_app_description.py', 'tests/test_fakepod_display.py',
+    'tests/test_fakepod_lcd.py',
 }
 
 

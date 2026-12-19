@@ -2,6 +2,7 @@
 import unittest
 
 from test_waveshare import ROOT, run_c
+from test_fakepod_lcd import HOST_LCD_STUBS, presenter_state
 
 
 class FakePodDisplay(unittest.TestCase):
@@ -24,10 +25,6 @@ static uint8_t *snapshot = retained;
 static uint16_t staging[16], *bounce = staging;
 static bool panel_blank;
 static unsigned transfers;
-static void xSemaphoreTake(int semaphore, int timeout)
-{
-    (void)semaphore; (void)timeout;
-}
 static int esp_lcd_panel_draw_bitmap(int handle, unsigned x, unsigned y,
                                     unsigned right, unsigned bottom, const void *pixels)
 {
@@ -38,7 +35,7 @@ static int esp_lcd_panel_draw_bitmap(int handle, unsigned x, unsigned y,
     transfers++;
     return ESP_OK;
 }
-''' + driver + r'''
+''' + HOST_LCD_STUBS + presenter_state(source) + driver + r'''
 int main(void)
 {
     uint8_t app[32], saved[32];

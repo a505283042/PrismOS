@@ -53,9 +53,9 @@ static aster_service_app_t recs[]={
  {.id="aster.player",.name="Player",.description="APP 自己的介绍"},
  {.id="org.example.dynamic",.name="动态应用",.category="tool",.description="独立安装的介绍"},
  {.id="org.example.old",.name="旧应用"}};
-static int aster_service_app_count(void) {return 3;}
-static bool aster_service_app_snapshot(int i,aster_service_app_t *out) {if(i<0||i>=3)return false;*out=recs[i];return true;}
-static bool aster_service_app_find(const char *id,aster_service_app_t *out) {
+static int aster_ui_shell_catalog_count(void) {return 3;}
+static bool aster_ui_shell_catalog_snapshot(int i,aster_service_app_t *out) {if(i<0||i>=3)return false;*out=recs[i];return true;}
+static bool aster_ui_shell_catalog_find(const char *id,aster_service_app_t *out) {
  for(int i=0;i<3;i++) if(!strcmp(recs[i].id,id)) {*out=recs[i];return true;}
  return false;
 }

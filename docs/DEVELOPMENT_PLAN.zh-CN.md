@@ -826,3 +826,5 @@ P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验�
 - 仍待独立 workspace CI 完成及用户 Windows 同级工作区验收；PrismOS 合并后的 main 既有 host CI（[运行 50494484918](https://github.com/a505283042/PrismOS/actions/runs/50494484918)）存在 3 项测试夹具错误：launcher 元数据测试与两项 LCD partial window 测试。不可据此宣称 0e 整体通过。0f 代表性 HiFi AOT 构建与 verify、完整兼容回归及真机性能/稳定性仍需独立验收，不烧录、不发布。
 
 Windows 在固定工作区执行 `py -3.13 -X utf8 tools/check_workspace.py`；如使用严格模式，在不删除个人配置的前提下另建干净的工作树执行 `--require-clean`。用户本地工作区未被本轮远端操作修改。
+
+后续验收：七仓库 [精确 workspace contract CI（50496641385）](https://github.com/a505283042/PrismOS/actions/runs/50496641385) 已验证七个 Git checkout 均为 clean、ABI 4.5.0、SDK/模拟器/HiFiPlayer 清单及 release matrix 全部 PASS，8 项锁策略测试通过。原 main 的三个主机测试失败为旧夹具编译缺失：将 FLUX 测试 stub 对齐 UI Shell catalog API，并让两个 CO5300 测试使用当前生产 LCD profile/pipe 声明和主机 FreeRTOS/ESP stub；不改动固件运行时代码，不跳过原断言，额外覆盖单缓冲及乒乓模式各 100 次随机局部矩形。相关 4 项 C 主机测试在源码快照中通过；全量 CI 重新执行中。
