@@ -402,7 +402,7 @@ prism-themes 维护主题音效与独立提示音资源，固件保留播放入�
   - [x] P1.3.1 主题及内存诊断（提交 ca6157e，S31 编译烧录和命令已验证）。
   - [x] P1.3.2 生命周期、音频资源隔离及内存排查（提交 c043bb6，累计 140 次切换稳定，原 EBUSY 未复现；听感仍待确认）。
   - [x] P1.3.3.0 多仓库初始化及 Aster 继承（0a–0f 限定范围验收通过；证据与未覆盖项见 13.13）。
-  - [ ] P1.3.3 外部 Theme / APP View 分包架构设计。
+  - [ ] P1.3.3 外部 Theme / APP View 分包架构设计（候选 v0.1 已写入第 15 章，待评审及最小技术验证）。
 - [ ] P1.4 外部桌面、Prism UI 公共组件及普通 APP 通用主题适配（P1.4.1–P1.4.5）。
 - [ ] P1.5 HiFi Core/View 分离及可选 L3 独立 View（P1.5.1–P1.5.4）。
 - [ ] P2 多字体。
@@ -994,3 +994,220 @@ S31 package gate: PASS; report: /mnt/d/ESP32/PrismOS/artifacts/p1-3-3-0f-2026121
 0f 代码提交 044e135、用户确认 Windows GUI 的文档提交 [0b1ea81](https://github.com/a505283042/PrismOS/commit/0b1ea81361a0623cb8b92b4bb93c900dab86fd9e) 已通过主机与包 CI（[50508168241](https://github.com/a505283042/PrismOS/actions/runs/50508168241)、[50508168254](https://github.com/a505283042/PrismOS/actions/runs/50508168254)），本节新增内容仅为验收归档。锁定的六个 peer 提交仍为 13.12 的归并后基线；固件运行时代码与公开 ABI 不变，旧生产发布保持禁用。保留 0f 代码/测试与实际锁定历史，优先快进合并到 main，不重写历史，不自动删除分支、发布或烧录。
 
 下一步按第 7 章既有顺序先开始 **P1.3.3 外部 Theme / APP View 分包架构设计**，以已验证的 PrismOS/SDK/模拟器基线审计模块隔离与安全边界；之后进入 P1.4 最小外部桌面可行性验证。HiFi 优化、字体独立分发及 NAS 商城按原路线独立开展，不在本轮提前更改代码。
+
+## 15. P1.3.3 外部 Theme / APP View 分包架构设计（2026-12-20，候选 v0.1）
+
+**状态：独立架构设计分支，源码审计与首版方案草案完成；待评审及 P1.4.1 最小技术验证。** 此章细化第 5.1、6、7、12、14 章，不冻结公开 ABI、资源二进制格式或发布协议，不代表设备已能安装外部主题。不修改固件运行时、SDK、APP、模拟器或其他六仓库。P1.3.3.0f 的限定兼容范围已通过，遗留 WAMR 警告和单次串口传输超时继续保留为独立问题。
+
+### 15.1 基线与源码审计
+
+建分支基点为 PrismOS [95d3199](https://github.com/a505283042/PrismOS/commit/95d3199edc7b21ffc831ee9081162ddd40fa428d)（0f 已合并 main；主机与工作区/包 CI 均 success）。下表路径均相对于对应仓库，按固定 SHA 读取；不是与上游动态同步的设计。实际设备使用 S31 RISC-V、460×460 CO5300，运行既有 ABI 4.5 固件；不把本机测试包的源码哈希当作已烧录固件镜像哈希。
+
+| 仓库 | 源码/契约基线 |
+| --- | --- |
+| PrismOS | `95d3199edc7b21ffc831ee9081162ddd40fa428d` |
+| prism-sdk | `7cccd186b7ee0f3ee6c201c6414ae43af8fcf39d` |
+| prism-apps | `7fc9feffc3d0c746a82bfc8e745739ab5d07e548` |
+| prism-sim | `13ecc6e831a83cd01f0c409c6c9feffe079421ea` |
+| prism-themes | `53a4ad5da44d1ddb8a57bc0320710a1af0c178fa` |
+| prism-fonts | `7c9923eb3312781c97743119c202e2ffbad334ae` |
+| prism-releases | `9508edf78716ac37e3f534e2b8f1a8f32a17b926` |
+
+| 审计位置（链接见固定基线） | 实际实现 | 对新架构的限制 |
+| --- | --- | --- |
+| PrismOS `systems/zephyr/ui/launcher/ui_theme.h`、`ui_shell.c` | 原生 C 函数指针主题结构；静态 `themes[]` 仅 FLUX、Probe，原子 pending index；保存 `prism.ui/theme` 稳定 ID（恢复缓冲为 32 字节）。切换前 drain，旧 hide、新 init/show、首帧 drain、再 KV；失败回滚或 FLUX；显示故障锁止至重启 | 外部数据不能直接写入 native 函数指针；新增宿主 adapter 由 UI owner 调用。目录注册需用稳定 ID/版本/代际，不能将旧索引跨动态目录更新使用；扩展 ID 长度前须评估原 KV 兼容 |
+| 同目录 `ui_shell_lifecycle.c`、ESPIDF `components/aster_ui/ui.c` | 现有统一清屏/输入释放、qpanel、手势、音效资源清理；`aster_idf_ui_before_app` 设置 app_active 并 hide，`after_app` 请求重新显示；UI、安装进度与 APP worker 共用所有权 | 主题不能新增独立 UI task、LVGL 实例或显示所有者；前台 APP 下不做主题切换；保留系统接管退出、恢复和快捷面板 |
+| ESPIDF `components/aster_runtime/runtime.c`（54–185、301–322、401–550、571–735） | `active_instance`、exit/stop/pause、callback deadline、fps、image budget 单例；每次 run 调用 WAMR full_init、注册 native、load、instantiate_ex、create_exec_env，运行后 destroy_exec_env/deinstantiate/unload/runtime_destroy；init/event 必需，其他生命周期可选；运行时 AOT profile 要可中断 | 现有 runner 不是常驻多 VM 管理器，无法让桌面 AOT、APP Core AOT、View AOT 同时独立运行而保持当前生命周期。模块实例各有线性内存，不能传 native 指针或 guest offset 给另一模块 |
+| 同目录 `files.c`、`apps.c`、`graphics.c` | 文件权限 `app_id`、`permissions`、8 文件/4 目录句柄为静态上下文；guest ranges 校验、assets 只读；appmgr start 受权限限制并请求退出当前 APP 交接；surface/frame/触摸队列与 gfx 清理为共享状态，cleanup 释放当前实例拥有资源 | 外部 View 不能继承 APP 或系统的原始文件权限、调用卸载/安装/启动任意 APP 或自行抢 Surface；当前全局状态不可无条件共享多实例。新资源由专用只读 resolver 暴露 |
+| `contract/include/aster/app.h`、`surface.h`、`gfx.h`、`player.h` | 既有生命周期、Surface/GE、可选系统 media session（退出 APP 后存活）；Surface buffer ptr 只对该 APP 线性内存有效；panel-canvas 与 SCALE_FIT 是有条件能力 | 首版复用既有宿主渲染、系统音频和 APP 图形路径，不改现有 ABI 4.5 的结构/导入；主题不能成为新的解码/播放服务 |
+| `systems/zephyr/services/aster_pkg.c`、`common/package/aster_pkg_format.h`、`contract/package-format.json` | ASTP v1（64/72 字节头、WASM/AOT/assets、flag signed=1/assets=4）。APP 运行时安装拒绝 busy，写 inactive .v0/.v1、校验 manifest CRC、新 .activeN 序列提交记录，保留 base 用户数据 | 资源包不是 APP；不可把主题当可运行 ASTP 安装进 APP registry。借鉴版本目录、校验与提交记录，但另设资源登记；不要假定 FAT 上 rename 天生掉电原子 |
+| prism-sdk `tools/aster.py`、现有 build/verify、公开头文件 | SDK 是 APP 编译/验证及部署入口 | 后续扩展独立资源 validate/pack/verify 链路；PrismOS 先决定契约、SDK 按固定版本导入，不修改旧 ASTP 解析语义 |
+| prism-apps `HiFiPlayer/app.toml`、`src/main.c`、`music_catalog.c`/`music_browser.c`/`music_groups.c`/`lrc.c`/`paper.c` 等 | alpha.12、4 MiB initial / 5 MiB max 线性内存，1 MiB heap；main 中同时持有 Surface/GE、player snapshot、目录、歌词动画、交互状态，`player_command` 走 `aster_player_control`，`play_index` 封装曲库有效性判断；已拆文件但尚未完成 Core/View 契约 | v0.1 不重构 HiFi；P1.5 须渐进提取业务状态与动作，由默认 View 先验证；L3 只能访问 Core 快照和有限动作，保持系统原有单一播放器 |
+| prism-sim `desktop/native/CMakeLists.txt`、`desktop/build_native.py`、`desktop/main.py`、`src/host.js` | Qt 管理原生 Shell 子进程和 WASM bridge，native 编译直接包含 PrismOS Shell/FLUX/Probe；Node Host 通过 WebAssembly.Instance 运行 APP；Windows 与设备可共享 C parser/宿主布局实现，但 Node WASM 非 S31 AOT | 优先在 native Shell 上验证外部桌面，再在 Node Host 验证 Prism UI 解析及装配。应显式绑定候选固件 SHA；发现 raw CMake 默认路径仍可回退同级 aster-firmware，而 build_native.py 显式传选定固件，P1.4.1 核对直接 CMake 路径，不在本设计提交改变它 |
+| themes/fonts/releases README（0d） | 资源、字体、发布职责脚手架；无安装运行时、正式签名或生产发布 | 只定义起始约束，后续按验证结果再更新各仓库，不虚报可安装资源 |
+
+### 15.2 执行模型决策：首版使用受限资源布局，不直接增加 AOT 实例
+
+| 方案 | 是否能改变布局/动画 | 兼容/资源代价 | 决策 |
+| --- | --- | --- | --- |
+| 编译期绑定 native C/APP 逻辑 | 是，需要重新编译固件/APP | 最接近 FLUX 和当前 APP，但新主题必须部分重刷或重装，不满足独立安装最终目标 | 仅保留内置 FLUX、默认 View、诊断 adapter 与对照基线 |
+| **受限声明式布局 + 宿主 C adapter / APP 内 SDK 组件** | 是：位置、尺寸、层级、图标、状态、列表、预设导航、有限动画与明确动作。不能执行任意逻辑 | 不需要桌面 VM；普通 APP 可保留现有布局；L3 解释器可在现有 APP 实例内共享 Core 访问接口；需验证 parser、renderer、资源读和安全限额 | **优先验证；P1.4.1 首选** |
+| 独立受控 WASM/AOT View | 理论上可实现更复杂自定义动画和交互 | 当前 ESP runner、权限与图形全局状态不支持并发隔离；另需内存、生命周期、native 边界、看门狗、可中断 profile 与认证审计 | 暂不承诺。仅在声明式能力不足且多实例实验通过后另立任务；不得加载任意原生机器码 |
+
+原则：不把任意代码放入主题包首版，不引入 Lua/JS/HTML 等通用解释器，不把主题绘制变成第二套 APP 运行时。声明式不是“只能换颜色”：可提供完整不同桌面布局，L3 能提供完全不同的播放页面结构、导航和有界状态动画；不受支持的复杂效果由宿主/SDK 经版本化新增组件扩展，或留给默认 View。方案为设计候选，下一阶段通过最小实现测出失败边界后再定稿。
+
+### 15.3 系统拓扑与所有权
+
+```text
+              设备系统服务（音频、曲库接口、存储、输入、设备状态）
+                                    ^
+                            现有 ABI 4.5
+                                    |
+         系统 Shell / 单一 UI owner + 现有 APP worker（时序互斥）
+          |                |                 |
+   原生 FLUX 保底      外部桌面 Adapter      APP 运行（一份 guest）
+   快捷面板/安全退出     宿主 LVGL           APP Core + 默认 View
+                        ↓                    + SDK 组件 / L3 layout reader
+              只读 Theme Resolver      只读 L1/L2/L3 资源快照
+                        |                    |
+                      版本资源 registry （不直接控制系统服务）
+```
+
+- 桌面：新 adapter 是固件内已编译的 `aster_ui_theme_t` 实现候选，外部数据仅提供布局和样式，永远不含函数指针。优先宿主 LVGL + 已有 Shell API。UI owner 消费有界输入/事件，并映射到宿主允许的系统动作；启动 APP 仍走现有 launch callback / app manager。桌面 hide 后销毁节点、定时器及资源租约，保留轻量主题 ID/偏好/描述；APP 停止后按 ID 重新解析可用版本、重建桌面。
+- 普通 APP：保留原来的一份 guest、Surface/GE、布局和业务回调；后续 SDK 提供语义组件薄层，按会话获取只读主题快照、解析资源并使用已有 GE/绘制接口。不得在 guest 中创建宿主 LVGL 对象或把它的指针跨 VM 传递；通用组件优先使用 host/guest 共用的样式描述与两条现有渲染后端。后端一致性通过语义状态/布局断言及截图测试，不承诺跨后端像素完全相同。
+- L3：首选将受限布局解释器/组件链接在 APP 内部（不是第二份 guest），从只读 View 包获取数据；由 APP Core 显式注册可展示的状态、动作和受限资源查询，布局只消费接口，不可执行 APP 内任意函数、导入 native 或重建播放器。默认 View 永远在 APP 安装包内；未适配 APP 不调用新接口。
+- 公共系统覆盖层（返回键/快捷面板/电源/退出确认/首次设置）继续由 Shell 控制且可优先消费触点；主题仅允许经校验的 palette/组件样式，不得画一个仿系统错误/权限确认来接管真正动作或隐藏救援入口。
+- 字体角色由系统/APP 现有路径及独立资源解析提供。用户选定字体/提示音优先于主题推荐；HiFi ALV1 不进入普通 .ast 或所有主题资源。保留系统 cpfont、ALV1 原读路径及缺字/缺包默认回退；独立字体包 P2、提示音 P3 再定义。
+
+### 15.4 Theme 核心 + L1/L2/L3：明确什么可独立更新
+
+| 分包 | 必需 | 匹配键/职责 | 独立更新后 |
+| --- | --- | --- | --- |
+| Theme core | 是 | Theme ID、版本、Theme API、板型/尺寸/能力，桌面布局、完整 L1 视觉契约 | 整套主题无须重装已接入 APP；切换经 Shell 安全点 |
+| L1（随 core） | 是 | Component API、稳定语义 ID，如 `button.primary`、`icon.play`、`surface.card`、`text.title` | 颜色、形状、切片、字体角色、图标和状态样式改变；普通 APP 页面位置及业务保持 |
+| L2 override | 否 | Theme ID + APP ID + Component API + 兼容 APP/Theme 版本；仅覆盖白名单资源 | 只改变声明的图标、插图、背景、局部样式，不修改按钮动作/布局/权限 |
+| L3 view | 否 | Theme ID + APP ID + 明确 View contract ID/版本 + 兼容 APP/Theme 版本 + Component API + 设备能力 | 更换完整布局、受限导航和动画；同一个 Core 与默认 View 保留，不复制曲库/歌词解析/播放逻辑 |
+| Font / Sound | 否 | 各自资源 ID + 版本 + 格式；Theme 仅声明可选推荐角色 ID | 用户独立安装、选用、升级，各角色失败回默认；禁止重复打进 APP/每套主题 |
+
+解析规则（首版 APP 会话固定快照，无运行中热切换）：
+1. 启动桌面：校验 active Theme core 和缓存引用；缺卡、无版本、错误 API/能力、布局解析/首帧失败时走上一可用版本或 FLUX。FLUX 与救援入口不依赖外部卡/服务器。
+2. APP 启动：检查 APP 是否声明并实现 Prism UI / View 契约。没有声明/适配则完全走旧 APP；不为它强行套用主题。
+3. 有适配时选兼容 L3，创建失败在 UI 安全点销毁部分 View，回 APP 默认 View（仍可用 L1/L2）。不重启或重建音频服务；若 Core 本身 trap 按原 runtime 退出，不假称 View 回退能修复 Core 错误。
+4. 单资源查找：L2 → L1 → APP/系统默认值；字体/提示音先用户选择再主题推荐。L2/L3 缺失/不兼容不影响 Theme core/其他 APP；校验失败不允许混用不同 generation 的资源。
+5. 无网络时使用完整已验证本地版本。首次下载安装 Theme core（带完整 L1），按已安装且宣告适配的 APP 选取 L2/L3；不强制下载所有 APP 的 View。未来服务器索引由 P4 完成，P1.4 只验证本地 TF 卡/虚拟 SD。
+
+### 15.5 候选契约与组件语义
+
+这里的 API 名称、参数、数值均为 v0.1 草图，**不是已经导出的 SDK 函数或承诺的正式 ABI**。独立版本轴：现有 Aster ABI 4.5.0；Theme API；Component API；每个 APP 自己的 View contract ID + major/minor；资源 schema；包格式版本。大版本不兼容则拒绝，支持的次版本才可按 size/version 进行有界扩展；前后兼容语义由测试冻结，不只比较数字。新增导入必须经过固件 exporter、SDK importer、模拟器契约和能力检查。WASM 静态导入即使运行时分支不调用也可能在旧固件实例化失败，因此需保留原始 .ast 构建，或使用明确的新最低 ABI/目标能力发布兼容变体；不把“运行时 if 检查”误当旧固件导入兼容。
+
+**Theme adapter 生命周期（宿主内部）**
+- register/resolve(id, version, display_caps) → verified descriptor；固定已验证 generation，校验资源上限与状态机。
+- preflight：文件/清单/签名策略、布局语法、组件语义、适配屏幕、可用内存；不提前创建另一全屏 UI。
+- prepare/show/hide/tick → 复用 `aster_ui_theme_t` 原生回调，外部文件只描述数据，adapter 负责请求帧、排入动作和错误上报；hide 可清理部分初始化且幂等。
+- snapshot：palette、font role、部件默认样式及图标 ID，提供宿主控制的版本/代际，用于 APP session，不能保存 native 对象地址。
+- 系统动作首批候选：`desktop.page`、`app.catalog`（只读分页）、`app.launch`（仅已登记 APP 的稳定 ID，由宿主校验并排队）、`settings.open`（固定白名单）、`system.home`。不提供任意 shell、URL、路径、权限提升、电源关机或 APP 安装/卸载的自由命令；系统敏感动作仍走原系统入口。
+
+**Prism UI 组件 API（候选 SDK 薄层）**
+- 逻辑对象由 APP 布局持有：语义角色、rect/布局约束、状态（normal/pressed/disabled/selected/focused/progress）、文本/数值/图标 ID、触摸语义动作。主题只提供 style token，不改变业务 action 与内容；组件主题量子化为有限参数、九宫格/切片、固定预设状态过渡。
+- 第一批语义：`surface.background/card`、`button.primary/secondary`、`icon.play/pause/next/previous`、`text.title/body/caption/value`、`list.item`、`navigation.tab`、`slider.progress/volume`、`toggle.default`、`dialog.confirm`、`progress.loading`。按可访问性/禁用状态保持可辨识，默认实例必须可用。普通 APP 不需要为了这些角色实现 L3。
+- 候选调用边界（非实际导出）：`ui_theme_snapshot(out,size,version)` 获取本次会话小快照；`ui_style_get(role,state,out,size)` 返回有界结构/默认值；`ui_asset_open(role,slot,handle)`、`ui_asset_read(handle,dst,count)`、`ui_asset_close(handle)`。宿主授权实际 caller APP ID 与 pinned theme generation，不接收未经验证的任意文件路径/APP ID；返回错误用现有 ASTER_E* 风格，资源不存在可回退，过期句柄失败。用户字体独立 resolver 不经 APP 任意路径提升。若新增导入不合适，P1.4/P1.5 将先验证宿主只读、有界的现有存储适配方式，不能跳过权限隔离。
+- 资源 ID、文本和布局参数全部按长度校验、整数溢出防护、UTF-8 校验；宿主/guest 只复制有界值或经过 owner+generation 标记的 opaque handle；不直接返回 LVGL 指针、文件指针、guest offset 给另一个 guest。所有资源引用在 View detach/APP exit/卸载后按租约释放（原生对象只能在 owner 安全点释放）。
+
+**L3 APP View 接口（候选；以 HiFi 第一个案例）**
+- Core 唯一掌握真实播放状态、曲库、选中曲目、歌词源、搜索/分组、队列、进度、音频输出、持久化。系统 `aster_player_get_info/control` 仍为播放权威；Core 发出请求后以系统反馈刷新，View 不乐观改成虚假播放状态。
+- Core 公开拥有型、版本化快照，例如 contract=`prism.hifi.view` 1.x；header {size, version, generation, changed_mask, capabilities}，正文包括 track_id/title/artist/album、position_ms/duration_ms/rate/bits、player_state、can_seek/can_next、cover_token、lyrics_generation、queue_mode、output_mode、spectrum 的有限采样。版本化字段可用次版本扩展；时间用 ms，文本 UTF-8 有界，状态枚举有 unknown，错误与禁用状态可见。
+- 歌曲列表分页 query(view_generation, cursor/index, limit)；返回最多 16/32 行（待测），由 Core 执行筛选/排序；item 用稳定 track_id + catalog_generation 而不是 UI 行号；过期列表操作拒绝并刷新。歌词按需查当前/邻近有限行，封面用 Core 发布的受限 token 解析为数据/图形资源，不给 View 整份 FLAC 或 SD 路径；频谱只传已有 bin/采样，View 禁止再做独立解码。
+- action {contract/version, view_generation, action_id, request_id, bounded args} 如 toggle_playback, next, previous, seek_ms, select_track(id,generation), set_queue_mode(mode), show_page；由 Core 校验状态、能力与范围，排到原 guest 事件安全点，返回 result、request_id，并在新快照中确认。滑条 drag 只更新 View 预览，release 合并/限速一次 seek；按钮 down/up 序列由组件处理，拒绝重复或过期事件。无任意函数调用、脚本 eval、任意文件或网络 API。动画仅在 View 层变化，不增加 Core 解码器负担。
+- View 生命周期（同 APP 实例）resolve → validate → init/layout → input/update/render → suspend/resume → detach；失败时 abort 未提交的绘制，释放 View 对象/资源/订阅，回默认 View，保留 Core 会话及用户存档。禁止跨 theme/app version 的 callback/handle 泄漏。Core trap/APP 退出仍调用原 runtime cleanup；扩展 View 不能劫持 app_exit。
+- 若未来确有必要独立 AOT，另行证明模块实例 per-context 文件/权限/图形/定时器/stop/watchdog、loader 共享生命周期、严格 imports AOT profile、资源配额、无跨 VM 指针、所有动作排队及回退。未证明三项（独立实例+权限隔离、内存/时序、trap 后回退），不得启用。S31 与 Node 模拟器需分别验证，不从 Node 双 WebAssembly 实例推断 WAMR 支持。
+
+### 15.6 资源清单、布局与安装目录（候选数据规范）
+
+源树沿用 prism-themes 现有规划，示例（ID 仅用于 POC，不是发布主题）：
+
+```text
+themes/prism.preview/
+  theme.json
+  desktop/layout.json
+  ui/palette.json
+  ui/metrics.json
+  ui/icons/
+  app-overrides/aster.hifi/override.json   # 可选 L2
+  views/aster.hifi/view.json               # 可选 L3
+  views/aster.hifi/layout.json
+  preview/
+  LICENSES/                               # 素材来源和许可证
+```
+
+候选 Theme core 清单示例（逻辑 JSON、不是生产包 schema）：
+
+```json
+{
+  "schema": 1,
+  "kind": "theme",
+  "id": "prism.preview",
+  "version": "0.1.0",
+  "compat": {
+    "theme_api": 1,
+    "component_api": 1,
+    "board": ["fakepod-s31"],
+    "display": {"width": 460, "height": 460},
+    "requires": ["display", "touch"],
+    "runtime": "declarative"
+  },
+  "desktop": "desktop/layout.json",
+  "l1": {"palette": "ui/palette.json", "metrics": "ui/metrics.json"},
+  "optional": {"overrides": [], "views": [], "font_roles": {}, "sounds": {}}
+}
+```
+
+正式包需要独立不可变资源清单（relative path、type、byte size、SHA-256）、总包大小、清单摘要、来源/许可，及签名/可信 key ID 与版本匹配信息（本例不伪造哈希/签名）。core 分包只引用可选 font ID/role 等；L2/L3 各自身份与依赖 Theme ID + Theme compatible range + APP ID + APP range + Component API + [L3] View contract ID/major/minor；按固定清单依赖校验，不按显示名称匹配。不使用 ASTP app 包 magic/registry 存资源；未来决定正式 magic/扩展名/二进制载体、版本与验签格式；P1.4.1 可用严格验证的本地测试目录，不作为生产安装机制。
+
+候选布局示例（与上述候选 manifest 配合，单页最小 POC；字段/组件上限待实测）：
+
+```json
+{
+  "schema": 1,
+  "page": "home",
+  "layout": {
+    "type": "column",
+    "role": "surface.background",
+    "children": [
+      {"type": "text", "role": "text.title", "bind": "system.clock"},
+      {"type": "list", "role": "list.item", "bind": "desktop.apps",
+       "item_action": "app.launch"},
+      {"type": "button", "role": "button.secondary",
+       "label": "设置", "action": "settings.open"}
+    ]
+  }
+}
+```
+
+- 布局仅有已知组件/容器、rect/栅格/row/column、受限状态绑定、白名单动作、固定动画（opacity/translate/scale 的预设 easing/时长/范围）及有限列表模板；无通用表达式/脚本、无递归引入、无任意外部链接、无加载二进制可执行内容。桌面 bind 由宿主提供时间、状态或分页 APP ID；L3 bind 只由对应 Core 提供。未知必需组件/动作拒绝；可选资源/装饰允许明确降级。适配不是简单拉伸 460×460，后续 board 按 capabilities/viewport 合法重新布局；未适配则退 FLUX/默认 View。
+- 启动 POC 限 S31 460×460。候选初始护栏（不是冻结的产品规格）：manifest ≤32 KiB，单 layout ≤64 KiB，最多 8 页、总 256 node/活动页最多 128，嵌套深度 ≤8，单列表活动窗口 ≤16（Core 页上限 ≤32），每事件队列 ≤32（满则合并可合并状态或拒绝新请求），单包文件数 ≤128。Theme core 存储预估上限 8 MiB，L2/L3 各 ≤4 MiB，单个解码像素不超过已批准 viewport/资源上限；即使压缩文件很小也验证解码后的乘法/长度。未验证宽高、整数范围、未知类型、超限时在分配前拒绝；播放期间读/解码按帧/时间片，不能每帧打开 SD 文件或持续阻塞 UI owner。
+- 建议设备安装命名空间（物理 SD 上的逻辑路径，与现有 FAT 挂载大小写映射由 port 处理）：`/sd/aster/themes/<theme-id>/.v0`、`.v1`、`.active0/.active1`；L2 和 L3 有独立 key/slot（`/sd/aster/theme-overrides/<theme-id>/<app-id>/...`、`/sd/aster/views/<theme-id>/<app-id>/...`），不直接覆盖 APP 的 `/assets` 或存档。字体现有 `/sd/aster/fonts` 与 `/sd/aster/shared/hifi/fonts` 不改。Windows 虚拟 SD 映射到 profile state 的 shared/sd；保持首启文件及虚拟曲库独立。
+- ID 先限制 ASCII 字母数字、下划线、短横/点且不允许首点、连续 '..'，Theme ID 暂限 31 个字节以兼容现有 KV；禁止绝对路径、盘符、反斜杠、空段/..、NUL/控制字、多重编码绕过、FAT 大小写冲突、重复条目、超深目录、符号链接/重解析点、未列清单的文件及超限压缩。所有读取由只读根与归一化路径解析，校验版本内容摘要及引用。APP 私有数据不迁移、不删除，禁止 Theme/L2/L3 读写不属于其角色的数据。
+
+### 15.7 安装、激活与错误恢复事务
+
+安装/激活分开：即使包已验证和登记也不会自动激活。包安装期间保持现有 active 版本；优先禁止前台 APP、USB MSC 活跃/SD 未挂载、资源引用或显示 busy 时写覆盖。不能单靠“文件存在”或文件 CRC 当作来源可信；本地仅开发诊断显式允许无签名的非执行测试目录（生产构建默认拒绝未知来源）；正式分发需受信验证、哈希与签名，P4 前禁用自动发布/下载；无签名测试不得被标为生产可信。完整包验证需包含内容和 manifest，防止替换/TOCTOU，运行时不读取未经登记文件。
+
+- staging：检查空间、manifest/文件清单、路径、数量、大小、哈希、能力/接口；写入 inactive slot、关闭/sync 并回读校验，最后发布带 sequence+manifest digest/CRC 的提交记录。FAT 不假定单次 rename 掉电安全；启动扫描只选完整记录，忽略 staging/installing、坏记录与掉电残留。保留上一可用 slot，引用未释放不得覆盖或卸载；所有切换/安装从 UI/App owner 所协调的安全点进入。
+- activate：先 preflight（只读/轻量 metadata），检查 touch 全释放、无前台 APP/快捷面板/连接/退出确认/电源与 LCD 故障。记录 activation-pending ID/version（与已提交偏好分开），drain 前一帧 → hide 旧主题并释放对象/租约 → 装载新活动页 → 首帧并 drain → 保存 `prism.ui/theme` 稳定 ID/候选版本记录 → 清 pending（KV 失败按原行为暂时生效并告知；重启从最后有效记录恢复）。不提前把 active KV 指向未成功首帧的数据；无故障时也不得持有两套全屏 UI。
+- 启动默认先显示 FLUX；确认存储/布局完整后再恢复。pending 表示意外中断时优先 FLUX 或上一 verified version，限制重试次数，保留用户手动恢复入口；防止损坏包使设备反复崩溃。无卡/资源读取失败时 L2/L3 局部回退，活动桌面回到 FLUX，在安全点清除引用。
+- mount/parse 或预算失败：销毁部分创建资源（幂等、逆序），旧主题重建或 FLUX。若显示 drain 失败、DMA 可能仍引用旧缓冲，必须遵循现有 Shell 锁止切换并提示安全重启，不强行释放在途资源或冒充已完成回退。卸载活动主题时先切 FLUX 成功，再释放/删除；不能格式化 TF 卡、删除曲库/字体或修改现有首启资源。
+
+### 15.8 S31 资源预算、性能与诊断 gate
+
+基线来自 0f：460×460 RGB565 每整屏 423200 B；GFX 事务 copy_peak=137216 B、logical_peak=1120832 B，1000 次事务零错误，34.055s（不是屏幕 FPS）。Surface 40 次 UI-owner before/after PSRAM free 均为 14613336 B、largest 14417920 B，内部 free 132571→132463 B，largest 43008→52224 B；HiFi 线性内存上限实际 manifest 5 MiB。以上是当次实测，不是所有设备永远可用预算。
+
+首版目标/实验护栏：
+- 一份 UI owner，零新增常驻全屏缓冲/任务/第二 LVGL/第二 AOT；现有屏幕及 Surface 由当前 owner 控制。非活动主题无 LVGL 节点/动画/解码缓存。只加载活动页面资源，预渲染昂贵阴影/纹理，有限分辨率，复用 PPA/DMA2D、16-row LCD pipe、原有显示路径；不可遮蔽系统返回层。
+- POC 桌面新增 metadata/layout/对象 PSRAM 目标 ≤256 KiB，活动解码/资产缓存额外预算 ≤512 KiB（含临时内存，合计增量目标 ≤768 KiB 且不含既有 FLUX/LVGL 准确重用部分），用实测与 owner 诊断确认。首次 preflight 同时保留旧 metadata 也计入峰值；配额不足则缩小资源/组件并安全回退。内部稳定占用增量目标 ≤8 KiB，记录 largest/min/blocks，禁止新增 DMA SRAM 或 stack 使现有 LCD/音频路径恶化，不能从 16 MB 硬件标称值推断可用空间。
+- HiFi 保持现有 APP linear memory ceiling 及系统 media service；L1 样式读取/资源处理有界，L3 必须先测 Core 默认 View 内存/冷启动/播放时延基线，不能简单将主题预算与 5 MiB guest 最大值相加承诺满足。L3 若超限回默认 View，不更改本阶段已验收的 ABI/栈/内存参数。
+- UI update 使用 dirty 标记与现有帧调度。POC 初始目标：简单桌面交互截图/事件可达，P95 输入处理与首帧时延在相同刷新模式、相同资源情况下对比 FLUX/简单基线，报告增量和最长阻塞，不虚构 60 FPS。记录 cold/warm mount、PSRAM peak、internal largest/min/blocks、对象/定时器数量、frame/drain 错误、自动回退原因；在播放同时切换的听感/underrun/音频状态与未切换基线对照，不将未记录的零断音写作通过。
+- 稳态内存以 FLUX→外部→FLUX 的回到同一页、相同音频/网络条件的 UI-owner 快照比较，预热后执行 10/100 次（5/50 往返）与 40 次 APP/View 生命周期，随循环采样并核对资源句柄/对象/定时器回到基线；不得出现单调泄漏趋势或新的异常重启，真实阈值按实测波动评审，不把某次 +/− 小值视为绝对零泄漏。
+
+### 15.9 实施边界与验证矩阵
+
+先做技术验证，不先实现生产主题商城或完整 HiFi 重构。所有实验以新分支和固定 SHA，避免改动 main 已验证的运行时或依赖锁；需新增固件源码时在实验分支更新精确 source lock 及 CI gate，不为了通过而放开所有文件。Windows simulator 先使用独立虚拟 SD state，真实原有曲库/字体不被覆盖；S31 只在用户确认固件/备份和烧录范围后执行。
+
+| 阶段 | 最小产物 / 通过条件 | 依赖及证据 |
+| --- | --- | --- |
+| **P1.3.3 设计评审** | 当前 v0.1、源审计、模型决策、版本/权限/缓存/失败契约；明确独立 AOT 不为首版前提。确认用户希望的主题可表达布局/交互，记录未决项 | 本章设计证据，不声称运行验收；补 P1.3.2 主题重启恢复/后台音乐与 APP 返回专项，0f 用户确认不替代专项量化 |
+| **P1.4.1a 共享 parser/adapter PoC（下一步）** | 新 host 测试夹具：本地最小 core 目录；严格受限布局/语义动作。只生成一页文本、可滑动 APP 列表、设置与返回入口，基础 L1 角色可读；原生 FLUX+Probe 行为不变；异常数据拒绝/无文件回退 | PrismOS 主机 C 单测（路径、重复键/未知版本、UTF-8、长度、溢出、树深/节点/图像上限、销毁失败）；锁定共享 C 实现。此步不引入 WAMR 新 runtime、SDK 导入或资源发布 |
+| **P1.4.1b Windows 原生 Shell PoC** | Qt 工具栏/系统主题选择经现有 owner；显式指向候选 PrismOS checkout，460×460 独立 SD；实际点击 APP、回桌面、进入设置、系统返回、切换、异常/缺卡回退；截图/事件回放/重启/资源计数 | prism-sim native CMake、desktop bridge、必要适配；先核对 raw CMake 遗留默认 fallback，确保源码固定。旧 Node WASM Hello/2048/IMU/HiFi 不变。主机布局验证不替代真机 |
+| **P1.4.1c S31 最小外部桌面实机** | board/API/预算检查，校验 local test core；10/100 切换、APP 启停、触摸/显示 drain 错误故障注入、卡移除/冷启动/回退、后台音乐。保留 FLUX，不改系统 media/首启；如不达标暂停正式包实现 | 候选固件 host CI + S31 build；经用户同意后烧录测试、串口及 UI-owner 快照；报告真实帧/延迟/内存/听感。P4/S3 未测不写 PASS |
+| P1.4.2–4.3 | 资源 registry/本地包、版本/安装/卸载/恢复、完整 L1+第二套视觉明显不同的独立主题 | 确认设备/模拟器正确后再冻结文件格式/版本政策；P1.4.1 未过不得承诺主题生产可安装 |
+| P1.4.4–4.5 | Prism SDK 语义组件、只读资源机制、两类普通 APP 各接入一次；Theme A/B 换肤不改 APP 布局/业务/包；缺 L2→L1，缺 L1 fallback | 更新契约 exporter/importer、SDK + sim 精确绑定，运行既有 ABI4.5/10 包回归；新增 API 对旧 APP 与旧固件的发布变体验证 |
+| P1.5.1–5.4 | HiFi Core/default View 等价，再版本化数据/动作、L3 resolver 和完整差异布局；缺/失效 View 回默认，曲库、歌词、后台音乐保持正常 | 单独 alpha.12 对照 AOT/WASM，MP3/96kHz FLAC、歌词/字体、seek、封面、IMU、列表、后台/返回、40 生命周期；若声明式不能满足需求才立独立 AOT 隔离实验 |
+| P2/P3/P4 | 独立字体/提示音，NAS 资源服务、签名/索引/版本及按需分包下载 | 仅后续阶段；保留旧生产下载源与首启，未启用自动发布 |
+
+未决项评审清单：
+1. P1.4.1 验证与宿主 LVGL 最合适的最小组件/布局语法后，才冻结 Theme API 和资源包二进制协议；当前 JSON 示例不用于生成生产包。
+2. APP 侧可用既有 GFX/Surface 作 SDK 组件后端，资源 resolver 最小导入/兼容变体由 P1.4.4 技术验证决定；不将所有 APP 改为声明式，不在本阶段冻结 C 函数名/结构大小。
+3. L3 进一步的效果（歌词动态滚动、封面变换、频谱组合）是否可被声明式预设表达，由 P1.5 的实测和实际 UI 需求决定；功能不足时讨论新增受控组件或独立 AOT，不直接启用执行任意代码。
+4. 资源安装路径、配额、ID 长度、完整性信任与失败记录均为候选，须有故障注入和数据回退证据；发布信任根、正式压缩容器及签名留至 P4。
+5. 本阶段只新增本开发计划章，符合 0e 精确源锁中的既有元数据白名单。未新增公开契约、代码、字体文件、主题素材或固件镜像，未安装/烧录真实设备。
+
+**当前结论：P1.3.3 候选架构草案可供评审，非最终 ABI 冻结；下一次实施为 P1.4.1a 的最小共享 parser、受限外部桌面 adapter 和故障测试。** 核心选择是将普通 APP 的 L1/L2 与高级 View 的 L3 差异保留，用实际 S31 单所有者架构决定执行实现，而非为每个主题/APP 常驻一个 VM。
