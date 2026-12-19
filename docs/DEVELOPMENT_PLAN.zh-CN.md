@@ -912,3 +912,17 @@ $state = "D:\ESP32\prism-sim\state\$run"
 仅使用 a 已生成并验证的 AOT 包、现有安全安装/调试流程；先确认设备当前固件与 ABI、存储已挂载、可恢复旧版，必要时再由用户确认是否烧录。以 Hello、2048、IMU、HiFi、GFX 和 Surface 验收 APP 验证安装/启动/停止/返回、录屏或串口证据、真实曲库/字体、背景音频、图形事务与内存。仍沿用 SDK S31 GFX/Surface 工具及实机报告，不把 Linux/Windows WASM 运行或 AOT verify 当作实机性能。P4/S3 现有兼容边界另记，未做硬件运行的板型为 PENDING；外部主题、字体下载、正式发布和未构建游戏不是本轮完成项。
 
 **阶段结束条件：** 七仓库精确依赖、主机 CI/APP 包与 HiFi host 测试、Windows 本机关键交互以及 S31 代表性 APP 兼容证据已记录。所有未覆盖项目标为 PENDING/SKIP 并注明原因，不能以主机通过代替真机通过。
+
+
+#### d. 0f 主机及 APP 包阶段验收记录
+
+候选分支 `work/p1-3-3-0f-compatibility-regression` 的 [代码提交 044e135](https://github.com/a505283042/PrismOS/commit/044e135cdfa7773cd042705a7f6dd8b326f8a0db) 已完成 CI：
+
+- [完整固件主机 CI](https://github.com/a505283042/PrismOS/actions/runs/50503383923) PASS：251 项测试、6 项既有条件跳过、0 项失败。
+- [精确工作区及 S31 APP 包 CI](https://github.com/a505283042/PrismOS/actions/runs/50503383916) PASS：8 项 workspace policy、7 项离线包 gate 单元测试、30 项 HiFiPlayer source/host C 测试均通过。SDK 带资源 ASTP 的 flags bit 2 与 bit 0 签名标志不应混淆，首轮候选工具误拒带 ASTR 的 2048/HiFiPlayer，第二轮修正并增加回归断言，保留签名拒绝检查；未修改 APP、SDK 或固件运行时代码。
+- CI 实际重新构建并使用 SDK verify 复核 10 个包，不使用缓存旧包。6 个 AOT：Hello、2048、IMU Cube、S31 GFX、S31 Surface、HiFiPlayer；4 个纯 WASM：Hello、2048、IMU Cube、HiFiPlayer。全部 PASS，物理板型描述、AOT 格式 6、RISC-V target、HiFiPlayer 外置字库及 ASTR 清单的额外检查通过。
+- CI artifact `prism-s31-0f-packages`（ID 17315902387，见上述工作流）包含 `report.json`、逐包 build/verify 日志、所有 10 个 AST；只上传测试产物，不创建 GitHub Release 或更新设备生产分发。
+
+**当前 0f 状态：主机及 APP 包 gate PASS；Windows 本机交互、S31 硬件固件构建/实际安装运行与性能回归 PENDING。** Linux Qt 既有自动化结果不能替代 Windows 本机或物理硬件。用户本地 DevSpace 未能连接，本轮远端操作不修改用户电脑、设备或虚拟卡。
+
+固件编译可按 `boards/fakepod_s31/README.md` 所记独立 ESP-IDF 6.1 工具链执行 S31 build（仅 build，不 flash）；取得设备版本、备份和用户同意后再决定是否烧录。
