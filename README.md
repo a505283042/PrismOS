@@ -77,6 +77,14 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 py -3.13 -X utf8 tools/check_workspace.py
 ```
 
+Windows + WSL 混合开发时，如果 Windows Git 把 Linux WASI SDK 的符号链接误报为类型变化，使用已验收的 WSL 方式（以下为 `D:/ESP32` 工作区示例）：
+
+```powershell
+wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true python3 -X utf8 /mnt/d/ESP32/PrismOS/tools/check_workspace.py
+```
+
+此设置仅针对本次命令，跟踪文件修改仍会导致失败，不改变全局 Git 设置。
+
 `--require-clean` 还会拒绝未跟踪文件。检查只读取 Git 状态和契约，不下载、编译、改写用户 SD 卡或烧录。独立的 GitHub Actions 契约工作流也执行严格检查。0e 期间继承的固件/SDK/模拟器发布任务保持禁用，生产资源下载地址不变。
 
 ## 开发路线
@@ -89,7 +97,7 @@ py -3.13 -X utf8 tools/check_workspace.py
 | P1.3 | 静态主题注册及安全切换 | 功能及性能回归通过 |
 | P1.3.1 | 主题及内存诊断 | 命令验证通过 |
 | P1.3.2 | 生命周期隔离、音频资源保护及压力测试 | 140 次切换及内存回归通过 |
-| **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0e 契约同步及依赖锁已实施；整体回归待验收** |
+| **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0e 依赖绑定及本机验收通过；0f 整体兼容回归待实施** |
 | P1.3.3 | 外部 Theme / APP View 分包架构设计 | 待开发 |
 | P1.4.1 | 外部桌面运行技术验证 | 待开发 |
 | P1.4.2 | 本地主题包解析、注册、选择及卸载 | 待开发 |

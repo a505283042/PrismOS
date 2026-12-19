@@ -828,3 +828,35 @@ P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验�
 Windows 在固定工作区执行 `py -3.13 -X utf8 tools/check_workspace.py`；如使用严格模式，在不删除个人配置的前提下另建干净的工作树执行 `--require-clean`。用户本地工作区未被本轮远端操作修改。
 
 后续验收：七仓库 [精确 workspace contract CI（50496641385）](https://github.com/a505283042/PrismOS/actions/runs/50496641385) 已验证七个 Git checkout 均为 clean、ABI 4.5.0、SDK/模拟器/HiFiPlayer 清单及 release matrix 全部 PASS，8 项锁策略测试通过。原 main 的三个主机测试失败为旧夹具编译缺失：将 FLUX 测试 stub 对齐 UI Shell catalog API，并让两个 CO5300 测试使用当前生产 LCD profile/pipe 声明和主机 FreeRTOS/ESP stub；不改动固件运行时代码，不跳过原断言，额外覆盖单缓冲及乒乓模式各 100 次随机局部矩形。相关 4 项 C 主机测试在源码快照中通过；全量 CI 重新执行中。
+
+
+#### 0e 联合工作区本机验收（2026-12-19）
+
+**结论：0e 精确依赖绑定、ABI/API 同步、主机回归与 Windows/WSL 同级工作区验收 PASS。** 代表性 HiFiPlayer RISC-V AOT 构建与 verify、Windows 模拟器实际交互回归以及 S31 真机兼容性和性能，归入紧接的 0f 兼容基线验证；不以本次工作区 PASS 声称这些项目已完成。
+
+- 完整的 [PrismOS host CI（50496873523）](https://github.com/a505283042/PrismOS/actions/runs/50496873523) 通过：244 项测试，6 项按既有条件跳过，未通过为 0，契约导出成功；[七仓库严格工作区 CI（50496873507）](https://github.com/a505283042/PrismOS/actions/runs/50496873507) 通过。SDK [50495803865](https://github.com/a505283042/prism-sdk/actions/runs/50495803865)、模拟器 [50496016184](https://github.com/a505283042/prism-sim/actions/runs/50496016184)、原生桌面 Shell [50496016194](https://github.com/a505283042/prism-sim/actions/runs/50496016194) 通过。
+- 本机 Windows 同级工作区位于 `D:/ESP32`，使用 WSL2 Ubuntu、Python 3.14.4。Windows Git 对 WSL 创建的 Linux WASI SDK 软链接报告 T（类型变化）且无法 hash；WSL Git 确认 clang 指向 clang-18，SDK 的 13 个 M 在临时 `core.autocrlf=true` 下消失，仅剩未跟踪 artifacts 目录。未 reset、stash、删除工具链、修改全局 Git 配置或绕过跟踪文件检查。
+- 本机从 HTTPS 获取四个 0e 工作分支，按精确 SHA 分离 HEAD 检出。用户提供如下真实验收输出：
+
+```powershell
+wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true python3 -X utf8 /mnt/d/ESP32/PrismOS/tools/check_workspace.py
+```
+
+```text
+Prism workspace: PASS
+  PrismOS: 8e22bf5536363ffcb0e5c4077eb7f365e9095d7b (dirty)
+  prism-sdk: 7cccd186b7ee0f3ee6c201c6414ae43af8fcf39d (dirty)
+  prism-apps: 7fc9feffc3d0c746a82bfc8e745739ab5d07e548 (clean)
+  prism-sim: 13ecc6e831a83cd01f0c409c6c9feffe079421ea (dirty)
+  prism-themes: 53a4ad5da44d1ddb8a57bc0320710a1af0c178fa (clean)
+  prism-fonts: 7c9923eb3312781c97743119c202e2ffbad334ae (clean)
+  prism-releases: 9508edf78716ac37e3f534e2b8f1a8f32a17b926 (clean)
+  ABI: 4.5.0 (headers and runtime API match)
+  simulator contract and HiFiPlayer manifest: PASS
+  release matrix: PASS
+```
+
+- 本机默认模式允许未跟踪文件，但任何跟踪文件差异均会失败，因此三处 dirty 仅反映存在未跟踪文件，不代表受锁源码有差异。未逐项确认所有未跟踪文件的内容，不宣称本机 `--require-clean` 通过；CI 已验证严格模式。原 Windows Git 原生命令未通过，实际本机验收由 WSL Git/Python 完成。
+- 本记录只更新集成文档，不改变已验收的固件源码、SDK、APP、模拟器或资源。四个候选分支均可从对应 main 快进合并（ahead 2/1/1/1、behind 0，记录提交前查询），应优先采用 fast-forward 保持 Git SHA 不变；不使用 squash/rebase。生产发布及下载源保持不变。
+
+下一阶段 P1.3.3.0f：以锁定版本验证 Hello、HiFiPlayer（RISC-V AOT/AST verify 与 WASM 桌面执行）、代表性图形与 IMU APP、系统首次初始化和 APP 生命周期、S31 实机基本兼容。各项按真实结果登记 PASS/FAIL/SKIP，未覆盖的硬件特性不计为通过。未经用户确认不发布或烧录固件。
