@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-1a-external-desktop-poc",
-    "revision": "c590f0ee4f226a25a2aa19b758d04db6e88b5445",
+    "branch": "work/p1-4-1c-s31-external-desktop",
+    "revision": "7c9a1355116ceb35190ef13670cdfde638c690d1",
     "policy": "source-exact-metadata-only-descendants"
   }
 }

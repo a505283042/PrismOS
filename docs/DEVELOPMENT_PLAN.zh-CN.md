@@ -1227,3 +1227,19 @@ themes/prism.preview/
 - [固件契约与宿主运行时](https://github.com/a505283042/PrismOS/actions/runs/50522645642)；[精确工作区契约](https://github.com/a505283042/PrismOS/actions/runs/50522645647)。
 - [模拟器与 SDK](https://github.com/a505283042/prism-sim/actions/runs/50522616447)；[原生 LVGL 与完整 Qt/2048、HiFiPlayer 回归](https://github.com/a505283042/prism-sim/actions/runs/50522616436)。原生测试通过文件布局/换色/顺序、触摸启动/返回、重启恢复、缺失/非法/符号链接拒绝与 FLUX 退回；Qt 在独立空虚拟 SD 中读取外部主题、安装 2048、点击启动真实 WASM、返回同一主题，截图与日志作为 CI artifact 保存。
 - 结论：自动化 Linux host gate PASS；Windows 本机（MinGW/Qt）仍待用户验收，S31 真机未测试未烧录，不将本步骤视为正式主题包发布或 ABI 更改。主分支不改动。
+
+## 17. P1.4.1c S31 外部桌面实验候选（2026-12-20）
+
+### 17.1 模拟器基线
+
+用户在 Windows PowerShell 中实测 `prism.ui.theme` 先返回 `flux`，以 `--theme-poc` 重启后返回 `prism.preview`；外部主题选取、持久化状态及切回 FLUX 的相关证据已提交。当前能够确认主题状态切换，时钟/APP 视觉与长循环 Windows 实测没有单独日志，完整 Qt/WASM 路径已由 16.1 CI 验证。继续 S31 实验，不将 Windows 主题状态当作 S31 验收。
+
+### 17.2 S31 适配实现
+
+- 独立分支 `work/p1-4-1c-s31-external-desktop`，固件源码 `7c9a1355116ceb35190ef13670cdfde638c690d1`，保持 prism-sim `dc925060c290221d3880ce5331d49b22d2fc4fa9` 与其余五仓 pin、ABI 4.5.0 不变。解析器与原生 LVGL adapter 文件逐字节沿用 P1.4.1a，默认固件不启用。
+- S31 全系统 IDF 构建显式 `-DPRISM_EXTERNAL_THEME_POC=ON` 才将现有 parser/adapter 编入原 UI 组件；要求 fakepod-s31、ESP32-S31、460×460，拒绝独立 AOT 诊断；不改 LCD、媒体、USB、APP SDK、设备 ABI 或首次配置。现有同步 present 已完成源读，UI flush 错误通过现有 Shell 报告，失败时不强制清理仍被引用的资源。
+- 同一物理布局路径，VFS 映射 /SD: 到 /SD。挂载失败回原有效主题，重启/回 APP 失败回 FLUX。尚无生产签名或热拔插恢复保证。
+- 独立串口命令 `aster ui theme stress-external 10` / `100`，偶数切换次数而非往返次数，复用原 UI owner mailbox、低 heap/超时/故障退出、资源统计及持久化检查。原 `stress` 仍往返 Probe；trace 追加各阶段累计时间（含诊断开销）。
+- 本地测试：共享 parser 5 组，实际 ESP-IDF VFS host 夹具 6 个情形，原 UI Shell 和实验第三主题、100 次切换及故障注入（真实 Shell + 假主题）通过；本机无 CMake，component CMake guard 测试由 CI 执行。物理 ESP-IDF 6.1 工具链仅在设备开发环境，板级 build/flash/显示/内存/后台音乐仍待实测，不宣称通过。
+
+板级构建、备份和验收步骤见 [S31 外部桌面实验验收](../boards/fakepod_s31/EXTERNAL_DESKTOP_ACCEPTANCE.zh-CN.md)。先编译独立目录，取得用户确认后再烧录。主线不动，不进入正式主题包分发。
