@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "workspace": "PrismOS",
+  "milestone": "P1.3.3.0e",
+  "repositories": [
+    {
+      "id": "prism-sdk",
+      "repository": "a505283042/prism-sdk",
+      "branch": "work/s31-surface-lifecycle-acceptance",
+      "revision": "50e3ee1e4501fb3fefcab018318cd74beb491ac2",
+      "path": "../prism-sdk",
+      "role": "SDK headers, ABI contract import, build, AOT and deployment tools"
+    },
+    {
+      "id": "prism-apps",
+      "repository": "a505283042/prism-apps",
+      "branch": "main",
+      "revision": "b6e4f6b2c05d3c13728c1122800d9ae9247406b3",
+      "path": "../prism-apps",
+      "role": "APP Core, default Views, application sources and store tooling"
+    },
+    {
+      "id": "prism-sim",
+      "repository": "a505283042/prism-sim",
+      "branch": "work/p1-3-3-0e-cross-repo-dependency-binding",
+      "revision": "ba302d677bd6d5851cd4c8b6299aefeff943d223",
+      "path": "../prism-sim",
+      "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
+    },
+    {
+      "id": "prism-themes",
+      "repository": "a505283042/prism-themes",
+      "branch": "main",
+      "revision": "53a4ad5da44d1ddb8a57bc0320710a1af0c178fa",
+      "path": "../prism-themes",
+      "role": "Theme L1 resources, optional L2 overrides and optional L3 Views"
+    },
+    {
+      "id": "prism-fonts",
+      "repository": "a505283042/prism-fonts",
+      "branch": "main",
+      "revision": "7c9923eb3312781c97743119c202e2ffbad334ae",
+      "path": "../prism-fonts",
+      "role": "CPFONT and ALV1 font sources, conversion metadata and licensing"
+    },
+    {
+      "id": "prism-releases",
+      "repository": "a505283042/prism-releases",
+      "branch": "main",
+      "revision": "9508edf78716ac37e3f534e2b8f1a8f32a17b926",
+      "path": "../prism-releases",
+      "role": "Future immutable release manifests, compatibility catalogues and signatures"
+    }
+  ],
+  "contract": {
+    "product": "aster",
+    "abi": "4.5.0",
+    "firmware_header": "contract/include/aster/system.h",
+    "sdk_header": "include/aster/system.h",
+    "sdk_lock": "contract/lock.json",
+    "api_file": "contract/api.json",
+    "api_sha256": "cdbba924f57f4dce748cc7b8831839109c0ef2855f3882c4e1702a76dc8e9a4d",
+    "system_header_sha256": "64c4c3fd4b1362adb9c37793c097e0d80f5434365bc7cfa928ba13b45c838b16"
+  },
+  "policy": {
+    "dependency_resolution": "exact-commit",
+    "branch_names_are_metadata_only": true,
+    "automatic_branch_updates": false,
+    "implicit_aster_repository_fallback": false,
+    "external_resource_publishing_enabled": false,
+    "production_download_source_changes_enabled": false
+  }
+}
