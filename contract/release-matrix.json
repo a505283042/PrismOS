@@ -8,7 +8,7 @@
   "simulator": {
     "repository": "a505283042/prism-sim",
     "branch": "work/p1-4-1a-external-desktop-poc",
-    "revision": "9a76f5243a3c7fef1b94a8c34bc316f3df18a8c1"
+    "revision": "dc925060c290221d3880ce5331d49b22d2fc4fa9"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
