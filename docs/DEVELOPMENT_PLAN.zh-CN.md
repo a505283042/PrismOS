@@ -1243,3 +1243,10 @@ themes/prism.preview/
 - 本地测试：共享 parser 5 组，实际 ESP-IDF VFS host 夹具 6 个情形，原 UI Shell 和实验第三主题、100 次切换及故障注入（真实 Shell + 假主题）通过；本机无 CMake，component CMake guard 测试由 CI 执行。物理 ESP-IDF 6.1 工具链仅在设备开发环境，板级 build/flash/显示/内存/后台音乐仍待实测，不宣称通过。
 
 板级构建、备份和验收步骤见 [S31 外部桌面实验验收](../boards/fakepod_s31/EXTERNAL_DESKTOP_ACCEPTANCE.zh-CN.md)。先编译独立目录，取得用户确认后再烧录。主线不动，不进入正式主题包分发。
+
+### 17.3 宿主 CI 验收（2026-12-20）
+
+候选锁提交 `7a003bb92901544f2403363759ec43f2b5ddbb9f`：
+- [Firmware contract and host runtime](https://github.com/a505283042/PrismOS/actions/runs/50527245925)：PASS，258 项测试（6 项按条件跳过）。S31 component CMake opt-in/board guard、真实 IDF VFS host、第三主题 Shell 回退与切换测试均通过。
+- [Prism exact workspace contract](https://github.com/a505283042/PrismOS/actions/runs/50527245929)：PASS，依赖锁及既有 S31 AOT/WASM 包回归通过。
+- **宿主 gate PASS；ESP-IDF S31 板级实际编译、刷机及设备验收未进行。** 下一步使用已验证的本机 6.1 工具链在隔离 build/fakepod-s31/external-theme 目录编译，确认后再安排烧录。
