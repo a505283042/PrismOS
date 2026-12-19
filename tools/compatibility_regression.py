@@ -72,7 +72,9 @@ def inspect_package(path, app, hardware, expected_format, mode):
     version, header, flags = struct.unpack_from("<HHI", raw, 4)
     require(version == 1 and header in (64, 72) and len(raw) >= header,
             "invalid ASTP version/header")
-    require(flags == 0, "compatibility packages must be unsigned")
+    # ASTP bit 0 denotes signature; bit 2 denotes an ASTR resource section.
+    require(not (flags & 1), "compatibility packages must be unsigned")
+    require(not (flags & ~4), "unknown or reserved ASTP flags")
 
     def section(offset, size):
         if size == 0:
@@ -104,10 +106,12 @@ def inspect_package(path, app, hardware, expected_format, mode):
         require(mode == "wasm" and not aot and at == 0, "WASM-only build contains AOT")
         actual_format = None
     assets = []
+    asl = 0
     if header == 72:
         aso, asl = struct.unpack_from("<II", raw, 64)
         if asl:
             assets = asset_names(section(aso, asl))
+    require(bool(flags & 4) == bool(asl), "ASTR flag/length mismatch")
     require(assets == sorted(set(app.get("assets", []))), "ASTR inventory differs from source manifest")
     if app["id"] == "aster.hifi":
         require(not {"paper-serif.bin", "paper-bold.bin"} & {Path(p).name for p in assets},
@@ -209,6 +213,7 @@ def main(argv=None):
                 except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired,
                         KeyError, struct.error) as error:
                     row["error"] = str(error)
+                    print(f"  {error}", flush=True)
                 print(f"{row['status']} {app_id} {mode}", flush=True)
                 write_report(out, report)
         if all(row["status"] == "PASS" for row in report["packages"]):

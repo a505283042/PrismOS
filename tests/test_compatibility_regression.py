@@ -13,7 +13,7 @@ APP = {"id": "aster.hifi", "version": "0.5.0-alpha.12", "assets": ["text/gbk.bin
 BOARD = {"capabilities": ["display", "touch", "media-player"], "memory": {"max_linear": 8388608}}
 
 
-def package(*, mode="aot", target=2, fmt=6, flags=0, app=APP, changes=None, assets=None):
+def package(*, mode="aot", target=2, fmt=6, flags=4, app=APP, changes=None, assets=None):
     manifest = {"id": app["id"], "version": app["version"], "target_id": "riscv",
                 "abi": {"target": "4.5.0", "min": "4.5"}, "requires": ["display"],
                 "memory": {"initial": 65536}, "supported_boards": ["fakepod-s31"]}
@@ -57,6 +57,8 @@ class PackageRegressionTests(unittest.TestCase):
         self.assertEqual(aot["aot_target"], 2)
         self.assertEqual(len(aot["sha256"]), 64)
         self.assertEqual(aot["assets"], ["text/gbk.bin"])
+        with self.assertRaisesRegex(ValueError, "flag/length mismatch"):
+            self.inspect(package(flags=0))
         wasm = self.inspect(package(mode="wasm"), "wasm")
         self.assertEqual(wasm["aot_bytes"], 0)
         self.assertIsNone(wasm["aot_format"])
