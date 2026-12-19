@@ -14,8 +14,8 @@
     {
       "id": "prism-apps",
       "repository": "a505283042/prism-apps",
-      "branch": "main",
-      "revision": "b6e4f6b2c05d3c13728c1122800d9ae9247406b3",
+      "branch": "work/hifi-alpha12-performance",
+      "revision": "411c0b02bec1b01e27bacce06274a5600bf7e36a",
       "path": "../prism-apps",
       "role": "APP Core, default Views, application sources and store tooling"
     },
