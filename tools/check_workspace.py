@@ -100,7 +100,7 @@ def verify_contract(lock):
 
     version_text = firmware_header.read_text(encoding="utf-8")
     parts = [
-        re.search(r"#define\\s+ASTER_ABI_" + key + r"\\s+(\\d+)", version_text)[1]
+        re.search(r"#define\s+ASTER_ABI_" + key + r"\s+(\d+)", version_text)[1]
         for key in ("MAJOR", "MINOR", "PATCH")
     ]
     if ".".join(parts) != contract["abi"]:
