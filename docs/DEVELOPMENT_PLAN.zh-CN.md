@@ -947,3 +947,10 @@ S31 package gate: PASS; report: /mnt/d/ESP32/PrismOS/artifacts/p1-3-3-0f-2026121
 ```
 
 据此 Windows/WSL 本机离线包 gate（6 个 AOT、4 个纯 WASM）PASS。报告路径由用户提供，未远程读取报告附件或擅自检查用户本地文件。候选分支文档提交 [57ccf53](https://github.com/a505283042/PrismOS/commit/57ccf5395c3ec9818748c5b4ad3deb988e129639) 的 [工作区与包 CI](https://github.com/a505283042/PrismOS/actions/runs/50503544430) 及 [固件 host CI](https://github.com/a505283042/PrismOS/actions/runs/50503544431) 亦已成功。下一步执行 Windows GUI（新虚拟卡、此次 WASM 包、实际虚拟 IMU 和音乐、专用字库缺失降级/独立安装后的动态歌词）及 S31 真机测试；均尚待用户验证，不把主机编译 PASS 写为设备 PASS。
+
+
+#### f. Windows 模拟器本机交互验收（用户确认）
+
+在上一轮已向用户给出独立虚拟卡 `state/0f-acceptance`、本机刚构建的 4 个 WASM 包、原生桌面重新构建及 Hello/2048/IMU Cube/HiFiPlayer 的交互验收清单（含曲库、96 kHz FLAC、独立字体和动态歌词、后台播放、返回桌面、截图与重启）。用户回复“验收完成 完成”，据此登记 **0f.4 Windows 模拟器交互验收：用户确认完成（PASS）**。未收到逐项勾选结果、截图或串口/录屏附件，不虚构具体帧率、音频性能、测试时长或独立日志证据。该结果为用户确认，不是远端直接操控 Windows 得出的记录。
+
+[文档及本机包验收记录提交 da0c49e 的 workspace/package CI](https://github.com/a505283042/PrismOS/actions/runs/50504945947) 与 [firmware host CI](https://github.com/a505283042/PrismOS/actions/runs/50504945955) 均成功。仍需独立验证 **0f.5 S31 真机兼容性回归**：先只读探测当前固件的 Aster ABI、目标、SD 状态及串口；使用此前本机真实构建的 AOT 包安装 Hello、确认启动和退出后再逐步验收其他 APP；不自动烧录或更新用户已有音乐 APP，未做实机验收不得将 0f 整体标为完成。
