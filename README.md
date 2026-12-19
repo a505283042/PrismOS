@@ -87,6 +87,17 @@ wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFI
 
 `--require-clean` 还会拒绝未跟踪文件。检查只读取 Git 状态和契约，不下载、编译、改写用户 SD 卡或烧录。独立的 GitHub Actions 契约工作流也执行严格检查。0e 期间继承的固件/SDK/模拟器发布任务保持禁用，生产资源下载地址不变。
 
+### S31 兼容回归（0f）
+
+采用已经合并的 main 和 0e 锁定依赖，以 Linux x86-64（含 WSL）离线构建代表性 APP 的 RISC-V AOT 包及独立 WASM 调试包。使用未存在的新输出目录，既不覆盖日常 APP 构建产物，也不部署/烧录设备。Windows PowerShell 示例：
+
+```powershell
+$run = "p1-3-3-0f-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true python3 -X utf8 /mnt/d/ESP32/PrismOS/tools/compatibility_regression.py --out "/mnt/d/ESP32/PrismOS/artifacts/$run"
+```
+
+查看输出目录的 `report.json`、`logs/`、`aot/dist/riscv/fakepod-s31/` 及 `wasm/dist/riscv/fakepod-s31/`。使用 SDK 原校验器并检查实际 AOT/WASM、板型、资源清单及哈希；HiFiPlayer 专用字库不进入 APP 包。离线包 PASS 不能代替 Windows GUI 或 S31 真机验收，详见开发计划 13.13。
+
 ## 开发路线
 
 | 阶段 | 内容 | 状态 |
@@ -97,7 +108,7 @@ wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFI
 | P1.3 | 静态主题注册及安全切换 | 功能及性能回归通过 |
 | P1.3.1 | 主题及内存诊断 | 命令验证通过 |
 | P1.3.2 | 生命周期隔离、音频资源保护及压力测试 | 140 次切换及内存回归通过 |
-| **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0e 依赖绑定及本机验收通过；0f 整体兼容回归待实施** |
+| **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0e 本机验收通过；0f 系统兼容回归进行中** |
 | P1.3.3 | 外部 Theme / APP View 分包架构设计 | 待开发 |
 | P1.4.1 | 外部桌面运行技术验证 | 待开发 |
 | P1.4.2 | 本地主题包解析、注册、选择及卸载 | 待开发 |

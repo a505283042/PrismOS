@@ -37,13 +37,6 @@ jobs:
           ref: ${{ steps.pins.outputs.prism-sdk }}
           path: prism-sdk
           persist-credentials: false
-          sparse-checkout: |
-            contract
-            include
-            hardware
-            targets
-            tools
-            toolchains
       - uses: actions/checkout@v4
         with:
           repository: a505283042/prism-apps
@@ -51,8 +44,7 @@ jobs:
           path: prism-apps
           persist-credentials: false
           sparse-checkout: |
-            HiFiPlayer/app.toml
-          sparse-checkout-cone-mode: false
+            HiFiPlayer
       - uses: actions/checkout@v4
         with:
           repository: a505283042/prism-sim
@@ -81,6 +73,26 @@ jobs:
           path: prism-releases
           persist-credentials: false
       - name: Verify exact checkouts and firmware SDK simulator contract
+        id: workspace-check
         run: python -X utf8 PrismOS/tools/check_workspace.py --require-clean
       - name: Test workspace lock policy
         run: python -m unittest discover -s PrismOS/tests -p test_workspace_dependencies.py -v
+      - name: Test offline compatibility package gate
+        run: python -m unittest discover -s PrismOS/tests -p test_compatibility_regression.py -v
+      - name: Build and verify FakePod S31 AOT and WASM packages
+        id: s31-packages
+        run: python -X utf8 PrismOS/tools/compatibility_regression.py --out "${{ runner.temp }}/prism-0f"
+      - name: Upload isolated compatibility evidence
+        if: ${{ always() && steps.s31-packages.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-s31-0f-packages
+          path: |
+            ${{ runner.temp }}/prism-0f/report.json
+            ${{ runner.temp }}/prism-0f/logs/*.log
+            ${{ runner.temp }}/prism-0f/*/dist/riscv/fakepod-s31/*.ast
+          if-no-files-found: error
+      - name: HiFiPlayer source and host C regression
+        if: ${{ !cancelled() && steps.workspace-check.outcome == 'success' }}
+        working-directory: prism-apps
+        run: python -m unittest discover -s HiFiPlayer/tests -v

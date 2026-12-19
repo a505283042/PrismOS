@@ -68,6 +68,8 @@ def load_lock(path=LOCK_PATH):
 METADATA_CHANGES = {
     'config/prism-workspace.lock.json', 'contract/release-matrix.json',
     'tools/check_workspace.py', 'tests/test_workspace_dependencies.py',
+    # Offline package acceptance tools do not alter firmware runtime source.
+    'tools/compatibility_regression.py', 'tests/test_compatibility_regression.py',
     '.github/workflows/workspace-contract.yml', '.github/workflows/publish-release.yml',
     'docs/DEVELOPMENT_PLAN.zh-CN.md', 'README.md',
     # Host test fixture updates do not alter the compiled firmware source.

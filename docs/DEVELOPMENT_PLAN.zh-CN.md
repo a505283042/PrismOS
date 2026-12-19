@@ -860,3 +860,55 @@ Prism workspace: PASS
 - 本记录只更新集成文档，不改变已验收的固件源码、SDK、APP、模拟器或资源。四个候选分支均可从对应 main 快进合并（ahead 2/1/1/1、behind 0，记录提交前查询），应优先采用 fast-forward 保持 Git SHA 不变；不使用 squash/rebase。生产发布及下载源保持不变。
 
 下一阶段 P1.3.3.0f：以锁定版本验证 Hello、HiFiPlayer（RISC-V AOT/AST verify 与 WASM 桌面执行）、代表性图形与 IMU APP、系统首次初始化和 APP 生命周期、S31 实机基本兼容。各项按真实结果登记 PASS/FAIL/SKIP，未覆盖的硬件特性不计为通过。未经用户确认不发布或烧录固件。
+
+
+### 13.13 P1.3.3.0f 全系统兼容性回归（进行中）
+
+0e 联合依赖锁已验收并快进合并。0f 使用 `PrismOS/main@5644c66228944860055d8ba23dead30ff0076d4b` 为集成基线；SDK/APP/模拟器继续使用 0e 精确 SHA，三个资源仓库保持 main 锁定版本。不引入新的主题运行时或替换系统下载地址；不自动签名、发布、烧录、格式化或覆盖用户数据。
+
+#### 已核验合并后的主机基线
+
+- PrismOS [Firmware contract and host runtime](https://github.com/a505283042/PrismOS/actions/runs/50500558248) 与 [Prism exact workspace contract](https://github.com/a505283042/PrismOS/actions/runs/50500558262) 成功。
+- SDK [Standalone SDK](https://github.com/a505283042/prism-sdk/actions/runs/50500549568) 成功（含 GFX/Surface RISC-V 验收包构建和验收准备）。
+- 模拟器 [Simulator and pinned SDK](https://github.com/a505283042/prism-sim/actions/runs/50500555472)、[PrismOS native desktop shell](https://github.com/a505283042/prism-sim/actions/runs/50500555379) 成功。Linux Qt offscreen 真实构建/运行 2048 与 HiFiPlayer，测试 460×460 原生桌面、独立虚拟卡、WAV/96 kHz 24-bit FLAC/MP3、播放暂停/恢复、后台播放与返回 APP；此结果并非 Windows 实机 GUI 或 S31 音频性能结果。
+
+#### a. 离线 APP 包与源代码兼容 gate
+
+新增 `tools/compatibility_regression.py`，先运行七仓库依赖检查，强制使用 SDK catalog 中的 Linux x86-64 WASI 24.0 / WAMR 2.4.3 RISC-V 工具链及 wamrc SHA256；通过已有 SDK build/verify 生成隔离产物。清除签名环境变量，绝不复用旧包；检查实际 AOT 格式、RISC-V 目标和 WASM section、APP ID/version、板卡能力和内存上限、独立资源清单、SHA256。HiFiPlayer alpha.12 的大型 ALV1 专用字体仍不打入 APP。
+
+| APP | S31 AOT + WASM | 纯 WASM 调试包 |
+| --- | --- | --- |
+| Hello | 必测 | 必测 |
+| 2048（继承的 SDK 样例） | 必测 | 必测 |
+| IMU Cube | 必测 | 必测 |
+| S31 GFX Acceptance | 必测 | 不作为完整硬件模拟 |
+| S31 Surface Lifecycle Acceptance | 必测 | 不作为完整硬件模拟 |
+| HiFiPlayer alpha.12 | 必测 | 必测 |
+
+CI 上传 10 个 APP 包、逐项 build/verify 日志及 `report.json`；不通过的条目保留失败原因，未执行的设备交互 gate 独立列为 PENDING。新增 7 项主机单元测试验证拒绝旧产物、错误架构/AOT 版本、错误资源/签名和缺少 AOT 等情形。此外运行 HiFiPlayer 自身 host/source 测试。实际构建 CI 待执行，不把单元测试等同实际 APP 构建。
+
+Windows/WSL 本地运行（新目录，不覆盖 `dist`）：
+
+```powershell
+$run = "p1-3-3-0f-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=true python3 -X utf8 /mnt/d/ESP32/PrismOS/tools/compatibility_regression.py --out "/mnt/d/ESP32/PrismOS/artifacts/$run"
+```
+
+#### b. Windows 桌面本机验收（待用户执行）
+
+先完成 a；在一个新虚拟卡 state 目录测试，不清理现有曲库/字体/配置。启动前将 `$wasm` 指向 a 的实际输出 `wasm/dist/riscv/fakepod-s31`，例如：
+
+```powershell
+cd D:\ESP32\prism-sim
+$wasm = "D:\ESP32\PrismOS\artifacts\$run\wasm\dist\riscv\fakepod-s31"
+$state = "D:\ESP32\prism-sim\state\$run"
+.\prism-desktop.cmd --wsl Ubuntu --state $state --app "$wasm\aster.hello.ast"
+```
+
+退出窗口后，同一 state 分别运行 `aster.game.2048.ast`、`aster.imucube.ast`、`aster.hifi.ast`。也可在相同 state 省略 `--app` 启动正常桌面并验证 FLUX 与首次设置（不强制下载、不重复格式化）。记录首次开机与返回桌面、截图、IMU 输入、独立虚拟卡/安装及冷启动重载；HiFi 样例曲库放入 `$state/fakepod-s31/shared/music/`（任选用户有权使用的歌曲及 LRC），专用字体从 APP 源 `HiFiPlayer/text` 独立复制至 `$state/fakepod-s31/shared/sd/aster/shared/hifi/fonts/`，保持系统 CPFONT 字体目录不变。分别记录无专用字库降级、有字库动态歌词、封面、播放/暂停/切歌、列表与后台返回是否正常。该交互验收独立于 CI。
+
+#### c. S31 真机兼容基线（待用户确认设备与固件版本）
+
+仅使用 a 已生成并验证的 AOT 包、现有安全安装/调试流程；先确认设备当前固件与 ABI、存储已挂载、可恢复旧版，必要时再由用户确认是否烧录。以 Hello、2048、IMU、HiFi、GFX 和 Surface 验收 APP 验证安装/启动/停止/返回、录屏或串口证据、真实曲库/字体、背景音频、图形事务与内存。仍沿用 SDK S31 GFX/Surface 工具及实机报告，不把 Linux/Windows WASM 运行或 AOT verify 当作实机性能。P4/S3 现有兼容边界另记，未做硬件运行的板型为 PENDING；外部主题、字体下载、正式发布和未构建游戏不是本轮完成项。
+
+**阶段结束条件：** 七仓库精确依赖、主机 CI/APP 包与 HiFi host 测试、Windows 本机关键交互以及 S31 代表性 APP 兼容证据已记录。所有未覆盖项目标为 PENDING/SKIP 并注明原因，不能以主机通过代替真机通过。
