@@ -1,12 +1,12 @@
 name: Publish verified release assets
 on:
   workflow_dispatch:
-  push:
-    tags: ['firmware-v*']
 permissions:
-  contents: write
+  contents: read
 jobs:
   publish:
+    # Disabled until Prism signing and publication policy is approved.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

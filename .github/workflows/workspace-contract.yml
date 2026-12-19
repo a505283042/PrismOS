@@ -1,0 +1,86 @@
+name: Prism exact workspace contract
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: PrismOS
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read and validate committed dependency lock
+        id: pins
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'PrismOS/tools')
+          from check_workspace import load_lock
+          lock = load_lock()
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              for repo in lock['repositories']:
+                  print(f"{repo['id']}={repo['revision']}", file=out)
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: a505283042/prism-sdk
+          ref: ${{ steps.pins.outputs.prism-sdk }}
+          path: prism-sdk
+          persist-credentials: false
+          sparse-checkout: |
+            contract
+            include
+            hardware
+            targets
+            tools
+            toolchains
+      - uses: actions/checkout@v4
+        with:
+          repository: a505283042/prism-apps
+          ref: ${{ steps.pins.outputs.prism-apps }}
+          path: prism-apps
+          persist-credentials: false
+          sparse-checkout: |
+            HiFiPlayer/app.toml
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          repository: a505283042/prism-sim
+          ref: ${{ steps.pins.outputs.prism-sim }}
+          path: prism-sim
+          persist-credentials: false
+          sparse-checkout: |
+            src/sdk-compat.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          repository: a505283042/prism-themes
+          ref: ${{ steps.pins.outputs.prism-themes }}
+          path: prism-themes
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: a505283042/prism-fonts
+          ref: ${{ steps.pins.outputs.prism-fonts }}
+          path: prism-fonts
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: a505283042/prism-releases
+          ref: ${{ steps.pins.outputs.prism-releases }}
+          path: prism-releases
+          persist-credentials: false
+      - name: Verify exact checkouts and firmware SDK simulator contract
+        run: python -X utf8 PrismOS/tools/check_workspace.py --require-clean
+      - name: Test workspace lock policy
+        run: python -m unittest discover -s PrismOS/tests -p test_workspace_dependencies.py -v

@@ -56,9 +56,9 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 | 仓库 | 职责 | 来源/状态 |
 | --- | --- | --- |
 | [PrismOS](https://github.com/a505283042/PrismOS) | 固件、Shell、运行时、内置 FLUX、系统 ABI | 已继承 aster-firmware |
-| [prism-sdk](https://github.com/a505283042/prism-sdk) | SDK、编译、打包、部署及契约副本 | 待继承 [aster-sdk](https://github.com/a505283042/aster-sdk) |
-| [prism-apps](https://github.com/a505283042/prism-apps) | APP Core、默认 View、AppStore、StoreServer | 待继承 [aster-apps](https://github.com/a505283042/aster-apps) |
-| prism-sim（拟新增） | 原生桌面与 WASM 模拟、预览、截图及录屏 | 待继承 [aster-sim](https://github.com/a505283042/aster-sim) |
+| [prism-sdk](https://github.com/a505283042/prism-sdk) | SDK、编译、打包、部署及契约副本 | 已继承 [aster-sdk](https://github.com/a505283042/aster-sdk) |
+| [prism-apps](https://github.com/a505283042/prism-apps) | APP Core、默认 View、AppStore、StoreServer | 已继承 [aster-apps](https://github.com/a505283042/aster-apps) |
+| [prism-sim](https://github.com/a505283042/prism-sim) | 原生桌面与 WASM 模拟、预览、截图及录屏 | 已继承 [aster-sim](https://github.com/a505283042/aster-sim) |
 | [prism-themes](https://github.com/a505283042/prism-themes) | 桌面主题、全局通用 UI 皮肤、可选 APP 覆盖及独立 View、图标、动画及提示音 | 0d 已初始化，外部主题待实现 |
 | [prism-fonts](https://github.com/a505283042/prism-fonts) | 字体源、cpfont 转换、字形集合及许可 | 0d 已初始化，字体迁移待实施 |
 | [prism-releases](https://github.com/a505283042/prism-releases) | 统一资源索引、版本、签名及发布产物 | 0d 已初始化，发布未启用 |
@@ -66,6 +66,18 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 优先完整继承已有 SDK、APP 和模拟器的 Git 历史、测试与许可证，不重建 AOT 工具链，不更改旧 APP ID 或 Aster ABI 4.5.0。系统 ABI 以固件 contract 为权威，通过原导出/导入工具同步 SDK；APP View 契约由各 APP 版本化维护并发布至 SDK。原 AppStore、StoreServer 和静态分发工具用于后续扩展 Theme/View 等资源类型，前台商城不等于已支持后台自动下载。模拟器使用 WASM 预览，不代替 S31 AOT 真机性能验证。
 
 建议同级工作区存放各仓库，使用固定版本及显式依赖路径。保留内置 FLUX、救援字体、旧安装路径及首次开机资源；新发布地址、权限和签名未配置前不启用继承的发布流程。完整继承基线、职责、许可及协作规范见开发计划第 13 章。
+
+### 固定版本联调（0e）
+
+七仓库按同级目录组织；权威依赖版本见 `config/prism-workspace.lock.json`，其中六个外部仓库使用精确 SHA，固件使用固定源码 SHA（允许仅更新指定集成元数据的后续提交）。分支名称仅作来源记录，不能代替锁定的 SHA。
+
+在已按清单检出且无跟踪文件修改的 PrismOS 目录运行：
+
+```powershell
+py -3.13 -X utf8 tools/check_workspace.py
+```
+
+`--require-clean` 还会拒绝未跟踪文件。检查只读取 Git 状态和契约，不下载、编译、改写用户 SD 卡或烧录。独立的 GitHub Actions 契约工作流也执行严格检查。0e 期间继承的固件/SDK/模拟器发布任务保持禁用，生产资源下载地址不变。
 
 ## 开发路线
 
@@ -77,7 +89,7 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 | P1.3 | 静态主题注册及安全切换 | 功能及性能回归通过 |
 | P1.3.1 | 主题及内存诊断 | 命令验证通过 |
 | P1.3.2 | 生命周期隔离、音频资源保护及压力测试 | 140 次切换及内存回归通过 |
-| **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0d 初始化完成；整体回归待验收** |
+| **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0e 契约同步及依赖锁已实施；整体回归待验收** |
 | P1.3.3 | 外部 Theme / APP View 分包架构设计 | 待开发 |
 | P1.4.1 | 外部桌面运行技术验证 | 待开发 |
 | P1.4.2 | 本地主题包解析、注册、选择及卸载 | 待开发 |

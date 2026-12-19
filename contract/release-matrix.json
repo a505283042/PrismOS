@@ -2,16 +2,16 @@
   "schema": 1,
   "sdk": {
     "repository": "a505283042/prism-sdk",
-    "branch": "work/p1-3-3-0c3-3-s31-gfx-budget",
-    "revision": "50e3ee1e4501fb3fefcab018318cd74beb491ac2"
+    "branch": "work/p1-3-3-0e-cross-repo-binding",
+    "revision": "7cccd186b7ee0f3ee6c201c6414ae43af8fcf39d"
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-3-3-0e-cross-repo-dependency-binding",
-    "revision": "ba302d677bd6d5851cd4c8b6299aefeff943d223"
+    "branch": "work/p1-3-3-0e-cross-repo-binding",
+    "revision": "13ecc6e831a83cd01f0c409c6c9feffe079421ea"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
-  "toolchain_catalog_sha256": "3ef0c0870e7b37d5b87905a51ede18bc010ab8eebdee4ab0b9bd7b332988be7a",
+  "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
   "required_packages": {
     "ASTER_SIM_2048_AST": "aster.game.2048.ast",
     "ASTER_SIM_IMUCUBE_AST": "aster.imucube.ast",
@@ -19,7 +19,8 @@
   },
   "apps": {
     "repository": "a505283042/prism-apps",
-    "branch": "work/hifi-alpha12-performance",
-    "revision": "411c0b02bec1b01e27bacce06274a5600bf7e36a"
-  }
+    "branch": "work/p1-3-3-0e-cross-repo-binding",
+    "revision": "7fc9feffc3d0c746a82bfc8e745739ab5d07e548"
+  },
+  "s31_toolchain_profile": "esp32p4-wamr-2.4.3-v6"
 }

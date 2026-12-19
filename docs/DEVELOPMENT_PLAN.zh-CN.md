@@ -801,3 +801,28 @@ P1.3.3.0b 当前目标是继承 prism-apps 工作树、绑定 Prism SDK 并验�
 首次生成 workspace lock 时，prism-apps 错误地锁定 main（`b6e4f6b`），未反映正在进行的 HiFiPlayer alpha12 开发分支。现已校正为远程分支 `work/hifi-alpha12-performance` 的精确提交 `411c0b02bec1b01e27bacce06274a5600bf7e36a`。GitHub 分支查询确认该分支 HEAD 与本地 HEAD 一致；本地 `git rev-list --left-right --count HEAD...origin/main` 为 `22 0`，即本地分支包含 main 且领先 22 个提交，无落后提交。工作区 `git status --short` 为空。执行 `git fetch origin` 时 SSH 返回 `Permission denied (publickey)`，因此本次不以本地 fetch 成功作为依据；远程分支 SHA 已通过 GitHub 仓库 API 独立核实。
 
 同步更新 `contract/release-matrix.json` 增加 `apps` 项，并扩展 `tools/check_workspace.py` 与 `tests/test_workspace_dependencies.py`，确保 apps 的 repository/revision 也必须与 workspace lock 一致。该校正保留 HiFiPlayer alpha12 工作成果，不切回 main、不修改 prism-apps 工作区。
+
+
+#### 0e 主线归并后的依赖绑定（2026-12-19）
+
+用户确认所有先前 Prism 分支均已归并到 main 并清理。以下固定版本取代上面的历史阶段记录，不重新建立被删除的旧工作分支；本次四个候选工作分支统一从各自最新 main 建立，供验收后归并。依赖以 SHA 为准，即使分支随后被清理也不漂移；合并时应保留被锁定的 Git 提交，不使用会丢失其可达性的 squash/rebase 合并。
+
+| 仓库 | 固定源码/依赖提交 |
+| --- | --- |
+| PrismOS（源码） | `2a7e71ebb8c9105ebf7277d625d29847d15918ab` |
+| prism-sdk | `7cccd186b7ee0f3ee6c201c6414ae43af8fcf39d` |
+| prism-apps | `7fc9feffc3d0c746a82bfc8e745739ab5d07e548` |
+| prism-sim | `13ecc6e831a83cd01f0c409c6c9feffe079421ea` |
+| prism-themes | `53a4ad5da44d1ddb8a57bc0320710a1af0c178fa` |
+| prism-fonts | `7c9923eb3312781c97743119c202e2ffbad334ae` |
+| prism-releases | `9508edf78716ac37e3f534e2b8f1a8f32a17b926` |
+
+- 实际使用固件 contract exporter 及 SDK importer 同步 ABI 4.5.0；SDK 的 `player.h` 对齐已有系统队列能力、队列模式命令及枚举，`img.h` 对齐上游空行，38 个受锁定文件逐项校验通过。没有升级 ABI 主/次版本，也没有改写历史 ABI baseline。
+- SDK、APP、模拟器以同级 Prism 仓库为默认路径，显式参数优先，其后兼容 `ASTER_*` 和 `PRISM_*` 环境变量，不自动回退旧同级 Aster 仓库。模拟器 SDK 快照及 CI 固件/APP pin 更新。S31 CPU 为 RISC-V，沿用现有 RISC-V AOT profile（其名称仍为历史 esp32p4-wamr-2.4.3-v6），不表示实际板型是 ESP32-P4。
+- HiFiPlayer alpha.12 APP ID、S31 target、SD 权限保持；ALV1 大型专用字库不进入普通 APP 安装包。未搬运字体、主题或修改 APP 功能。
+- 发布工作流显式禁用，APP 分发准备要求明确的非历史生产目标；旧设备默认下载源和原首启流程不变。
+- `tools/check_workspace.py` 复核七仓库 checkout、完整 SDK lock、固件导出/SDK 导入后的文件、模拟器 API 快照、HiFiPlayer manifest、发布矩阵及工具链 catalog；Windows CRLF 与 LF 等价。固件锁定源码接受仅指定元数据变化的后代提交，解决自引用问题；任何运行时源代码差异须更新源码锁。跟踪文件修改直接拒绝，`--require-clean` 额外拒绝未跟踪文件。
+- 新增只读 GitHub Actions `workspace-contract.yml`，按 SHA 检出并验证上述依赖。SDK Standalone SDK 以及模拟器 Simulator and pinned SDK、PrismOS native desktop shell 的本轮 CI 均已回读为 success；APP 路径测试 10 项、模拟器路径测试 11 项、PrismOS workspace policy 测试 8 项通过，实际源码快照的 38 项 contract 校验和 release matrix 通过。
+- 仍待独立 workspace CI 完成及用户 Windows 同级工作区验收；PrismOS 合并后的 main 既有 host CI（[运行 50494484918](https://github.com/a505283042/PrismOS/actions/runs/50494484918)）存在 3 项测试夹具错误：launcher 元数据测试与两项 LCD partial window 测试。不可据此宣称 0e 整体通过。0f 代表性 HiFi AOT 构建与 verify、完整兼容回归及真机性能/稳定性仍需独立验收，不烧录、不发布。
+
+Windows 在固定工作区执行 `py -3.13 -X utf8 tools/check_workspace.py`；如使用严格模式，在不删除个人配置的前提下另建干净的工作树执行 `--require-clean`。用户本地工作区未被本轮远端操作修改。
