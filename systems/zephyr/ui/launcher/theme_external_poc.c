@@ -71,6 +71,13 @@ static void on_flux(lv_event_t *event)
     (void)aster_ui_shell_theme_request_id("flux");
 }
 
+static void on_settings(lv_event_t *event)
+{
+    (void)event;
+    if (ready && !pending_id[0] && !launch_queued)
+        aster_qpanel_open_settings();
+}
+
 static void on_launch(lv_event_t *event)
 {
     const char *id = lv_event_get_user_data(event);
@@ -227,7 +234,13 @@ static bool poc_show(void)
             if (!render_catalog()) return false;
             break;
         case PRISM_NODE_FLUX:
-            if (!button(root, n->text, MARGIN, y, list_width, h, on_flux, NULL))
+            /* The rescue action is still supplied by schema 1. Settings is
+             * a host-owned entry alongside it, so installed layouts need
+             * neither a schema migration nor a new privileged JSON action. */
+            if (!button(root, "设置", MARGIN, y, (list_width - GAP) / 2, h,
+                        on_settings, NULL) ||
+                !button(root, n->text, MARGIN + (list_width + GAP) / 2, y,
+                        (list_width - GAP) / 2, h, on_flux, NULL))
                 return false;
             break;
         }

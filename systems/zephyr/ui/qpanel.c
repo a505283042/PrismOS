@@ -35,6 +35,11 @@
 #include "wifi_settings.h"
 
 #include "aster_platform.h"
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#include "aster_power.h"
+#include "ui_shell_input.h"
+#include "ui_shell_settings.h"
+#endif
 
 #include <stdint.h>
 #include <stdio.h>
@@ -124,6 +129,10 @@ static uint8_t *s_snap;
  * the sheet and cleared with it -- never left behind for the next app. */
 static bool s_frozen;
 static bool s_exit_mode, s_exit_confirmed;
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+static lv_obj_t *s_settings_title, *s_brightness_label, *s_timeout_label;
+static uint32_t s_settings_power;
+#endif
 
 /* ---------- small helpers ---------- */
 static lv_color_t hexc(uint32_t c)
@@ -289,6 +298,10 @@ static bool forget(void)
 
 	s_scrim = s_sheet = NULL;
 	s_exit_mode = false;
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+	s_settings_title = s_brightness_label = s_timeout_label = NULL;
+	s_settings_power = 0;
+#endif
 #if IS_ENABLED(CONFIG_ASTER_AUDIO)
 	s_vol_slider = s_vol_val = NULL;
 #endif
@@ -902,7 +915,120 @@ static void on_bluetooth(lv_event_t *event)
 	aster_bluetooth_settings_open(s_sheet, aster_qpanel_dismiss);
 }
 
-static void build(void)
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+static void settings_error(const char *message)
+{
+	set_label(s_settings_title, message);
+}
+
+static void brightness_caption(void)
+{
+	char text[48];
+	snprintf(text, sizeof(text), "屏幕亮度  %d%%", aster_ui_shell_settings_brightness());
+	set_label(s_brightness_label, text);
+}
+
+static void settings_brightness(lv_event_t *event)
+{
+	int step = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+	int value = CLAMP(aster_ui_shell_settings_brightness() + step, 25, 100);
+	aster_ui_shell_settings_request_brightness(value);
+	brightness_caption();
+	settings_error(aster_ui_shell_settings_save_brightness() ? "设置" : "亮度保存失败");
+}
+
+static void timeout_caption(void)
+{
+	char text[48];
+	snprintf(text, sizeof(text), "自动熄屏  %s", aster_ui_shell_settings_timeout_name());
+	set_label(s_timeout_label, text);
+}
+
+static void settings_timeout(lv_event_t *event)
+{
+	(void)event;
+	aster_ui_shell_settings_next_timeout();
+	aster_ui_shell_settings_save_timeout();
+	timeout_caption();
+}
+
+static void settings_power(lv_event_t *event)
+{
+	/* As in the FLUX dispatcher, execute on the next UI pump, not while
+	 * LVGL still dispatches the click event. Deleting the sheet cancels
+	 * an unconsumed request. */
+	if (!s_settings_power)
+		s_settings_power = (uint32_t)(uintptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+}
+
+static void settings_power_button(lv_obj_t *row, int x, int y, int w, int h,
+                                  const char *text, uint32_t mode)
+{
+	lv_obj_t *control = mk_button(row, x, y, w, h, text, settings_power, NULL);
+	lv_obj_set_user_data(control, (void *)(uintptr_t)mode);
+}
+
+static void build_settings_rows(int dw, uint32_t modes)
+{
+	lv_obj_t *row = mk_row(s_sheet, QP_ROW_H);
+	s_brightness_label = mk_label(row, "", s_pal.fg, 0);
+	lv_obj_set_pos(s_brightness_label, QP_PAD_X, QP_ROW_Y);
+	brightness_caption();
+	lv_obj_t *minus = mk_button(row, dw - QP_PAD_X - 124, 3, 58, QP_ROW_H - 6,
+	                            "-", settings_brightness, NULL);
+	lv_obj_set_user_data(minus, (void *)(intptr_t)-10);
+	lv_obj_t *plus = mk_button(row, dw - QP_PAD_X - 58, 3, 58, QP_ROW_H - 6,
+	                           "+", settings_brightness, NULL);
+	lv_obj_set_user_data(plus, (void *)(intptr_t)10);
+
+	if (modes & ASTER_POWER_SCREEN_OFF) {
+		row = mk_row(s_sheet, QP_ROW_H);
+		s_timeout_label = mk_label(row, "", s_pal.fg, 0);
+		lv_obj_set_pos(s_timeout_label, QP_PAD_X, QP_ROW_Y);
+		timeout_caption();
+		mk_button(row, dw - QP_PAD_X - 152, 3, 68, QP_ROW_H - 6, "切换",
+		          settings_timeout, NULL);
+		settings_power_button(row, dw - QP_PAD_X - 76, 3, 76, QP_ROW_H - 6,
+		                      "立即熄屏", ASTER_POWER_SCREEN_OFF);
+	}
+	const uint32_t actions[] = {ASTER_POWER_USB_STORAGE, ASTER_POWER_LIGHT_SLEEP,
+	                            ASTER_POWER_RESTART, ASTER_POWER_SHUTDOWN};
+	const char *const captions[] = {"USB 读卡器", "休眠", "重启", "关机"};
+	int count = 0;
+	for (unsigned i = 0; i < ARRAY_SIZE(actions); ++i)
+		if (modes & actions[i]) count++;
+	if (!count)
+		return;
+	row = mk_row(s_sheet, QP_ROW_H);
+	int width = (dw - 2 * QP_PAD_X - (count - 1) * QP_BTN_GAP) / count;
+	int x = QP_PAD_X;
+	for (unsigned i = 0; i < ARRAY_SIZE(actions); ++i) {
+		if (!(modes & actions[i])) continue;
+		settings_power_button(row, x, 3, width, QP_ROW_H - 6, captions[i], actions[i]);
+		x += width + QP_BTN_GAP;
+	}
+}
+
+static void settings_dispatch(void)
+{
+	uint32_t mode = s_settings_power;
+	s_settings_power = 0;
+	if (!mode || !s_settings_title)
+		return;
+	int result = mode == ASTER_POWER_SCREEN_OFF ? aster_ui_shell_power_screen_off()
+	                                             : aster_ui_shell_settings_schedule_power(mode);
+	if (result) {
+		settings_error("当前无法执行，请稍后再试");
+		aster_service_logf(2, "settings: power mode=%u result=%d", (unsigned)mode, result);
+	} else {
+		/* USB/restart/shutdown are handled by the original system power
+		 * owner, including SD unmount, recovery and same-theme remount. */
+		aster_qpanel_dismiss();
+	}
+}
+#endif
+
+static void build(bool settings)
 {
 	lv_obj_t *scr = aster_ui_lvgl_screen();
 	lv_obj_t *row, *l;
@@ -926,6 +1052,20 @@ static void build(void)
 	if (has_theme) {
 		h += QP_ROW_H;
 	}
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+	uint32_t modes = 0;
+	if (settings) {
+		aster_power_caps_t caps = {0};
+		if (!aster_power_caps(&caps))
+			modes = caps.modes;
+		h += QP_ROW_H; /* brightness */
+		if (modes & ASTER_POWER_SCREEN_OFF)
+			h += QP_ROW_H;
+		if (modes & (ASTER_POWER_USB_STORAGE | ASTER_POWER_LIGHT_SLEEP |
+		             ASTER_POWER_RESTART | ASTER_POWER_SHUTDOWN))
+			h += QP_ROW_H;
+	}
+#endif
 
 	load_palette();
 	/* Labels warm their own visible text in mk_label()/set_label().
@@ -951,7 +1091,7 @@ static void build(void)
 
 	s_sheet = lv_obj_create(scr);
 	dw -= 16;
-	lv_obj_set_size(s_sheet, dw, h + 8);
+	lv_obj_set_size(s_sheet, dw, h + (settings ? 24 : 8));
 	lv_obj_set_pos(s_sheet, 8, 4);
 	lv_obj_set_style_bg_color(s_sheet, hexc(s_pal.bg), 0);
 	lv_obj_set_style_bg_opa(s_sheet, LV_OPA_COVER, 0);
@@ -971,7 +1111,11 @@ static void build(void)
 	lv_obj_add_event_cb(s_sheet, on_delete, LV_EVENT_DELETE, NULL);
 
 	row = mk_row(s_sheet, QP_TITLE_H);
-	l = mk_label(row, "控制", s_pal.fg, 0);
+	l = mk_label(row, settings ? "设置" : "控制", s_pal.fg, 0);
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+	if (settings)
+		s_settings_title = l;
+#endif
 	lv_obj_set_pos(l, QP_PAD_X, (QP_TITLE_H - ASTER_FONT_CAPTION_LINE_H) / 2);
 	mk_button(row, dw - QP_PAD_X - 56, (QP_TITLE_H - QP_BTN_H) / 2, 56, QP_BTN_H, "关闭",
 	          on_close, NULL);
@@ -1055,6 +1199,10 @@ static void build(void)
 	s_dot_sd = mk_dot(row, QP_DOT_X, QP_ROW_Y + QP_DOT_DY);
 	s_sd_lbl = mk_label(row, "SD", s_pal.fg, 0);
 	lv_obj_set_pos(s_sd_lbl, QP_TXT_X, QP_ROW_Y);
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+	if (settings)
+		build_settings_rows(dw, modes);
+#endif
 
 #if IS_ENABLED(CONFIG_ASTER_AUDIO)
 	if (has_vol) {
@@ -1209,7 +1357,7 @@ void aster_qpanel_open(aster_qpanel_host_t host)
 		return; /* refused: see snapshot_take */
 	}
 	uint32_t snap_ms = aster_os_uptime32() - open_start;
-	build();
+	build(false);
 	/* Armed only now that there is a sheet to shield, and only over an
 	 * app: the launcher's own tree is what repaints its band, and freezing
 	 * would stop nothing there anyway -- a guest present is not what puts
@@ -1219,6 +1367,19 @@ void aster_qpanel_open(aster_qpanel_host_t host)
 	                   s_frozen ? " (over app)" : "", snap_ms,
 	                   aster_os_uptime32() - open_start - snap_ms);
 }
+
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+void aster_qpanel_open_settings(void)
+{
+	/* The only POC-supported geometry is 460x460. Never open over an
+	 * APP or repurpose the compact, rotation-safe pull-down panel. */
+	if (s_sheet || !aster_ui_lvgl_screen() || aster_ui_lvgl_layout_width() != 460 ||
+	    aster_ui_lvgl_layout_height() != 460)
+		return;
+	build(true);
+	aster_service_logf(3, "settings: open (launcher)");
+}
+#endif
 
 void aster_qpanel_close(bool restore)
 {
@@ -1275,6 +1436,9 @@ void aster_qpanel_force_close(void)
 
 void aster_qpanel_tick(void)
 {
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+	settings_dispatch();
+#endif
 	aster_launcher_power_tick();
 	bt_tick();
 	if (aster_bluetooth_settings_is_open())

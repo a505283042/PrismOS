@@ -115,6 +115,12 @@ bool aster_qpanel_is_open(void);
  * leaves the sheet closed. */
 void aster_qpanel_open(aster_qpanel_host_t host);
 
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+/* Expanded launcher-only settings, using the same owned overlay and
+ * palette as quick controls. No guest frame or theme mutation on open. */
+void aster_qpanel_open_settings(void);
+#endif
+
 /* True while a sheet is up over an APP: the guest's presents must be
  * swallowed so a frame cannot land on top of the sheet. Asked from the wasm
  * boundary (aster_native.c), which is the only place that can tell a guest's
