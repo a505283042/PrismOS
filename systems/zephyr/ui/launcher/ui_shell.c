@@ -17,11 +17,17 @@
 #define THEME_KEY "theme"
 #ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
 extern const aster_ui_theme_t prism_ui_theme_external_poc;
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+extern const aster_ui_theme_t prism_ui_theme_storybook;
+#endif
 #endif
 static const aster_ui_theme_t *const themes[] = {
     &aster_ui_theme_flux, &aster_ui_theme_probe,
 #ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
     &prism_ui_theme_external_poc,
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    &prism_ui_theme_storybook,
+#endif
 #endif
 };
 static atomic_int active_index;
@@ -224,7 +230,11 @@ void aster_ui_shell_show(void)
     /* Desktop home() can remount directly instead of requesting an idle show.
      * Report a failure only for the experimental adapter here; the regular
      * switch transaction handles its own failure/rollback. */
-    if (!ok && active() == &prism_ui_theme_external_poc)
+    if (!ok && (active() == &prism_ui_theme_external_poc
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+                || active() == &prism_ui_theme_storybook
+#endif
+                ))
         aster_ui_shell_theme_report_mount_failure();
 #else
     (void)ok;

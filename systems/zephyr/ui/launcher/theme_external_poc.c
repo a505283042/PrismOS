@@ -11,6 +11,9 @@
 #include "ui_font.h"
 #include "gesture.h"
 #include "prism_theme_layout.h"
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+#include "prism_theme_scene.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -22,6 +25,77 @@ static bool ready, want_show, launch_queued;
 static int page, page_delta, list_width, list_height;
 static char row_ids[MAX_ROWS][64], pending_id[64], last_clock[16];
 static uint32_t clock_updated;
+
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+/* Desktop-only, synchronous native port. Never compile this background
+ * mutation path into a board build before drain/lifetime validation. */
+#define STORY_ID "prism.storybook"
+#define STORY_ROOT "/SD:/aster/themes/prism.storybook/"
+static bool story;
+static prism_scene_manifest_t scene;
+static uint8_t *scene_pixels;
+static lv_image_dsc_t scene_image;
+static lv_obj_t *scene_bg, *scene_date, *scene_brand, *scene_status;
+static int scene_period = -1, preview_minute = -1;
+
+bool prism_storybook_preview_minute(int minute)
+{
+    if (minute < -1 || minute >= 1440) return false;
+    preview_minute = minute;
+    return true;
+}
+
+static bool scene_path(char *path, size_t size, const char *relative)
+{
+    int n = snprintf(path, size, "%s%s", STORY_ROOT, relative);
+    return n >= 0 && (size_t)n < size;
+}
+
+static bool scene_stat(void *context, const char *relative, uint32_t size)
+{
+    (void)context;
+    char path[128];
+    aster_os_entry_t entry;
+    return aster_ui_shell_storage_mounted() && scene_path(path, sizeof(path), relative) &&
+           !aster_os_stat(path, &entry) && entry.type == ASTER_OS_FILE && entry.size == size;
+}
+
+static bool scene_read(const char *relative, uint8_t *data, size_t size)
+{
+    char path[128];
+    if (!scene_stat(NULL, relative, (uint32_t)size) ||
+        !scene_path(path, sizeof(path), relative)) return false;
+    aster_os_file_t file = {0};
+    if (aster_os_file_open(&file, path, ASTER_OS_READ)) return false;
+    size_t got = 0;
+    while (got < size) {
+        int n = aster_os_file_read(&file, data + got, size - got);
+        if (n <= 0 || (size_t)n > size - got) break;
+        got += (size_t)n;
+    }
+    unsigned char extra;
+    bool ok = got == size && aster_os_file_read(&file, &extra, 1) == 0;
+    if (aster_os_file_close(&file)) ok = false;
+    return ok;
+}
+
+static bool scene_manifest(void)
+{
+    aster_os_entry_t entry;
+    if (!aster_ui_shell_storage_mounted() ||
+        aster_os_stat(STORY_ROOT "manifest.json", &entry) ||
+        entry.type != ASTER_OS_FILE || !entry.size || entry.size > PRISM_SCENE_MAX_BYTES)
+        return false;
+    uint8_t *data = aster_os_alloc_external((size_t)entry.size);
+    if (!data) return false;
+    bool ok = scene_read("manifest.json", data, (size_t)entry.size) &&
+        prism_scene_parse(data, (size_t)entry.size, &scene) &&
+        !strcmp(scene.id, STORY_ID) && scene.sprite_count == 0 &&
+        prism_scene_check_assets(&scene, scene_stat, NULL);
+    aster_os_free_external(data);
+    return ok;
+}
+#endif
 
 static bool read_layout(prism_layout_t *out)
 {
@@ -161,6 +235,134 @@ static bool render_catalog(void)
     return true;
 }
 
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+static void on_apps(lv_event_t *event)
+{
+    (void)event;
+    if (!catalog || launch_queued || pending_id[0]) return;
+    if (lv_obj_has_flag(catalog, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_remove_flag(catalog, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
+}
+
+static lv_obj_t *scene_label(const char *value, unsigned px, int x, int y, int w)
+{
+    lv_obj_t *obj = label(root, value, px, w);
+    if (!obj) return NULL;
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_LEFT, 0);
+    return obj;
+}
+
+/* Only a single raw image allocation. The preceding native pump has fully
+ * copied pixels to its own framebuffer before this UI-owner call. */
+static bool scene_update(bool force)
+{
+    uint32_t now = aster_os_uptime32();
+    if (!force && now - clock_updated < 250u) return true;
+    clock_updated = now;
+    aster_time_info_t t = {0};
+    bool valid = !aster_ui_shell_wall_clock(&t) && t.hour < 24 && t.minute < 60;
+    unsigned minute = preview_minute >= 0 ? (unsigned)preview_minute :
+                      valid ? (unsigned)t.hour * 60 + t.minute : 480u;
+    prism_scene_plan_t plan;
+    if (!prism_scene_plan(&scene, minute, PRISM_WEATHER_UNKNOWN, false, &plan))
+        return false;
+    int period = (int)plan.period;
+    if (scene_period != period) {
+        /* Single buffer: defer until the current native frame is drained.
+         * The native port's flush is synchronous; board builds never use it. */
+        lv_image_cache_drop(&scene_image);
+        if (!scene_read(scene.backgrounds[period], scene_pixels, PRISM_SCENE_BG_BYTES))
+            return false;
+        scene_period = period;
+        lv_obj_invalidate(scene_bg);
+        uint32_t color = plan.period == PRISM_SCENE_NIGHT ? 0xfff2ce : 0x262017;
+        lv_obj_t *labels[] = {clock_label, scene_date, scene_brand, scene_status};
+        for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
+            lv_obj_set_style_text_color(labels[i], lv_color_hex(color), 0);
+        aster_service_logf(3, "storybook: period=%d cache=%u", period,
+                           (unsigned)PRISM_SCENE_BG_BYTES);
+    }
+    char value[48];
+    if (valid || preview_minute >= 0)
+        snprintf(value, sizeof(value), "%02u:%02u", minute / 60u, minute % 60u);
+    else
+        snprintf(value, sizeof(value), "--:--");
+    if (strcmp(last_clock, value)) {
+        snprintf(last_clock, sizeof(last_clock), "%s", value);
+        lv_label_set_text(clock_label, value);
+    }
+    if (valid) {
+        snprintf(value, sizeof(value), "%04d-%02u-%02u", (int)t.year,
+                 (unsigned)t.month, (unsigned)t.day);
+        if (strcmp(lv_label_get_text(scene_date), value))
+            lv_label_set_text(scene_date, value);
+    }
+    aster_power_battery_t battery = {0};
+    aster_wifi_status_t wifi = {0};
+    const char *net = !aster_ui_shell_wifi_status(&wifi) && wifi.ip[0] ? "Wi-Fi" : "Offline";
+    if (!aster_ui_shell_battery(&battery) && (battery.flags & ASTER_POWER_PERCENT_VALID))
+        snprintf(value, sizeof(value), "%s  %u%%", net, (unsigned)battery.percent);
+    else
+        snprintf(value, sizeof(value), "%s  --%%", net);
+    if (strcmp(lv_label_get_text(scene_status), value))
+        lv_label_set_text(scene_status, value);
+    return true;
+}
+
+static bool scene_content(void)
+{
+    scene_pixels = aster_os_alloc_external(PRISM_SCENE_BG_BYTES);
+    if (!scene_pixels) return false;
+    scene_image = (lv_image_dsc_t){
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+                   .w = 460, .h = 460, .stride = 920},
+        .data_size = PRISM_SCENE_BG_BYTES, .data = scene_pixels
+    };
+    scene_bg = lv_image_create(root);
+    if (!scene_bg) return false;
+    /* Don't publish a descriptor containing uninitialized pixels. */
+    lv_obj_set_pos(scene_bg, 0, 0);
+    lv_obj_clear_flag(scene_bg, LV_OBJ_FLAG_CLICKABLE);
+    scene_brand = scene_label("FakePod", 24, 34, 17, 160);
+    clock_label = scene_label("--:--", 48, 34, 65, 215);
+    scene_date = scene_label("", 20, 37, 124, 210);
+    scene_status = scene_label("", 14, 262, 20, 190);
+    if (!scene_brand || !clock_label || !scene_date || !scene_status ||
+        !scene_update(true)) return false;
+    lv_image_set_src(scene_bg, &scene_image);
+    aster_service_app_t music = {0};
+    if (aster_ui_shell_catalog_find("aster.hifi", &music)) {
+        lv_obj_t *hit = lv_obj_create(root);
+        if (!hit) return false;
+        lv_obj_remove_style_all(hit);
+        lv_obj_set_pos(hit, 22, 206);
+        lv_obj_set_size(hit, 175, 188);
+        lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(hit, on_launch, LV_EVENT_CLICKED, (void *)"aster.hifi");
+    }
+    list_width = 420;
+    list_height = 244;
+    catalog = lv_obj_create(root);
+    if (!catalog) return false;
+    lv_obj_remove_style_all(catalog);
+    lv_obj_clear_flag(catalog, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(catalog, 20, 157);
+    lv_obj_set_size(catalog, list_width, list_height);
+    lv_obj_set_style_bg_color(catalog, lv_color_hex(layout.bg), 0);
+    lv_obj_set_style_bg_opa(catalog, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(catalog, 10, 0);
+    if (!render_catalog()) return false;
+    lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
+    return button(root, "APP", 16, 412, 136, 38, on_apps, NULL) &&
+           button(root, "设置", 162, 412, 136, 38, on_settings, NULL) &&
+           button(root, "FLUX", 308, 412, 136, 38, on_flux, NULL);
+}
+#endif
+
 static void update_clock(bool force)
 {
     if (!clock_label) return;
@@ -182,8 +384,17 @@ static void update_clock(bool force)
 static bool poc_show(void)
 {
     if (ready) return true;
-    if (aster_ui_lvgl_width() != 460 || aster_ui_lvgl_height() != 460 ||
-        !read_layout(&layout)) {
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    story = !strcmp(aster_ui_shell_theme_id(), STORY_ID);
+    bool loaded = story ? scene_manifest() : read_layout(&layout);
+    if (story && loaded) {
+        layout = (prism_layout_t){.bg = 0x2d281f, .fg = 0xfff2d8,
+                                  .surface = 0x564737, .accent = 0x98764e};
+    }
+#else
+    bool loaded = read_layout(&layout);
+#endif
+    if (aster_ui_lvgl_width() != 460 || aster_ui_lvgl_height() != 460 || !loaded) {
         aster_service_logf(2, "external POC: layout missing, invalid or unsupported display");
         return false;
     }
@@ -200,6 +411,12 @@ static bool poc_show(void)
     lv_obj_set_style_bg_color(root, lv_color_hex(layout.bg), 0);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    if (story) {
+        if (!scene_content()) return false;
+    } else
+#endif
+    {
     /* Order comes from verified external data; list uses the remaining height. */
     list_width = 460 - 2 * MARGIN;
     list_height = 460 - 2 * MARGIN - GAP * (int)(layout.count - 1);
@@ -246,11 +463,12 @@ static bool poc_show(void)
         }
         y += h + GAP;
     }
+    }
     ready = true;
     want_show = false;
     aster_ui_shell_settings_on_show();
     aster_ui_shell_volume_discard_pending();
-    aster_service_logf(3, "external POC: mounted %s", PRISM_LAYOUT_THEME_ID);
+    aster_service_logf(3, "external POC: mounted %s", aster_ui_shell_theme_id());
     return true;
 }
 
@@ -261,6 +479,18 @@ static void poc_hide(aster_ui_hide_reason_t reason)
         aster_ui_shell_input_prepare_hide();
         aster_ui_shell_clear_for_hide();
     }
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    if (scene_pixels) {
+        lv_image_cache_drop(&scene_image);
+        aster_os_free_external(scene_pixels);
+    }
+    scene_pixels = NULL;
+    scene_bg = scene_date = scene_brand = scene_status = NULL;
+    memset(&scene_image, 0, sizeof(scene_image));
+    memset(&scene, 0, sizeof(scene));
+    scene_period = -1;
+    story = false;
+#endif
     root = clock_label = catalog = notice = NULL;
     ready = want_show = launch_queued = false;
     pending_id[0] = last_clock[0] = 0;
@@ -282,7 +512,14 @@ static void poc_touch(const aster_touch_evt_t *event)
 static void reset_drag(void) {}
 static int poc_init(void) { return 0; }
 static void request_show(void) { want_show = true; }
-static void show_page(int dir) { (void)dir; page_delta = -MAX_ROWS * ASTER_SERVICE_MAX_APPS; }
+static void show_page(int dir)
+{
+    (void)dir;
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    if (story && catalog) lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
+#endif
+    page_delta = -MAX_ROWS * ASTER_SERVICE_MAX_APPS;
+}
 static void step_page(int dir) { if (dir) page_delta = dir > 0 ? 1 : -1; }
 static bool visible(void) { return ready; }
 static bool can_switch(void) { return ready && !pending_id[0] && !launch_queued; }
@@ -333,7 +570,16 @@ static void poc_tick(void)
             lv_label_set_text(notice, "Launch failed");
         }
     }
-    update_clock(false);
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    if (story) {
+        if (!aster_qpanel_is_open() && !aster_ui_shell_settings_pages_open() &&
+            !aster_ui_shell_input_contacts_down() && !scene_update(false)) {
+            aster_ui_shell_theme_report_mount_failure();
+            return;
+        }
+    } else
+#endif
+        update_clock(false);
     aster_ui_shell_settings_flush_brightness();
     aster_ui_shell_volume_flush();
     aster_ui_shell_settings_tick();
@@ -359,3 +605,13 @@ const aster_ui_theme_t prism_ui_theme_external_poc = {
     .tick = poc_tick, .idle_wait_ms = idle_wait, .is_visible = visible,
     .can_switch = can_switch, .palette = palette, .power_error = power_error,
 };
+
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+const aster_ui_theme_t prism_ui_theme_storybook = {
+    .id = STORY_ID, .name = "Storybook",
+    .init = poc_init, .show = poc_show, .hide = poc_hide,
+    .request_show = request_show, .show_page = show_page, .step_page = step_page,
+    .tick = poc_tick, .idle_wait_ms = idle_wait, .is_visible = visible,
+    .can_switch = can_switch, .palette = palette, .power_error = power_error,
+};
+#endif
