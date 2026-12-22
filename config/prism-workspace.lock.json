@@ -22,8 +22,8 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-4-1a-external-desktop-poc",
-      "revision": "dc925060c290221d3880ce5331d49b22d2fc4fa9",
+      "branch": "work/p1-4-2b-storybook-desktop",
+      "revision": "7270392a03c5fd499388efb2a7b3d6b74651d7b1",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2a-theme-resource-contract",
-    "revision": "c7d617990ba7db007faba30d507dd098148865b4",
+    "branch": "work/p1-4-2b-storybook-desktop",
+    "revision": "302e71e1feb5bd3e32c0a1d4043ff94d87baaa92",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
