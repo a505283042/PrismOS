@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2c-storybook-animation",
-      "revision": "ec161483dd4142ca789099d48149edba6841eca4",
+      "revision": "935820bc89f3abe3baa28bd9e0f18e46457642f3",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
