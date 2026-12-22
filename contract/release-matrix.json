@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2b-storybook-desktop",
-    "revision": "7270392a03c5fd499388efb2a7b3d6b74651d7b1"
+    "branch": "work/p1-4-2c-storybook-animation",
+    "revision": "ec161483dd4142ca789099d48149edba6841eca4"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
