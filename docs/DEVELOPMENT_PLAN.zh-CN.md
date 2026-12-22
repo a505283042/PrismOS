@@ -1329,3 +1329,5 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 夹具 `prism.storybook` 只有清单，不含用户原图；单背景 423200 B，所有示例 sprite 37920 B，预留 scratch 16384 B，预算合计 477504 B ≤ 512 KiB（账面预算，非设备实测）。
 - 隔离本地 C11 编译（Wall/Wextra/Werror/pedantic）及 7 项 host 单测 PASS，包括 20160 种时间/天气/播放组合。所有资产字节/路径、候选登记逻辑的真实 VFS、安全装载、完整包事务及渲染仍待后续步骤；未修改 ABI 或 APP。后续更新精确 firmware source lock 后由 CI 复验，其他六仓 pin 保持不变。
 - P1.4.1 设置/USB 真机补验和剩余验收 gate 未关闭，不启用新主题；P1.4.2a 主机契约初版不等于 Windows 或 S31 视觉验收。
+
+**宿主 CI 证据（2026-12-22）**：精确锁定候选 `c067829781bd42323762418844bfb17613e6afbd`（源 `c7d617990ba7db007faba30d507dd098148865b4`）。[固件契约与宿主运行时](https://github.com/a505283042/PrismOS/actions/runs/51062675537) PASS，267 项单测（6 项条件跳过），新增 7 项均通过；[精确工作区契约](https://github.com/a505283042/PrismOS/actions/runs/51062675720) PASS（此前设置补丁导致的源锁差异已在本分支通过固定 source revision 修复），S31 十个 AOT/WASM 包、HiFiPlayer 30 项主机测试通过。仍未完成 P1.4.1 设置/USB 真机复验，也未实施 Windows 动态画面或 S31 渲染验收。后续记录为仅文档元数据，不更改源码 pin。
