@@ -1353,3 +1353,11 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - S31 真机适配单独阶段完成：先测 dirty area / flush、PSRAM、播放并发及功耗后才启用；本阶段不修改真机默认配置。
 
 - CI 证据（2026-12-22）：[native 桌面回归](https://github.com/a505283042/prism-sim/actions/runs/51068644337) 的原生构建和上述渲染步骤成功；后续 Qt 音频环境与 APP 联合回归仍在执行。[Simulator and pinned SDK](https://github.com/a505283042/prism-sim/actions/runs/51068644315)、[Prism exact workspace contract](https://github.com/a505283042/PrismOS/actions/runs/51068692237) 整体通过。首轮像素夹具在静态画面未产生新 flush 时无样本；修正为查询时保留已显示帧后重跑通过。这不代表真实 S31 显示或功耗通过。
+
+
+### P1.4.2d.1：统一 UI 场景引擎（调整后）
+
+用户确认所有正式主题统一走场景引擎，不再兼容旧 Storybook schema 1。采用通用路由 prism.scene、独立资源 ID（prism.storybook、未来 prism.flux 等），使用 schema 2 声明纯天空、最多 32 个有序图层、时段/天气/音乐条件、位移动画以及 UI 位置与配色。旧实机 FLUX 启动与安全回退暂保留，待新引擎真机验证后迁移；不启用 S31 新渲染路径或破坏已验收系统。详见 [场景引擎协议](SCENE_ENGINE.zh-CN.md)。
+- 1/2/3 MiB 实验档位，默认 2 MiB，按 70 种状态校验展开内存峰值，先释放离开状态再加载进入状态；不对图层包总容量套用旧 512 KiB 上限，不取消运行时预算。
+- 本阶段使用合成诊断素材，非最终手绘风格。分类选择、原画分层资产、主题安装/持久化、实机适配分后续实施。
+- 本地 C schema 2 合约门及 Python 语法检查通过；新增真实 native 场景像素及 Qt APP 联合回归等待 CI / Windows。本阶段不影响 ABI 4.5.0。

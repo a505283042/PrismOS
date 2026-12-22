@@ -5,16 +5,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Experimental raw-asset contract, separate from schema-1 layout.json.
- * Not an install format, not an SDK ABI, and not enabled in the Shell. */
-#define PRISM_SCENE_MAX_BYTES 4096u
+/* Unified data-only scene contract (schema 2), native host experiment.
+ * Not an SDK ABI or production installer. No legacy scene parsing. */
+#define PRISM_SCENE_MAX_BYTES (16u * 1024u)
 #define PRISM_SCENE_ID_BYTES 48u
 #define PRISM_SCENE_PATH_BYTES 64u
 #define PRISM_SCENE_WIDTH 460u
 #define PRISM_SCENE_HEIGHT 460u
 #define PRISM_SCENE_BACKGROUNDS 5u
-#define PRISM_SCENE_MAX_SPRITES 8u
-#define PRISM_SCENE_CACHE_LIMIT (512u * 1024u)
+#define PRISM_SCENE_MAX_SPRITES 32u
+#define PRISM_SCENE_LAYER_DEFAULT (2u * 1024u * 1024u)
+#define PRISM_SCENE_LAYER_LIMIT (3u * 1024u * 1024u)
+#define PRISM_SCENE_ALL_PERIODS 31u
+#define PRISM_SCENE_ALL_WEATHER 127u
 #define PRISM_SCENE_SCRATCH_RESERVE (16u * 1024u)
 #define PRISM_SCENE_BG_BYTES (PRISM_SCENE_WIDTH * PRISM_SCENE_HEIGHT * 2u)
 #define PRISM_SCENE_MAX_FPS 10u
@@ -33,23 +36,45 @@ typedef enum {
 } prism_scene_weather_t;
 
 typedef enum {
-    PRISM_SCENE_ALWAYS, PRISM_SCENE_PLAYING, PRISM_SCENE_WHEN_CLOUDY,
-    PRISM_SCENE_WHEN_OVERCAST, PRISM_SCENE_WHEN_RAIN, PRISM_SCENE_WHEN_SNOW,
-    PRISM_SCENE_WHEN_FOG, PRISM_SCENE_WHEN_NIGHT
+    PRISM_SCENE_ALWAYS, PRISM_SCENE_PLAYING
 } prism_scene_trigger_t;
+
+typedef enum {
+    PRISM_LAYER_CELESTIAL, PRISM_LAYER_CLOUD, PRISM_LAYER_LANDSCAPE,
+    PRISM_LAYER_TREE, PRISM_LAYER_GROUND, PRISM_LAYER_CHARACTER,
+    PRISM_LAYER_FOREGROUND, PRISM_LAYER_WEATHER, PRISM_LAYER_EFFECT
+} prism_scene_role_t;
+typedef enum {
+    PRISM_MOTION_STILL, PRISM_MOTION_SWAY_X, PRISM_MOTION_SWAY_Y
+} prism_scene_motion_t;
 
 typedef struct {
     char path[PRISM_SCENE_PATH_BYTES];
     uint32_t x, y, width, height, frames, fps, bytes;
     prism_scene_trigger_t when;
+    /* Schema 2: explicit masks, painter order from array (not role).
+     * Motion uses a bounded triangular displacement from x/y to x/y+travel. */
+    uint32_t periods, weather, travel, cycle_ms;
+    prism_scene_role_t role;
+    prism_scene_motion_t motion;
 } prism_scene_sprite_t;
+
+typedef struct { uint32_t x, y, width, height; } prism_scene_rect_t;
+typedef enum {
+    PRISM_UI_BRAND, PRISM_UI_CLOCK, PRISM_UI_DATE, PRISM_UI_STATUS,
+    PRISM_UI_APPS, PRISM_UI_SETTINGS, PRISM_UI_RESCUE, PRISM_UI_CATALOG,
+    PRISM_UI_COUNT
+} prism_scene_ui_slot_t;
 
 typedef struct {
     char id[PRISM_SCENE_ID_BYTES];
     uint32_t version;
     char backgrounds[PRISM_SCENE_BACKGROUNDS][PRISM_SCENE_PATH_BYTES];
-    uint32_t sprite_count, cache_bytes; /* Raw cache + scratch reserve. */
+    uint32_t sprite_count, cache_bytes; /* Peak packed cache + reserve. */
     prism_scene_sprite_t sprites[PRISM_SCENE_MAX_SPRITES];
+    uint32_t schema;
+    prism_scene_rect_t ui[PRISM_UI_COUNT];
+    uint32_t day_text, night_text, panel_bg, panel_fg, panel_surface, panel_accent;
 } prism_scene_manifest_t;
 
 typedef struct {
@@ -67,6 +92,9 @@ typedef struct {
     uint32_t count;
     prism_scene_entry_t entries[PRISM_SCENE_REGISTRY_MAX];
 } prism_scene_registry_t;
+
+/* Validate the external data-only theme namespace. */
+bool prism_scene_valid_id(const char *id);
 
 /* Only parsed manifests may be passed to subsequent APIs. No I/O or heap.
  * On failure parsing and planning leave the output unchanged. */
@@ -93,6 +121,12 @@ bool prism_scene_register(prism_scene_registry_t *registry,
  * RGB565+A8. Check the REAL expanded total (not just stored byte lengths).
  * Reserve includes scratch; UI-owner objects are separately budgeted. */
 bool prism_scene_desktop_cache(const prism_scene_manifest_t *manifest, uint32_t *out);
+/* The scene engine validates the worst simultaneous expanded assets over all time/weather/
+ * playing combinations, then loads only the active layers. */
+bool prism_scene_desktop_cache_for(const prism_scene_manifest_t *manifest,
+                                   uint32_t limit, uint32_t *out);
+bool prism_scene_layer_position(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms,
+                                 uint32_t *x, uint32_t *y);
 bool prism_scene_expand_argb8888(uint8_t *buffer, size_t packed_bytes, size_t capacity);
 unsigned prism_scene_frame_at(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms);
 
@@ -106,3 +140,4 @@ typedef struct {
 bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
                            unsigned index, prism_scene_particle_t *out);
 #endif
+

@@ -18,15 +18,17 @@
 #ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
 extern const aster_ui_theme_t prism_ui_theme_external_poc;
 #ifdef CONFIG_PRISM_STORYBOOK_POC
-extern const aster_ui_theme_t prism_ui_theme_storybook;
+extern const aster_ui_theme_t prism_ui_theme_scene_engine;
 #endif
 #endif
 static const aster_ui_theme_t *const themes[] = {
-    &aster_ui_theme_flux, &aster_ui_theme_probe,
+    &aster_ui_theme_flux, /* trusted startup/recovery until scene migration */
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    &prism_ui_theme_scene_engine, /* one engine, data-selected resource roots */
+#else
+    &aster_ui_theme_probe,
 #ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
     &prism_ui_theme_external_poc,
-#ifdef CONFIG_PRISM_STORYBOOK_POC
-    &prism_ui_theme_storybook,
 #endif
 #endif
 };
@@ -232,7 +234,7 @@ void aster_ui_shell_show(void)
      * switch transaction handles its own failure/rollback. */
     if (!ok && (active() == &prism_ui_theme_external_poc
 #ifdef CONFIG_PRISM_STORYBOOK_POC
-                || active() == &prism_ui_theme_storybook
+                || active() == &prism_ui_theme_scene_engine
 #endif
                 ))
         aster_ui_shell_theme_report_mount_failure();
@@ -318,3 +320,4 @@ void aster_launcher_art_stats(uint32_t *bakes, uint32_t *hits, uint32_t *cached_
 {
     aster_ui_shell_art_stats(bakes, hits, cached_bytes);
 }
+

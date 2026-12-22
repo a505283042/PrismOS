@@ -29,8 +29,8 @@ static uint32_t clock_updated;
 #ifdef CONFIG_PRISM_STORYBOOK_POC
 /* Desktop-only, synchronous native port. Never compile this background
  * mutation path into a board build before drain/lifetime validation. */
-#define STORY_ID "prism.storybook"
-#define STORY_ROOT "/SD:/aster/themes/prism.storybook/"
+#define SCENE_ENGINE_ID "prism.scene"
+static char selected_scene_id[PRISM_SCENE_ID_BYTES];
 static bool story;
 static prism_scene_manifest_t scene;
 static uint8_t *scene_pixels;
@@ -41,7 +41,38 @@ static prism_scene_weather_t preview_weather = PRISM_WEATHER_UNKNOWN;
 static bool preview_playing, preview_motion = true;
 static bool scene_state_dirty = true, scene_visual_dirty = true, scene_anim_paused = true;
 static uint32_t scene_mask, scene_allocated, scene_anim_elapsed, scene_anim_last, scene_anim_rendered;
-static int scene_painted_weather = -1;
+static uint32_t scene_budget = PRISM_SCENE_LAYER_DEFAULT, scene_peak;
+static uint32_t scene_effective_limit(void)
+{
+    return scene_budget;
+}
+
+/* Native control accepts a new profile only while Storybook is unmounted.
+ * No change to the production SDK or the UI shell's board config. */
+bool prism_scene_engine_preview_budget(int mib)
+{
+    if (story || mib < 1 || mib > 3) return false;
+    scene_budget = (uint32_t)mib * 1024u * 1024u;
+    return true;
+}
+
+/* Select an arbitrary validated external manifest root before mount.
+ * The shell route remains prism.scene; data identity is independent. */
+bool prism_scene_engine_select(const char *id)
+{
+    if (story || !prism_scene_valid_id(id)) return false;
+    snprintf(selected_scene_id, sizeof(selected_scene_id), "%s", id);
+    return true;
+}
+
+void prism_scene_engine_preview_cache(uint32_t *limit, uint32_t *resident,
+                                    uint32_t *peak, uint32_t *schema)
+{
+    *limit = scene_effective_limit();
+    *resident = scene_allocated;
+    *peak = scene_peak;
+    *schema = scene.schema;
+}
 typedef struct {
     uint8_t *pixels;
     lv_image_dsc_t image;
@@ -49,9 +80,9 @@ typedef struct {
     unsigned frame;
 } scene_sprite_t;
 static scene_sprite_t scene_sprites[PRISM_SCENE_MAX_SPRITES];
-static lv_obj_t *scene_tint, *scene_particles[PRISM_SCENE_WEATHER_PARTICLES];
+static lv_obj_t *scene_particles[PRISM_SCENE_WEATHER_PARTICLES];
 
-bool prism_storybook_preview_minute(int minute)
+bool prism_scene_engine_preview_minute(int minute)
 {
     if (minute < -1 || minute >= 1440) return false;
     if (preview_minute != minute) scene_state_dirty = true;
@@ -59,7 +90,7 @@ bool prism_storybook_preview_minute(int minute)
     return true;
 }
 
-bool prism_storybook_preview_state(int weather, int playing, int motion)
+bool prism_scene_engine_preview_state(int weather, int playing, int motion)
 {
     if (weather < PRISM_WEATHER_UNKNOWN || weather > PRISM_WEATHER_FOG ||
         (playing != 0 && playing != 1) || (motion != 0 && motion != 1)) return false;
@@ -76,7 +107,7 @@ bool prism_storybook_preview_state(int weather, int playing, int motion)
 
 static bool scene_path(char *path, size_t size, const char *relative)
 {
-    int n = snprintf(path, size, "%s%s", STORY_ROOT, relative);
+    int n = snprintf(path, size, "/SD:/aster/themes/%s/%s", selected_scene_id, relative);
     return n >= 0 && (size_t)n < size;
 }
 
@@ -111,18 +142,19 @@ static bool scene_read(const char *relative, uint8_t *data, size_t size)
 static bool scene_manifest(void)
 {
     aster_os_entry_t entry;
-    if (!aster_ui_shell_storage_mounted() ||
-        aster_os_stat(STORY_ROOT "manifest.json", &entry) ||
+    char manifest_path[128];
+    if (!prism_scene_valid_id(selected_scene_id) || !scene_path(manifest_path, sizeof(manifest_path), "manifest.json") ||
+        !aster_ui_shell_storage_mounted() || aster_os_stat(manifest_path, &entry) ||
         entry.type != ASTER_OS_FILE || !entry.size || entry.size > PRISM_SCENE_MAX_BYTES)
         return false;
     uint8_t *data = aster_os_alloc_external((size_t)entry.size);
     if (!data) return false;
     bool ok = scene_read("manifest.json", data, (size_t)entry.size) &&
         prism_scene_parse(data, (size_t)entry.size, &scene) &&
-        !strcmp(scene.id, STORY_ID) &&
+        !strcmp(scene.id, selected_scene_id) &&
         prism_scene_check_assets(&scene, scene_stat, NULL);
     uint32_t expanded_budget;
-    if (ok) ok = prism_scene_desktop_cache(&scene, &expanded_budget);
+    if (ok) ok = prism_scene_desktop_cache_for(&scene, scene_budget, &expanded_budget);
     aster_os_free_external(data);
     return ok;
 }
@@ -277,11 +309,14 @@ static void on_apps(lv_event_t *event)
         lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
 }
 
-static lv_obj_t *scene_label(const char *value, unsigned px, int x, int y, int w)
+static lv_obj_t *scene_label(const char *value, unsigned px, prism_scene_ui_slot_t slot)
 {
-    lv_obj_t *obj = label(root, value, px, w);
+    const prism_scene_rect_t *r = &scene.ui[slot];
+    lv_obj_t *obj = label(root, value, px, r->width);
     if (!obj) return NULL;
-    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_pos(obj, r->x, r->y);
+    lv_obj_set_size(obj, r->width, r->height);
+    lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_CLIP);
     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_LEFT, 0);
     return obj;
 }
@@ -303,32 +338,64 @@ static lv_obj_t *scene_effect_box(void)
     return obj;
 }
 
+static bool scene_load_one(unsigned i)
+{
+    const prism_scene_sprite_t *data = &scene.sprites[i];
+    scene_sprite_t *s = &scene_sprites[i];
+    if (s->pixels) return true;
+    uint32_t bytes = (data->bytes / 3u) * 4u;
+    uint32_t limit = scene_effective_limit();
+    if (scene_allocated > limit - PRISM_SCENE_SCRATCH_RESERVE ||
+        bytes > limit - PRISM_SCENE_SCRATCH_RESERVE - scene_allocated) return false;
+    s->pixels = aster_os_alloc_external(bytes);
+    if (!s->pixels) return false;
+    scene_allocated += bytes;
+    if (scene_allocated > scene_peak) scene_peak = scene_allocated;
+    if (!scene_read(data->path, s->pixels, data->bytes) ||
+        !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes)) return false;
+    s->image = (lv_image_dsc_t){
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
+                   .w = data->width, .h = data->height, .stride = data->width * 4u},
+        .data_size = data->width * data->height * 4u, .data = s->pixels
+    };
+    s->frame = 0;
+    lv_image_set_src(s->obj, &s->image);
+    return true;
+}
+
+static void scene_unload_one(unsigned i)
+{
+    scene_sprite_t *s = &scene_sprites[i];
+    if (!s->pixels) return;
+    scene_visible(s->obj, false);
+    lv_image_cache_drop(&s->image);
+    lv_image_set_src(s->obj, NULL);
+    aster_os_free_external(s->pixels);
+    scene_allocated -= (scene.sprites[i].bytes / 3u) * 4u;
+    s->pixels = NULL;
+    memset(&s->image, 0, sizeof(s->image));
+    s->frame = 0;
+}
+
+/* Native flush is synchronous. Release inactive variants BEFORE loading new
+ * ones. The validated per-state expanded peak also bounds transitions.
+ * Keep objects (painter order, no reparenting) and the single sky allocation. */
+static bool scene_sync_layers(uint32_t mask)
+{
+    for (unsigned i = 0; i < scene.sprite_count; ++i)
+        if (!(mask & (1u << i))) scene_unload_one(i);
+    for (unsigned i = 0; i < scene.sprite_count; ++i)
+        if ((mask & (1u << i)) && !scene_load_one(i)) return false;
+    return true;
+}
+
 static bool scene_load_layers(void)
 {
-    scene_tint = scene_effect_box();
-    if (!scene_tint) return false;
-    lv_obj_set_pos(scene_tint, 0, 0);
-    lv_obj_set_size(scene_tint, 460, 460);
     for (unsigned i = 0; i < scene.sprite_count; ++i) {
         const prism_scene_sprite_t *data = &scene.sprites[i];
         scene_sprite_t *s = &scene_sprites[i];
-        /* Manifest's expanded budget checked before any image allocation.
-         * Read packed RGB565+A8 into its expanded buffer, then expand backward. */
-        uint32_t bytes = (data->bytes / 3u) * 4u;
-        s->pixels = aster_os_alloc_external(bytes);
-        if (!s->pixels) return false;
-        scene_allocated += bytes;
-        if (!scene_read(data->path, s->pixels, data->bytes) ||
-            !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes))
-            return false;
-        s->image = (lv_image_dsc_t){
-            .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
-                       .w = data->width, .h = data->height, .stride = data->width * 4u},
-            .data_size = data->width * data->height * 4u, .data = s->pixels
-        };
         s->obj = lv_image_create(root);
         if (!s->obj) return false;
-        lv_image_set_src(s->obj, &s->image);
         lv_obj_set_pos(s->obj, data->x, data->y);
         lv_obj_clear_flag(s->obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(s->obj, LV_OBJ_FLAG_HIDDEN);
@@ -361,20 +428,14 @@ static void scene_animate(bool force)
     scene_visual_dirty = false;
     scene_anim_rendered = scene_anim_elapsed;
 
-    if (scene_painted_weather != (int)preview_weather) {
-        static const uint8_t opacity[] = {0, 0, 16, 48, 36, 20, 46};
-        lv_obj_set_style_bg_color(scene_tint,
-            lv_color_hex(preview_weather == PRISM_WEATHER_SNOW || preview_weather == PRISM_WEATHER_FOG ?
-                         0xdbe8ed : 0x43566d), 0);
-        lv_obj_set_style_bg_opa(scene_tint, opacity[preview_weather], 0);
-        scene_visible(scene_tint, opacity[preview_weather] != 0);
-        scene_painted_weather = (int)preview_weather;
-    }
-
     for (unsigned i = 0; i < scene.sprite_count; ++i) {
         scene_sprite_t *s = &scene_sprites[i];
         bool visible = (scene_mask & (1u << i)) != 0;
-        if (visible) {
+        if (visible && s->pixels) {
+            uint32_t x, y;
+            if (prism_scene_layer_position(&scene.sprites[i], scene_anim_elapsed, &x, &y) &&
+                (lv_obj_get_x(s->obj) != (int32_t)x || lv_obj_get_y(s->obj) != (int32_t)y))
+                lv_obj_set_pos(s->obj, x, y);
             unsigned frame = prism_scene_frame_at(&scene.sprites[i], scene_anim_elapsed);
             if (frame != s->frame) {
                 lv_image_cache_drop(&s->image);
@@ -417,7 +478,10 @@ static bool scene_update(bool force)
     prism_scene_plan_t plan;
     if (!prism_scene_plan(&scene, minute, preview_weather, preview_playing, &plan))
         return false;
-    if (scene_mask != plan.sprite_mask) scene_visual_dirty = true;
+    if (scene_mask != plan.sprite_mask) {
+        if (!scene_sync_layers(plan.sprite_mask)) return false;
+        scene_visual_dirty = true;
+    }
     scene_mask = plan.sprite_mask;
     int period = (int)plan.period;
     if (scene_period != period) {
@@ -428,7 +492,7 @@ static bool scene_update(bool force)
             return false;
         scene_period = period;
         lv_obj_invalidate(scene_bg);
-        uint32_t color = plan.period == PRISM_SCENE_NIGHT ? 0xfff2ce : 0x262017;
+        uint32_t color = plan.period == PRISM_SCENE_NIGHT ? scene.night_text : scene.day_text;
         lv_obj_t *labels[] = {clock_label, scene_date, scene_brand, scene_status};
         for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
             lv_obj_set_style_text_color(labels[i], lv_color_hex(color), 0);
@@ -466,7 +530,7 @@ static bool scene_content(void)
 {
     scene_pixels = aster_os_alloc_external(PRISM_SCENE_BG_BYTES);
     if (!scene_pixels) return false;
-    scene_allocated = PRISM_SCENE_BG_BYTES;
+    scene_allocated = scene_peak = PRISM_SCENE_BG_BYTES;
     scene_image = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
                    .w = 460, .h = 460, .stride = 920},
@@ -478,43 +542,37 @@ static bool scene_content(void)
     lv_obj_set_pos(scene_bg, 0, 0);
     lv_obj_clear_flag(scene_bg, LV_OBJ_FLAG_CLICKABLE);
     if (!scene_load_layers()) return false;
-    scene_brand = scene_label("FakePod", 24, 34, 17, 160);
-    clock_label = scene_label("--:--", 48, 34, 65, 215);
-    scene_date = scene_label("", 20, 37, 124, 210);
-    scene_status = scene_label("", 14, 262, 20, 190);
+    scene_brand = scene_label("FakePod", 24, PRISM_UI_BRAND);
+    clock_label = scene_label("--:--", 48, PRISM_UI_CLOCK);
+    scene_date = scene_label("", 20, PRISM_UI_DATE);
+    scene_status = scene_label("", 14, PRISM_UI_STATUS);
     if (!scene_brand || !clock_label || !scene_date || !scene_status ||
         !scene_update(true)) return false;
     lv_image_set_src(scene_bg, &scene_image);
     scene_animate(true);
     aster_service_logf(3, "storybook: expanded assets=%u bytes layers=%u",
                        (unsigned)scene_allocated, (unsigned)scene.sprite_count);
-    aster_service_app_t music = {0};
-    if (aster_ui_shell_catalog_find("aster.hifi", &music)) {
-        lv_obj_t *hit = lv_obj_create(root);
-        if (!hit) return false;
-        lv_obj_remove_style_all(hit);
-        lv_obj_set_pos(hit, 22, 206);
-        lv_obj_set_size(hit, 175, 188);
-        lv_obj_add_flag(hit, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_clear_flag(hit, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_event_cb(hit, on_launch, LV_EVENT_CLICKED, (void *)"aster.hifi");
-    }
-    list_width = 420;
-    list_height = 244;
+    /* Generic scene has no hard-coded character hitbox. The trusted
+     * app catalog, settings and recovery remain UI-owner actions. */
+    const prism_scene_rect_t *panel = &scene.ui[PRISM_UI_CATALOG];
+    list_width = panel->width;
+    list_height = panel->height;
     catalog = lv_obj_create(root);
     if (!catalog) return false;
     lv_obj_remove_style_all(catalog);
     lv_obj_clear_flag(catalog, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(catalog, 20, 157);
+    lv_obj_set_pos(catalog, panel->x, panel->y);
     lv_obj_set_size(catalog, list_width, list_height);
     lv_obj_set_style_bg_color(catalog, lv_color_hex(layout.bg), 0);
     lv_obj_set_style_bg_opa(catalog, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(catalog, 10, 0);
     if (!render_catalog()) return false;
     lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
-    return button(root, "APP", 16, 412, 136, 38, on_apps, NULL) &&
-           button(root, "设置", 162, 412, 136, 38, on_settings, NULL) &&
-           button(root, "FLUX", 308, 412, 136, 38, on_flux, NULL);
+    const prism_scene_rect_t *apps = &scene.ui[PRISM_UI_APPS],
+        *settings = &scene.ui[PRISM_UI_SETTINGS], *rescue = &scene.ui[PRISM_UI_RESCUE];
+    return button(root, "APP", apps->x, apps->y, apps->width, apps->height, on_apps, NULL) &&
+           button(root, "设置", settings->x, settings->y, settings->width, settings->height, on_settings, NULL) &&
+           button(root, "FLUX", rescue->x, rescue->y, rescue->width, rescue->height, on_flux, NULL);
 }
 #endif
 
@@ -540,11 +598,11 @@ static bool poc_show(void)
 {
     if (ready) return true;
 #ifdef CONFIG_PRISM_STORYBOOK_POC
-    story = !strcmp(aster_ui_shell_theme_id(), STORY_ID);
+    story = !strcmp(aster_ui_shell_theme_id(), SCENE_ENGINE_ID);
     bool loaded = story ? scene_manifest() : read_layout(&layout);
     if (story && loaded) {
-        layout = (prism_layout_t){.bg = 0x2d281f, .fg = 0xfff2d8,
-                                  .surface = 0x564737, .accent = 0x98764e};
+        layout = (prism_layout_t){.bg = scene.panel_bg, .fg = scene.panel_fg,
+                                  .surface = scene.panel_surface, .accent = scene.panel_accent};
     }
 #else
     bool loaded = read_layout(&layout);
@@ -648,10 +706,8 @@ static void poc_hide(aster_ui_hide_reason_t reason)
     }
     memset(scene_sprites, 0, sizeof(scene_sprites));
     memset(scene_particles, 0, sizeof(scene_particles));
-    scene_tint = NULL;
-    scene_mask = scene_allocated = scene_anim_elapsed = scene_anim_last = scene_anim_rendered = 0;
+    scene_mask = scene_allocated = scene_peak = scene_anim_elapsed = scene_anim_last = scene_anim_rendered = 0;
     scene_state_dirty = scene_visual_dirty = scene_anim_paused = true;
-    scene_painted_weather = -1;
     scene_bg = scene_date = scene_brand = scene_status = NULL;
     memset(&scene_image, 0, sizeof(scene_image));
     memset(&scene, 0, sizeof(scene));
@@ -791,8 +847,8 @@ static void scene_art_stats(uint32_t *bakes, uint32_t *hits, uint32_t *cached_by
     *cached_bytes = scene_allocated;
 }
 
-const aster_ui_theme_t prism_ui_theme_storybook = {
-    .id = STORY_ID, .name = "Storybook",
+const aster_ui_theme_t prism_ui_theme_scene_engine = {
+    .id = SCENE_ENGINE_ID, .name = "Scene Engine",
     .art_stats = scene_art_stats,
     .init = poc_init, .show = poc_show, .hide = poc_hide,
     .request_show = request_show, .show_page = show_page, .step_page = step_page,
@@ -800,3 +856,4 @@ const aster_ui_theme_t prism_ui_theme_storybook = {
     .can_switch = can_switch, .palette = palette, .power_error = power_error,
 };
 #endif
+

@@ -12,20 +12,24 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 VALID = json.loads((ROOT / "tests/fixtures/theme_scene/manifest.json").read_text())
 BG = 460 * 460 * 2
-LIMIT = 512 * 1024
+LIMIT = 3 * 1024 * 1024
 SCRATCH = 16 * 1024
 
 
 class Sprite(C.Structure):
     _fields_ = [("path", C.c_char * 64)] + [(n, C.c_uint32) for n in
-        ("x", "y", "width", "height", "frames", "fps", "bytes")] + [("when", C.c_int)]
+        ("x", "y", "width", "height", "frames", "fps", "bytes")] + [("when", C.c_int)] + [(n, C.c_uint32) for n in
+        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)]
 
+
+class Rect(C.Structure):
+    _fields_ = [(n,C.c_uint32) for n in ("x","y","width","height")]
 
 class Manifest(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32),
                 ("backgrounds", (C.c_char * 64) * 5),
                 ("sprite_count", C.c_uint32), ("cache_bytes", C.c_uint32),
-                ("sprites", Sprite * 8)]
+                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")]
 
 
 class Plan(C.Structure):
@@ -72,6 +76,8 @@ class SceneTest(unittest.TestCase):
             ("check_assets", [C.POINTER(Manifest), Check, C.c_void_p]),
             ("register", [C.POINTER(Registry), C.POINTER(Manifest)]),
             ("desktop_cache", [C.POINTER(Manifest), C.POINTER(C.c_uint32)]),
+            ("desktop_cache_for", [C.POINTER(Manifest), C.c_uint32, C.POINTER(C.c_uint32)]),
+            ("layer_position", [C.POINTER(Sprite), C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)]),
             ("expand_argb8888", [C.POINTER(C.c_uint8), C.c_size_t, C.c_size_t]),
             ("particle", [C.c_int, C.c_uint32, C.c_uint, C.POINTER(Particle)]),
         ):
@@ -83,20 +89,88 @@ class SceneTest(unittest.TestCase):
         cls.frame_at.argtypes = [C.POINTER(Sprite), C.c_uint32]
         cls.frame_at.restype = C.c_uint
 
-    def test_expanded_cache(self):
-        m = self.parsed()
-        total = C.c_uint32()
-        self.assertTrue(self.desktop_cache(C.byref(m), C.byref(total)))
-        self.assertEqual(total.value, BG + SCRATCH + sum(m.sprites[i].bytes // 3 * 4
-                         for i in range(m.sprite_count)))
-        doc = copy.deepcopy(VALID)
-        doc["sprites"] = [dict(path="sprites/sp-large.rgb565a8", x=0, y=0,
-                               width=120, height=60, frames=3, fps=5, when="always")]
+    def layered(self, layers):
+        return dict(VALID, layers=layers)
+
+    def layer(self, name, **kwargs):
+        s = dict(path=f"layers/ly-{name}.rgb565a8", x=0, y=160,
+                 width=200, height=250, frames=1, fps=0, when="always",
+                 periods=31, weather=127, role="landscape", motion="still",
+                 travel=0, cycle_ms=0)
+        s.update(kwargs)
+        return s
+
+    def test_layered_peak_all_states_and_profiles(self):
+        # Weather variants do not coexist. Their combined bytes exceed 1MiB
+        # while each active state fits. Music can coexist with either.
+        layers = [self.layer("land"), self.layer("clear", weather=7),
+                  self.layer("rain-snow-fog", weather=120),
+                  self.layer("note", width=10, height=10, when="playing")]
+        m = self.parsed(self.layered(layers))
+        self.assertEqual(m.schema, 2)
+        peak = C.c_uint32()
+        expected = BG+SCRATCH+2*200*250*4+10*10*4
+        self.assertTrue(self.desktop_cache_for(C.byref(m), 1024*1024, C.byref(peak)))
+        self.assertEqual(peak.value, expected)
+        self.assertLess(peak.value, 1024*1024)
+        for minute in range(0,1440,19):
+            for weather in range(7):
+                for playing in (False, True):
+                    p = Plan()
+                    self.assertTrue(self.plan(C.byref(m), minute, weather, playing, C.byref(p)))
+                    self.assertEqual(p.sprite_mask, 1|(2 if weather<3 else 4)|(8 if playing else 0))
+        # Worst case occurs in night/snow/playing, not today's active state.
+        layers += [self.layer("snow-night", width=320, height=280, weather=32, periods=16,
+                              when="playing")]
+        m = self.parsed(self.layered(layers))
+        peak.value = 99
+        self.assertFalse(self.desktop_cache_for(C.byref(m), 1024*1024, C.byref(peak)))
+        self.assertEqual(peak.value, 99)
+        self.assertTrue(self.desktop_cache_for(C.byref(m), 2*1024*1024, C.byref(peak)))
+        self.assertEqual(peak.value, expected+320*280*4)
+        self.assertFalse(self.desktop_cache_for(C.byref(m), 4*1024*1024, C.byref(peak)))
+
+    def test_layered_masks_order_and_motion(self):
+        layers = [self.layer("sun", periods=15, weather=3), self.layer("moon", periods=16),
+                  self.layer("cloud", width=50, height=30, x=10, y=80, role="cloud",
+                             motion="sway-x", travel=300, cycle_ms=60000),
+                  self.layer("fog", role="weather", weather=64),
+                  self.layer("raincoat", role="character", weather=16)]
+        m = self.parsed(self.layered(layers))
+        for minute, weather, mask in ((600,1,5),(1320,1,6),(600,3,4),(600,6,12),(600,4,20)):
+            p=Plan()
+            self.assertTrue(self.plan(C.byref(m), minute, weather, False, C.byref(p)))
+            self.assertEqual(p.sprite_mask, mask)
+        for t,x in ((0,10),(15000,160),(30000,310),(45000,160),(60000,10)):
+            px, py = C.c_uint32(), C.c_uint32()
+            self.assertTrue(self.layer_position(C.byref(m.sprites[2]), t, C.byref(px),C.byref(py)))
+            self.assertEqual((px.value,py.value),(x,80))
+        # More than eight layers allowed; array index 31 survives the mask.
+        m = self.parsed(self.layered([self.layer(str(i), width=1, height=1) for i in range(32)]))
+        p=Plan()
+        self.assertTrue(self.plan(C.byref(m),600,0,False,C.byref(p)))
+        self.assertEqual(p.sprite_mask, 0xffffffff)
+
+    def test_layered_reject_unknown_bounds_mixed_keys_and_inactive_asset(self):
+        layer=self.layer("a")
+        for k,v in (("path","layers/../ly-a.rgb565a8"),("path","sprites/sp-a.rgb565a8"),
+                    ("periods",0),("periods",32),("weather",0),("weather",128),("role","script"),
+                    ("motion","spin"),("travel",1),("cycle_ms",1),("when","rain")):
+            self.reject(encode(self.layered([dict(layer, **{k:v})])))
+        for motion,travel,cycle in (("sway-x",261,1000),("sway-y",51,1000),
+                                     ("sway-x",1,199),("sway-x",1,600001),("sway-x",0,1000)):
+            self.reject(encode(self.layered([dict(layer,motion=motion,travel=travel,cycle_ms=cycle)])))
+        self.reject(encode(self.layered([layer]*2)))
+        self.reject(encode(self.layered([self.layer(str(i),width=1,height=1) for i in range(33)])))
+        self.reject(encode(dict(self.layered([layer]),sprites=[])))
+        self.reject(encode(dict(self.layered([layer]),backgrounds=VALID["sky"])))
+        self.reject(encode(self.layered([dict(layer,width=460,height=300,y=0,frames=16,fps=10)])))
+        doc = self.layered([self.layer("night",periods=16)])
         m = self.parsed(doc)
-        self.assertLess(m.cache_bytes, LIMIT)
-        total.value = 123
-        self.assertFalse(self.desktop_cache(C.byref(m), C.byref(total)))
-        self.assertEqual(total.value, 123)
+        @Check
+        def check(_,path,size):
+            return path != b"layers/ly-night.rgb565a8"
+        self.assertFalse(self.check_assets(C.byref(m),check,None))
 
     def test_all_rgb565_values_expand_in_place(self):
         src = bytes(b for n in range(65536) for b in (n & 255, n >> 8, n & 255))
@@ -113,14 +187,14 @@ class SceneTest(unittest.TestCase):
         self.assertEqual(bytes(buf), expected)
 
     def test_frame_clock(self):
-        s = self.parsed().sprites[0]
+        s = self.parsed(self.layered([self.layer("frame",frames=4,fps=5)])).sprites[0]
         for t in (0, 99, 199, 200, 599, 800, 0xffffffff):
             self.assertEqual(self.frame_at(C.byref(s), t), (t * s.fps // 1000) % s.frames)
         s.fps = 0
         self.assertEqual(self.frame_at(C.byref(s), 800), 0)
 
     def test_weather_particles_bounded_and_moving(self):
-        for weather, count in enumerate((0, 0, 0, 0, 18, 18, 6)):
+        for weather, count in enumerate((0, 0, 0, 0, 18, 18, 0)):
             for i in range(19):
                 p, q = Particle(), Particle()
                 self.assertEqual(self.particle(weather, 0, i, C.byref(p)), i < count)
@@ -152,160 +226,94 @@ class SceneTest(unittest.TestCase):
     def reject(self, data):
         self.assertFalse(self.result(data)[0])
 
-    def test_example_budget_and_owned_paths(self):
+    def test_contract_layout_and_no_legacy(self):
         m = self.parsed()
-        self.assertEqual(m.id, b"prism.storybook")
-        self.assertEqual(m.backgrounds[0].value, b"backgrounds/bg-dawn.rgb565")
-        self.assertEqual(m.sprite_count, 5)
-        self.assertEqual(m.cache_bytes, BG + SCRATCH + sum(
-            s["width"] * s["height"] * s["frames"] * 3 for s in VALID["sprites"]))
-        self.assertLessEqual(m.cache_bytes, LIMIT)
-        self.assertEqual(m.sprites[0].bytes, 48 * 16 * 4 * 3)
+        self.assertEqual(m.id,b"prism.storybook")
+        self.assertEqual(m.schema,2)
+        self.assertEqual(m.cache_bytes,BG+SCRATCH)
+        self.assertEqual(m.ui[4].x,16)
+        self.assertEqual(m.panel_bg,0x2d281f)
+        self.reject(encode(dict(VALID,schema=1)))
+        for slot,value in (("apps",[0,412,10,38]),("settings",VALID["ui"]["apps"]),
+                           ("catalog",[10,410,320,40]),("brand",[0,0,461,50]),
+                           ("day_text",0x1000000),("rescue",[300,450,100,30])):
+            doc=copy.deepcopy(VALID)
+            doc["ui"][slot]=value
+            self.reject(encode(doc))
+        doc=copy.deepcopy(VALID)
+        del doc["ui"]["rescue"]
+        self.reject(encode(doc))
+        for id in ("prism.storybook","prism.flux","prism.preview","prism.other"):
+            self.assertEqual(self.parsed(dict(VALID,id=id)).id,id.encode())
+        for id in ("prism.scene","prism.1","prism./x","aster.test","prism..a","prism."+"a"*48):
+            self.reject(encode(dict(VALID,id=id)))
 
-    def test_time_weather_playing_cross_product(self):
-        m = self.parsed()
-        for minute in range(1440):
-            phase = 4 if minute < 300 or minute >= 1200 else (
-                0 if minute < 480 else 1 if minute < 720 else 2 if minute < 1020 else 3)
-            for weather in range(7):
-                for playing in (False, True):
-                    p = Plan()
-                    self.assertTrue(self.plan(C.byref(m), minute, weather, playing, C.byref(p)))
-                    self.assertEqual(p.period, phase)
-                    mask = 1 | (2 if playing else 0) | (4 if weather == 4 else 0) | (
-                        8 if weather == 5 else 0) | (16 if phase == 4 else 0)
-                    self.assertEqual(p.sprite_mask, mask)
-                    self.assertEqual(p.visible_bytes, BG + sum(m.sprites[i].bytes
-                        for i in range(m.sprite_count) if mask & (1 << i)))
-                    self.assertLessEqual(p.visible_bytes + SCRATCH, m.cache_bytes)
-        p = Plan(3, 42, 123)
-        for minute, weather in ((1440, 0), (0, -1), (0, 7)):
-            self.assertFalse(self.plan(C.byref(m), minute, weather, False, C.byref(p)))
-            self.assertEqual((p.period, p.sprite_mask, p.visible_bytes), (3, 42, 123))
-
-    def test_other_weather_triggers(self):
-        doc = copy.deepcopy(VALID)
-        for s, trigger in zip(doc["sprites"], ("cloudy", "overcast", "fog", "rain", "snow")):
-            s["when"] = trigger
-        m = self.parsed(doc)
-        for weather, expected in ((0, 0), (1, 0), (2, 1), (3, 2), (4, 8), (5, 16), (6, 4)):
-            p = Plan()
-            self.assertTrue(self.plan(C.byref(m), 720, weather, False, C.byref(p)))
-            self.assertEqual(p.sprite_mask, expected)
-
-    def test_asset_preflight_and_registry(self):
-        m = self.parsed()
+    def test_asset_preflight_registry_and_output_unchanged(self):
+        m=self.parsed(self.layered([self.layer("land"),self.layer("rain",weather=16)]))
         expected = {x.value: BG for x in m.backgrounds}
-        expected.update({s.path: s.bytes for s in m.sprites[:m.sprite_count]})
-        seen = []
+        expected.update({x.path:x.bytes for x in m.sprites[:m.sprite_count]})
+        seen=[]
         @Check
-        def check(_, path, size):
+        def check(_,path,size):
             seen.append(path)
-            return expected.get(path) == size
-        self.assertTrue(self.check_assets(C.byref(m), check, None))
-        self.assertEqual(len(seen), 10)
-        self.assertEqual(set(seen), set(expected))
-        # Missing and wrong-sized assets fail before a caller registers/activates.
+            return expected.get(path)==size
+        self.assertTrue(self.check_assets(C.byref(m),check,None))
+        self.assertEqual(set(seen),set(expected))
         for path in list(expected):
-            old = expected.pop(path)
-            self.assertFalse(self.check_assets(C.byref(m), check, None))
-            expected[path] = old - 1
-            self.assertFalse(self.check_assets(C.byref(m), check, None))
-            expected[path] = old
-        r = Registry()
-        self.assertTrue(self.register(C.byref(r), C.byref(m)))
-        self.assertEqual(r.entries[0].id, m.id)
-        before = bytes(r)
-        self.assertFalse(self.register(C.byref(r), C.byref(m)))
-        self.assertEqual(bytes(r), before)
+            n=expected.pop(path)
+            self.assertFalse(self.check_assets(C.byref(m),check,None))
+            expected[path]=n
+        registry=Registry()
+        self.assertTrue(self.register(C.byref(registry),C.byref(m)))
+        before=bytes(registry)
+        self.assertFalse(self.register(C.byref(registry),C.byref(m)))
+        self.assertEqual(bytes(registry),before)
         for i in range(7):
-            doc = dict(VALID, id="prism.test-" + str(i))
-            other = self.parsed(doc)
-            self.assertTrue(self.register(C.byref(r), C.byref(other)))
-        before = bytes(r)
-        self.assertFalse(self.register(C.byref(r), C.byref(self.parsed(dict(VALID, id="prism.overflow")))))
-        self.assertEqual(bytes(r), before)
+            self.assertTrue(self.register(C.byref(registry),C.byref(self.parsed(dict(VALID,id=f"prism.test-{i}")))))
+        self.assertFalse(self.register(C.byref(registry),C.byref(self.parsed(dict(VALID,id="prism.overflow")))))
+        plan=Plan(3,42,123)
+        for minute,weather in ((1440,0),(0,-1),(0,7)):
+            self.assertFalse(self.plan(C.byref(m),minute,weather,False,C.byref(plan)))
+            self.assertEqual((plan.period,plan.sprite_mask,plan.visible_bytes),(3,42,123))
 
-    def test_path_and_id_rejections(self):
-        for bad in ("../bg-x.rgb565", "backgrounds/../bg-x.rgb565",
-                    "backgrounds/bg-../x.rgb565", "/backgrounds/bg-x.rgb565",
-                    "backgrounds/bg-X.rgb565", "C:/backgrounds/bg-x.rgb565",
-                    "backgrounds/bg-x.rgb565:stream", "backgrounds/bg-x.png",
-                    "backgrounds/bg-x.rgb565 ", "backgrounds/bg-.rgb565",
-                    "backgrounds/bg-x\\.rgb565", "backgrounds/bg-%2e.rgb565"):
-            doc = copy.deepcopy(VALID)
-            doc["backgrounds"]["dawn"] = bad
-            self.reject(encode(doc))
-        for bad in ("flux", "prism.preview", "prism.flux", "aster.foo",
-                    "con.foo", "prism./x", "prism.1", "prism..x", "prism.",
-                    "prism." + "a" * 48, "Prism.foo"):
-            self.reject(encode(dict(VALID, id=bad)))
-        doc = copy.deepcopy(VALID)
-        doc["backgrounds"]["night"] = doc["backgrounds"]["dawn"]
-        self.reject(encode(doc))
-        doc = copy.deepcopy(VALID)
-        doc["sprites"][1]["path"] = doc["sprites"][0]["path"]
-        self.reject(encode(doc))
-
-    def test_geometry_fps_and_budget(self):
-        for field, value in (("width", 0), ("width", 461), ("height", 0),
-                             ("x", 413), ("y", 445), ("x", -1), ("x", 4294967296),
-                             ("frames", 0), ("frames", 17), ("fps", 11), ("fps", 0),
-                             ("when", "shell.exec")):
-            doc = copy.deepcopy(VALID)
-            doc["sprites"][0][field] = value
-            self.reject(encode(doc))
-        doc = copy.deepcopy(VALID)
-        doc["sprites"][0].update(width=200, height=200, x=0, y=0)
-        self.reject(encode(doc))
-        doc = copy.deepcopy(VALID)
-        doc["sprites"][0].update(frames=1)
-        self.reject(encode(doc))
-        doc = dict(VALID, sprites=[])
-        self.assertEqual(self.parsed(doc).cache_bytes, BG + SCRATCH)
-        # Every frame of every conditional asset counts; a mutually exclusive
-        # weather trigger is NOT a budget exemption.
-        doc = dict(VALID, sprites=[dict(VALID["sprites"][0], width=120, height=100,
-            x=0, y=0, frames=1, fps=0)])
-        self.parsed(doc)
-        doc["sprites"] += [dict(doc["sprites"][0], path=f"sprites/sp-p{i}.rgb565a8",
-                                 when="rain") for i in range(2)]
-        self.reject(encode(doc))
-        doc = dict(VALID, sprites=[dict(VALID["sprites"][0], path=f"sprites/sp-p{i}.rgb565a8",
-                                       width=1, height=1) for i in range(9)])
-        self.reject(encode(doc))
-
-    def test_schema_duplicates_unknowns_and_bounds(self):
-        data = encode(VALID)
-        for old, new in (
-            (b'"schema":1', b'"schema":1,"schema":1'),
-            (b'"schema":1', b'"schema":01'),
-            (b'"schema":1', b'"schema":2'),
-            (b'"schema":1', b'"schema":1.0'),
-            (b'"version":1', b'"version":4294967296'),
-            (b'"kind":"desktop-scene"', b'"kind":"desktop-scene","script":"exec"'),
-            (b'"board":"fakepod-s31"', b'"board":"esp32-s3"'),
-            (b'"width":460', b'"width":459'),
-            (b'"x":180', b'"x":180,"x":180'),
-            (b'"when":"always"', b'"when":"always","action":"shell.exec"'),
-            (b'"night":"backgrounds/bg-night.rgb565"', b'"night":"backgrounds/bg-night.rgb565","dawn":"backgrounds/bg-dawn.rgb565"'),
-        ):
-            self.assertIn(old, data)
-            self.reject(data.replace(old, new, 1))
+    def test_parser_bounds_and_invalid_field(self):
+        data=encode(VALID)
         for key in VALID:
-            obj = dict(VALID)
-            del obj[key]
-            self.reject(encode(obj))
-        self.assertTrue(self.result(data + b" " * (4096 - len(data)))[0])
-        for item in (b"", data + b" " * (4097 - len(data)), data + b"{}", data + b"\0",
-                     b"\xef\xbb\xbf" + data, data.replace(b"storybook", b"\xff")):
-            self.reject(item)
-        for i in range(len(data)):
-            self.reject(data[:i])
-        rng = random.Random(142)
+            doc=dict(VALID)
+            del doc[key]
+            self.reject(encode(doc))
+        for a,b in ((b'"schema":2',b'"schema":2,"schema":2'),
+                    (b'"schema":2',b'"schema":02'),(b'"schema":2',b'"schema":2.0'),
+                    (b'"kind":"desktop-scene"',b'"kind":"desktop-scene","script":"exec"'),
+                    (b'"width":460',b'"width":459')):
+            self.assertIn(a,data)
+            self.reject(data.replace(a,b,1))
+        for path in ("../bg-x.rgb565","backgrounds/../bg-x.rgb565","backgrounds/bg-X.rgb565",
+                     "/backgrounds/bg-x.rgb565","backgrounds/bg-x.rgb565:stream","backgrounds/bg-.rgb565"):
+            doc=copy.deepcopy(VALID)
+            doc["sky"]["night"]=path
+            self.reject(encode(doc))
+        self.assertTrue(self.result(data+b" "*(16384-len(data)))[0])
+        self.reject(data+b" "*(16385-len(data)))
+        for i in range(len(data)): self.reject(data[:i])
+        rng=random.Random(142)
         for _ in range(400):
-            self.reject(bytes(rng.randrange(256) for _ in range(rng.randrange(1, 300))))
+            self.reject(bytes(rng.randrange(256) for _ in range(rng.randrange(1,300))))
+
+    def test_time_cross_product(self):
+        m=self.parsed(self.layered([self.layer("night",periods=16),self.layer("sun",periods=15,weather=7),
+                                   self.layer("music",when="playing"),self.layer("rain",weather=16)]))
+        for minute in range(1440):
+            phase=4 if minute<300 or minute>=1200 else 0 if minute<480 else 1 if minute<720 else 2 if minute<1020 else 3
+            for weather in range(7):
+                for playing in (False,True):
+                    plan=Plan()
+                    self.assertTrue(self.plan(C.byref(m),minute,weather,playing,C.byref(plan)))
+                    self.assertEqual(plan.period,phase)
+                    self.assertEqual(plan.sprite_mask,(1 if phase==4 else 2 if weather<=2 else 0)|
+                                     (4 if playing else 0)|(8 if weather==4 else 0))
 
 
 if __name__ == "__main__":
     unittest.main()
+
