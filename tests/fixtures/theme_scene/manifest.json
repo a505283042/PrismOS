@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "kind": "desktop-scene",
+  "id": "prism.storybook",
+  "version": 1,
+  "board": "fakepod-s31",
+  "width": 460,
+  "height": 460,
+  "backgrounds": {
+    "dawn": "backgrounds/bg-dawn.rgb565",
+    "morning": "backgrounds/bg-morning.rgb565",
+    "afternoon": "backgrounds/bg-afternoon.rgb565",
+    "dusk": "backgrounds/bg-dusk.rgb565",
+    "night": "backgrounds/bg-night.rgb565"
+  },
+  "sprites": [
+    {"path": "sprites/sp-cloud.rgb565a8", "x": 180, "y": 60, "width": 48, "height": 16, "frames": 4, "fps": 5, "when": "always"},
+    {"path": "sprites/sp-note.rgb565a8", "x": 184, "y": 206, "width": 20, "height": 20, "frames": 2, "fps": 5, "when": "playing"},
+    {"path": "sprites/sp-rain.rgb565a8", "x": 250, "y": 120, "width": 32, "height": 32, "frames": 4, "fps": 8, "when": "rain"},
+    {"path": "sprites/sp-snow.rgb565a8", "x": 250, "y": 120, "width": 32, "height": 32, "frames": 4, "fps": 5, "when": "snow"},
+    {"path": "sprites/sp-window.rgb565a8", "x": 340, "y": 175, "width": 24, "height": 24, "frames": 1, "fps": 0, "when": "night"}
+  ]
+}
