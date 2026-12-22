@@ -1340,3 +1340,14 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 自动化使用独立 SD 与纯色合法夹具验证真实 LVGL 像素、时段切换、APP 启动/返回、持久偏好、缺失/非法资源回退。真实插画包、Windows 本机视觉/点击、USB 模式设置补验、S31 真机均不得仅用宿主测试代替；待 CI/用户验收证据归档。
 
 **2026-12-22 候选证据**：共享源码 `302e71e1feb5bd3e32c0a1d4043ff94d87baaa92`、模拟器 `7270392a03c5fd499388efb2a7b3d6b74651d7b1`、精确工作区锁 `397f210ed7c32b22c54cb72fcf18ebaf27230099`。[固件宿主 CI](https://github.com/a505283042/PrismOS/actions/runs/51064988519)、[精确工作区/十个 S31 APP 包与 HiFi 回归](https://github.com/a505283042/PrismOS/actions/runs/51064988526)、[模拟器 SDK CI](https://github.com/a505283042/prism-sim/actions/runs/51064909889) 均 PASS；[原生模拟器 CI](https://github.com/a505283042/prism-sim/actions/runs/51064909929) 的 LVGL 原生构建、原桌面/外部 preview 回归、Storybook 五时段像素/APP 返回/坏资源 gate 已 PASS，完整 Qt/WASM 阶段仍运行中。本地资产包经 C parser 及全部文件长度 preflight PASS：五底图共 2116000 B，活动 raw+预留 scratch 439584 B，`prism.storybook-p1.4.2b.zip`（1553277 B）SHA256 `0ce2e3c5c59083845047c586a25c62acd58c63e2d98c9196bff22ea2c64c7e03`；仅用户私有资源，不进入 Git。Windows 本机和 S31 仍未验收，切换为单缓冲直接换图，不含跨时段淡化或天气/精灵动画。
+
+
+### P1.4.2c：Storybook 动态画面（Windows 原生模拟器）
+
+- 保留同一套五时段 RGB565 底图，时钟和日期仍由系统绘制。透明云、瀑布水光、树叶、音乐音符、夜间萤火虫、雪花使用独立小精灵帧；天气雨雪雾有确定性、数量有界的程序粒子，阴雨/雾的光照色调独立于底图。
+- 数据契约维持 schema 1、ABI 4.5.0；新版资源 version 2；主题目录在虚拟 SD 卡独立分发，不加入固件、APP 安装包或源代码仓库。
+- Native 预览实际 LVGL ARGB8888 缓存计算：单张背景 423200 B + 展开 sprite 帧（4 B/像素）+ 16384 B 保留，合计不超过 524288 B；资源预检按精确长度，禁止链接、路径越界，失败回退 FLUX。LVGL 对象、字体及帧缓冲为独立成本，512 KiB 不是整机总内存测量。
+- UI owner 按 100ms 动画节流，变更帧才让对应小图层重绘；天气切换才更新全屏色调。在 APP 列表、设置、快捷面板、接触操作及熄屏期间暂停；APP 交接/卸载释放所有主题缓存。
+- 模拟器通过 J weather playing motion 注入预览状态；真实 system-owned Qt 播放器的 PlayingState 或显式音乐预览驱动音符；真实时钟/五时段预览保留。天气目前手动设置，没有在线服务。
+- 本地 C 合约测试与私有素材校验已通过：11 项测试（包括 65536 种颜色的原地展开、展开缓存上限、时间和粒子、非法输入）；新版示例六图层展开预算 516128 B（约 504 KiB）。新增 LVGL 实际像素验收及坏 sprite 回退测试，等待 native CI / Windows 本机验收。女孩眨眼、猫尾巴等角色骨骼/姿态需要专门透明分层素材，尚未实现。
+- S31 真机适配单独阶段完成：先测 dirty area / flush、PSRAM、播放并发及功耗后才启用；本阶段不修改真机默认配置。

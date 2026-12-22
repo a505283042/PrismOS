@@ -292,3 +292,73 @@ bool prism_scene_register(prism_scene_registry_t *r, const prism_scene_manifest_
     e->version = m->version;
     return true;
 }
+
+
+bool prism_scene_desktop_cache(const prism_scene_manifest_t *m, uint32_t *out)
+{
+    if (!m || !out || m->sprite_count > PRISM_SCENE_MAX_SPRITES) return false;
+    uint32_t sum = PRISM_SCENE_BG_BYTES + PRISM_SCENE_SCRATCH_RESERVE;
+    for (unsigned i = 0; i < m->sprite_count; ++i) {
+        uint32_t raw = m->sprites[i].bytes;
+        if (!raw || raw % 3u || raw / 3u > (PRISM_SCENE_CACHE_LIMIT - sum) / 4u)
+            return false;
+        sum += (raw / 3u) * 4u;
+    }
+    *out = sum;
+    return true;
+}
+
+bool prism_scene_expand_argb8888(uint8_t *buffer, size_t packed, size_t capacity)
+{
+    /* Walk backwards so source and destination overlap safely. The native
+     * desktop LVGL format is straight alpha 0xAARRGGBB, little endian. */
+    if (!buffer || !packed || packed % 3u || packed / 3u > capacity / 4u)
+        return false;
+    for (size_t n = packed / 3u; n > 0; --n) {
+        size_t i = n - 1u;
+        uint16_t rgb = (uint16_t)buffer[3u*i] | (uint16_t)(buffer[3u*i+1u] << 8);
+        uint8_t alpha = buffer[3u*i+2u];
+        unsigned r = (rgb >> 11) & 31u, g = (rgb >> 5) & 63u, b = rgb & 31u;
+        buffer[4u*i] = (uint8_t)((b << 3) | (b >> 2));
+        buffer[4u*i+1u] = (uint8_t)((g << 2) | (g >> 4));
+        buffer[4u*i+2u] = (uint8_t)((r << 3) | (r >> 2));
+        buffer[4u*i+3u] = alpha;
+    }
+    return true;
+}
+
+unsigned prism_scene_frame_at(const prism_scene_sprite_t *s, uint32_t elapsed_ms)
+{
+    if (!s || s->frames <= 1u || s->frames > PRISM_SCENE_MAX_FRAMES ||
+        !s->fps || s->fps > PRISM_SCENE_MAX_FPS)
+        return 0;
+    return (unsigned)(((uint64_t)elapsed_ms * s->fps / 1000u) % s->frames);
+}
+
+bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
+                           unsigned index, prism_scene_particle_t *out)
+{
+    if (!out || index >= PRISM_SCENE_WEATHER_PARTICLES) return false;
+    unsigned step = elapsed_ms / 100u;
+    prism_scene_particle_t p;
+    if (weather == PRISM_WEATHER_RAIN) {
+        p.width = 2; p.height = (uint16_t)(9u + index % 6u);
+        p.x = (uint16_t)((index * 97u + step * 3u) % (460u - p.width));
+        p.y = (uint16_t)(145u + (index * 43u + step * 13u) % (260u - p.height));
+        p.opacity = (uint8_t)(100u + index % 5u * 12u);
+    } else if (weather == PRISM_WEATHER_SNOW) {
+        p.width = p.height = (uint16_t)(3u + index % 4u);
+        unsigned sway = (step + index * 7u) % 20u;
+        if (sway > 10u) sway = 20u - sway;
+        p.x = (uint16_t)((index * 97u + sway * 2u) % (460u - p.width));
+        p.y = (uint16_t)(145u + (index * 43u + step * 3u) % (260u - p.height));
+        p.opacity = (uint8_t)(155u + index % 5u * 15u);
+    } else if (weather == PRISM_WEATHER_FOG && index < 6u) {
+        p.width = (uint16_t)(45u + index * 7u); p.height = 5;
+        p.x = (uint16_t)((index * 83u + step) % (460u - p.width));
+        p.y = (uint16_t)(208u + index * 26u);
+        p.opacity = (uint8_t)(24u + index * 4u);
+    } else return false;
+    *out = p;
+    return true;
+}

@@ -88,4 +88,21 @@ bool prism_scene_check_assets(const prism_scene_manifest_t *manifest,
  * persistence, upgrade, or uninstall transaction is performed here. */
 bool prism_scene_register(prism_scene_registry_t *registry,
                            const prism_scene_manifest_t *manifest);
+
+/* Desktop ARGB8888 adapter expands all cached sprite frames from packed
+ * RGB565+A8. Check the REAL expanded total (not just stored byte lengths).
+ * Reserve includes scratch; UI-owner objects are separately budgeted. */
+bool prism_scene_desktop_cache(const prism_scene_manifest_t *manifest, uint32_t *out);
+bool prism_scene_expand_argb8888(uint8_t *buffer, size_t packed_bytes, size_t capacity);
+unsigned prism_scene_frame_at(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms);
+
+#define PRISM_SCENE_WEATHER_PARTICLES 18u
+typedef struct {
+    uint16_t x, y, width, height;
+    uint8_t opacity;
+} prism_scene_particle_t;
+/* Small, deterministic weather primitives; no full-screen particle buffer.
+ * False means the index is inactive for this weather. */
+bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
+                           unsigned index, prism_scene_particle_t *out);
 #endif

@@ -37,11 +37,40 @@ static uint8_t *scene_pixels;
 static lv_image_dsc_t scene_image;
 static lv_obj_t *scene_bg, *scene_date, *scene_brand, *scene_status;
 static int scene_period = -1, preview_minute = -1;
+static prism_scene_weather_t preview_weather = PRISM_WEATHER_UNKNOWN;
+static bool preview_playing, preview_motion = true;
+static bool scene_state_dirty = true, scene_visual_dirty = true, scene_anim_paused = true;
+static uint32_t scene_mask, scene_allocated, scene_anim_elapsed, scene_anim_last, scene_anim_rendered;
+static int scene_painted_weather = -1;
+typedef struct {
+    uint8_t *pixels;
+    lv_image_dsc_t image;
+    lv_obj_t *obj;
+    unsigned frame;
+} scene_sprite_t;
+static scene_sprite_t scene_sprites[PRISM_SCENE_MAX_SPRITES];
+static lv_obj_t *scene_tint, *scene_particles[PRISM_SCENE_WEATHER_PARTICLES];
 
 bool prism_storybook_preview_minute(int minute)
 {
     if (minute < -1 || minute >= 1440) return false;
+    if (preview_minute != minute) scene_state_dirty = true;
     preview_minute = minute;
+    return true;
+}
+
+bool prism_storybook_preview_state(int weather, int playing, int motion)
+{
+    if (weather < PRISM_WEATHER_UNKNOWN || weather > PRISM_WEATHER_FOG ||
+        (playing != 0 && playing != 1) || (motion != 0 && motion != 1)) return false;
+    if ((int)preview_weather != weather || preview_playing != (bool)playing ||
+        preview_motion != (bool)motion) {
+        scene_state_dirty = scene_visual_dirty = true;
+        if (preview_motion != (bool)motion) scene_anim_paused = true;
+        preview_weather = (prism_scene_weather_t)weather;
+        preview_playing = playing != 0;
+        preview_motion = motion != 0;
+    }
     return true;
 }
 
@@ -90,8 +119,10 @@ static bool scene_manifest(void)
     if (!data) return false;
     bool ok = scene_read("manifest.json", data, (size_t)entry.size) &&
         prism_scene_parse(data, (size_t)entry.size, &scene) &&
-        !strcmp(scene.id, STORY_ID) && scene.sprite_count == 0 &&
+        !strcmp(scene.id, STORY_ID) &&
         prism_scene_check_assets(&scene, scene_stat, NULL);
+    uint32_t expanded_budget;
+    if (ok) ok = prism_scene_desktop_cache(&scene, &expanded_budget);
     aster_os_free_external(data);
     return ok;
 }
@@ -255,20 +286,139 @@ static lv_obj_t *scene_label(const char *value, unsigned px, int x, int y, int w
     return obj;
 }
 
-/* Only a single raw image allocation. The preceding native pump has fully
+static void scene_visible(lv_obj_t *obj, bool visible)
+{
+    bool hidden = lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    if (visible && hidden) lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else if (!visible && !hidden) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+static lv_obj_t *scene_effect_box(void)
+{
+    lv_obj_t *obj = lv_obj_create(root);
+    if (!obj) return NULL;
+    lv_obj_remove_style_all(obj);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    return obj;
+}
+
+static bool scene_load_layers(void)
+{
+    scene_tint = scene_effect_box();
+    if (!scene_tint) return false;
+    lv_obj_set_pos(scene_tint, 0, 0);
+    lv_obj_set_size(scene_tint, 460, 460);
+    for (unsigned i = 0; i < scene.sprite_count; ++i) {
+        const prism_scene_sprite_t *data = &scene.sprites[i];
+        scene_sprite_t *s = &scene_sprites[i];
+        /* Manifest's expanded budget checked before any image allocation.
+         * Read packed RGB565+A8 into its expanded buffer, then expand backward. */
+        uint32_t bytes = (data->bytes / 3u) * 4u;
+        s->pixels = aster_os_alloc_external(bytes);
+        if (!s->pixels) return false;
+        scene_allocated += bytes;
+        if (!scene_read(data->path, s->pixels, data->bytes) ||
+            !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes))
+            return false;
+        s->image = (lv_image_dsc_t){
+            .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
+                       .w = data->width, .h = data->height, .stride = data->width * 4u},
+            .data_size = data->width * data->height * 4u, .data = s->pixels
+        };
+        s->obj = lv_image_create(root);
+        if (!s->obj) return false;
+        lv_image_set_src(s->obj, &s->image);
+        lv_obj_set_pos(s->obj, data->x, data->y);
+        lv_obj_clear_flag(s->obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s->obj, LV_OBJ_FLAG_HIDDEN);
+    }
+    for (unsigned i = 0; i < PRISM_SCENE_WEATHER_PARTICLES; ++i) {
+        scene_particles[i] = scene_effect_box();
+        if (!scene_particles[i]) return false;
+    }
+    return true;
+}
+
+static void scene_pause(void)
+{
+    scene_anim_paused = true;
+    scene_anim_last = aster_os_uptime32();
+}
+
+static void scene_animate(bool force)
+{
+    uint32_t now = aster_os_uptime32();
+    if (!scene_anim_paused && preview_motion) {
+        uint32_t delta = now - scene_anim_last;
+        /* A delayed UI tick never causes an unbounded catch-up burst. */
+        scene_anim_elapsed += delta > 100u ? 100u : delta;
+    }
+    scene_anim_paused = false;
+    scene_anim_last = now;
+    if (!force && !scene_visual_dirty &&
+        scene_anim_elapsed - scene_anim_rendered < 100u) return;
+    scene_visual_dirty = false;
+    scene_anim_rendered = scene_anim_elapsed;
+
+    if (scene_painted_weather != (int)preview_weather) {
+        static const uint8_t opacity[] = {0, 0, 16, 48, 36, 20, 46};
+        lv_obj_set_style_bg_color(scene_tint,
+            lv_color_hex(preview_weather == PRISM_WEATHER_SNOW || preview_weather == PRISM_WEATHER_FOG ?
+                         0xdbe8ed : 0x43566d), 0);
+        lv_obj_set_style_bg_opa(scene_tint, opacity[preview_weather], 0);
+        scene_visible(scene_tint, opacity[preview_weather] != 0);
+        scene_painted_weather = (int)preview_weather;
+    }
+
+    for (unsigned i = 0; i < scene.sprite_count; ++i) {
+        scene_sprite_t *s = &scene_sprites[i];
+        bool visible = (scene_mask & (1u << i)) != 0;
+        if (visible) {
+            unsigned frame = prism_scene_frame_at(&scene.sprites[i], scene_anim_elapsed);
+            if (frame != s->frame) {
+                lv_image_cache_drop(&s->image);
+                s->image.data = s->pixels + frame * s->image.data_size;
+                s->frame = frame;
+                lv_obj_invalidate(s->obj);
+            }
+        }
+        scene_visible(s->obj, visible);
+    }
+
+    for (unsigned i = 0; i < PRISM_SCENE_WEATHER_PARTICLES; ++i) {
+        prism_scene_particle_t p;
+        lv_obj_t *obj = scene_particles[i];
+        bool visible = prism_scene_particle(preview_weather, scene_anim_elapsed, i, &p);
+        if (visible) {
+            lv_obj_set_pos(obj, p.x, p.y);
+            lv_obj_set_size(obj, p.width, p.height);
+            lv_obj_set_style_bg_color(obj,
+                lv_color_hex(preview_weather == PRISM_WEATHER_RAIN ? 0xa3dbf4 : 0xf6fbff), 0);
+            lv_obj_set_style_bg_opa(obj, p.opacity, 0);
+            lv_obj_set_style_radius(obj, p.width < p.height ? p.width / 2 : p.height / 2, 0);
+        }
+        scene_visible(obj, visible);
+    }
+}
+
+/* Only a single background allocation. The preceding native pump has fully
  * copied pixels to its own framebuffer before this UI-owner call. */
 static bool scene_update(bool force)
 {
     uint32_t now = aster_os_uptime32();
-    if (!force && now - clock_updated < 250u) return true;
+    if (!force && !scene_state_dirty && now - clock_updated < 250u) return true;
+    scene_state_dirty = false;
     clock_updated = now;
     aster_time_info_t t = {0};
     bool valid = !aster_ui_shell_wall_clock(&t) && t.hour < 24 && t.minute < 60;
     unsigned minute = preview_minute >= 0 ? (unsigned)preview_minute :
                       valid ? (unsigned)t.hour * 60 + t.minute : 480u;
     prism_scene_plan_t plan;
-    if (!prism_scene_plan(&scene, minute, PRISM_WEATHER_UNKNOWN, false, &plan))
+    if (!prism_scene_plan(&scene, minute, preview_weather, preview_playing, &plan))
         return false;
+    if (scene_mask != plan.sprite_mask) scene_visual_dirty = true;
+    scene_mask = plan.sprite_mask;
     int period = (int)plan.period;
     if (scene_period != period) {
         /* Single buffer: defer until the current native frame is drained.
@@ -316,6 +466,7 @@ static bool scene_content(void)
 {
     scene_pixels = aster_os_alloc_external(PRISM_SCENE_BG_BYTES);
     if (!scene_pixels) return false;
+    scene_allocated = PRISM_SCENE_BG_BYTES;
     scene_image = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
                    .w = 460, .h = 460, .stride = 920},
@@ -326,6 +477,7 @@ static bool scene_content(void)
     /* Don't publish a descriptor containing uninitialized pixels. */
     lv_obj_set_pos(scene_bg, 0, 0);
     lv_obj_clear_flag(scene_bg, LV_OBJ_FLAG_CLICKABLE);
+    if (!scene_load_layers()) return false;
     scene_brand = scene_label("FakePod", 24, 34, 17, 160);
     clock_label = scene_label("--:--", 48, 34, 65, 215);
     scene_date = scene_label("", 20, 37, 124, 210);
@@ -333,6 +485,9 @@ static bool scene_content(void)
     if (!scene_brand || !clock_label || !scene_date || !scene_status ||
         !scene_update(true)) return false;
     lv_image_set_src(scene_bg, &scene_image);
+    scene_animate(true);
+    aster_service_logf(3, "storybook: expanded assets=%u bytes layers=%u",
+                       (unsigned)scene_allocated, (unsigned)scene.sprite_count);
     aster_service_app_t music = {0};
     if (aster_ui_shell_catalog_find("aster.hifi", &music)) {
         lv_obj_t *hit = lv_obj_create(root);
@@ -485,6 +640,18 @@ static void poc_hide(aster_ui_hide_reason_t reason)
         aster_os_free_external(scene_pixels);
     }
     scene_pixels = NULL;
+    for (unsigned i = 0; i < PRISM_SCENE_MAX_SPRITES; ++i) {
+        if (scene_sprites[i].pixels) {
+            lv_image_cache_drop(&scene_sprites[i].image);
+            aster_os_free_external(scene_sprites[i].pixels);
+        }
+    }
+    memset(scene_sprites, 0, sizeof(scene_sprites));
+    memset(scene_particles, 0, sizeof(scene_particles));
+    scene_tint = NULL;
+    scene_mask = scene_allocated = scene_anim_elapsed = scene_anim_last = scene_anim_rendered = 0;
+    scene_state_dirty = scene_visual_dirty = scene_anim_paused = true;
+    scene_painted_weather = -1;
     scene_bg = scene_date = scene_brand = scene_status = NULL;
     memset(&scene_image, 0, sizeof(scene_image));
     memset(&scene, 0, sizeof(scene));
@@ -558,7 +725,12 @@ static void poc_tick(void)
     aster_ui_shell_input_poll(poc_touch, reset_drag);
     if (aster_ui_shell_power_is_off()) {
         aster_launcher_power_tick();
-        if (aster_ui_shell_power_is_off()) return;
+        if (aster_ui_shell_power_is_off()) {
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+            if (story) scene_pause();
+#endif
+            return;
+        }
     }
     if (pending_id[0]) {
         aster_service_app_t record;
@@ -572,10 +744,16 @@ static void poc_tick(void)
     }
 #ifdef CONFIG_PRISM_STORYBOOK_POC
     if (story) {
-        if (!aster_qpanel_is_open() && !aster_ui_shell_settings_pages_open() &&
-            !aster_ui_shell_input_contacts_down() && !scene_update(false)) {
-            aster_ui_shell_theme_report_mount_failure();
-            return;
+        bool covered = launch_queued || aster_qpanel_is_open() ||
+            aster_ui_shell_settings_pages_open() || aster_ui_shell_input_contacts_down() ||
+            (catalog && !lv_obj_has_flag(catalog, LV_OBJ_FLAG_HIDDEN));
+        if (covered) scene_pause();
+        else {
+            if (!scene_update(false)) {
+                aster_ui_shell_theme_report_mount_failure();
+                return;
+            }
+            scene_animate(false);
         }
     } else
 #endif
@@ -607,8 +785,15 @@ const aster_ui_theme_t prism_ui_theme_external_poc = {
 };
 
 #ifdef CONFIG_PRISM_STORYBOOK_POC
+static void scene_art_stats(uint32_t *bakes, uint32_t *hits, uint32_t *cached_bytes)
+{
+    *bakes = *hits = 0;
+    *cached_bytes = scene_allocated;
+}
+
 const aster_ui_theme_t prism_ui_theme_storybook = {
     .id = STORY_ID, .name = "Storybook",
+    .art_stats = scene_art_stats,
     .init = poc_init, .show = poc_show, .hide = poc_hide,
     .request_show = request_show, .show_page = show_page, .step_page = step_page,
     .tick = poc_tick, .idle_wait_ms = idle_wait, .is_visible = visible,

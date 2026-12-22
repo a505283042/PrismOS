@@ -33,6 +33,10 @@ class Plan(C.Structure):
                 ("visible_bytes", C.c_uint32)]
 
 
+class Particle(C.Structure):
+    _fields_ = [(n, C.c_uint16) for n in ("x", "y", "width", "height")] + [("opacity", C.c_uint8)]
+
+
 class Entry(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32)]
 
@@ -67,10 +71,68 @@ class SceneTest(unittest.TestCase):
             ("plan", [C.POINTER(Manifest), C.c_uint, C.c_int, C.c_bool, C.POINTER(Plan)]),
             ("check_assets", [C.POINTER(Manifest), Check, C.c_void_p]),
             ("register", [C.POINTER(Registry), C.POINTER(Manifest)]),
+            ("desktop_cache", [C.POINTER(Manifest), C.POINTER(C.c_uint32)]),
+            ("expand_argb8888", [C.POINTER(C.c_uint8), C.c_size_t, C.c_size_t]),
+            ("particle", [C.c_int, C.c_uint32, C.c_uint, C.POINTER(Particle)]),
         ):
             fn = getattr(cls.lib, "prism_scene_" + name)
             fn.argtypes, fn.restype = args, C.c_bool
             setattr(cls, name, fn)
+
+        cls.frame_at = cls.lib.prism_scene_frame_at
+        cls.frame_at.argtypes = [C.POINTER(Sprite), C.c_uint32]
+        cls.frame_at.restype = C.c_uint
+
+    def test_expanded_cache(self):
+        m = self.parsed()
+        total = C.c_uint32()
+        self.assertTrue(self.desktop_cache(C.byref(m), C.byref(total)))
+        self.assertEqual(total.value, BG + SCRATCH + sum(m.sprites[i].bytes // 3 * 4
+                         for i in range(m.sprite_count)))
+        doc = copy.deepcopy(VALID)
+        doc["sprites"] = [dict(path="sprites/sp-large.rgb565a8", x=0, y=0,
+                               width=120, height=60, frames=3, fps=5, when="always")]
+        m = self.parsed(doc)
+        self.assertLess(m.cache_bytes, LIMIT)
+        total.value = 123
+        self.assertFalse(self.desktop_cache(C.byref(m), C.byref(total)))
+        self.assertEqual(total.value, 123)
+
+    def test_all_rgb565_values_expand_in_place(self):
+        src = bytes(b for n in range(65536) for b in (n & 255, n >> 8, n & 255))
+        buf = (C.c_uint8 * (65536 * 4))()
+        C.memmove(buf, src, len(src))
+        self.assertFalse(self.expand_argb8888(buf, len(src), len(buf)-1))
+        self.assertEqual(bytes(buf[:len(src)]), src)
+        self.assertTrue(self.expand_argb8888(buf, len(src), len(buf)))
+        expected = bytearray()
+        for n in range(65536):
+            r, g, b = n >> 11, (n >> 5) & 63, n & 31
+            expected.extend(((b << 3) | (b >> 2), (g << 2) | (g >> 4),
+                             (r << 3) | (r >> 2), n & 255))
+        self.assertEqual(bytes(buf), expected)
+
+    def test_frame_clock(self):
+        s = self.parsed().sprites[0]
+        for t in (0, 99, 199, 200, 599, 800, 0xffffffff):
+            self.assertEqual(self.frame_at(C.byref(s), t), (t * s.fps // 1000) % s.frames)
+        s.fps = 0
+        self.assertEqual(self.frame_at(C.byref(s), 800), 0)
+
+    def test_weather_particles_bounded_and_moving(self):
+        for weather, count in enumerate((0, 0, 0, 0, 18, 18, 6)):
+            for i in range(19):
+                p, q = Particle(), Particle()
+                self.assertEqual(self.particle(weather, 0, i, C.byref(p)), i < count)
+                if i >= count:
+                    continue
+                self.assertTrue(self.particle(weather, 500, i, C.byref(q)))
+                self.assertNotEqual((p.x,p.y), (q.x,q.y))
+                for t in (0, 100, 0xffffffff):
+                    self.assertTrue(self.particle(weather, t, i, C.byref(p)))
+                    self.assertLessEqual(p.x + p.width, 460)
+                    self.assertLessEqual(p.y + p.height, 460)
+                    self.assertGreater(p.opacity, 0)
 
     def result(self, data):
         out = Manifest()
