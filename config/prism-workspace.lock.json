@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2d1-layered-scene",
-      "revision": "1eceada7dbe16abba2d7baf10db7f9777b6ff420",
+      "revision": "e13fa215af706af3867111a7d28d4b2c266a094f",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
