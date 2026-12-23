@@ -1398,3 +1398,5 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 15 项 C11 严格 host 资源测试（包含 60/180/1024 帧文件、实际索引/长度、70 状态驻留、两 bank 切换/损坏读保留当前、越界拒绝）及 7 项既有 2D 像素/损坏矩形回归本地 PASS。
 - 原生模拟器新增 60/120 帧实文件夹具：两种后端实际像素切帧、天气替换、packed/expanded 驻留、APP hide/remount、截短的非当前资源拒绝。提交后的 native CI、完整跨仓库门、Windows 本机测试与真实 H3 素材待验收。
 - 下一步：异步低优先级 I/O 和可取消预取、独立动作组与角色包、Scene Studio 更长序列的低内存导入与资源预算；S31 真机必须检查音乐（特别 96kHz）优先、SD 争用、调度/TE/drain、功耗及故障恢复。当前是 native 同步需求读取，不是异步预取，不能推断硬件帧率或音频无卡顿。
+
+2026-12-23 实际 native CI 证据：[原生桌面与 Qt 联合回归](https://github.com/a505283042/prism-sim/actions/runs/51231518193) 及 [模拟器 SDK CI](https://github.com/a505283042/prism-sim/actions/runs/51231518194) 全部 PASS。60/120 帧、160×180 两天气片段合计 15552000B，参考 renderer 实际 resident 653600B，Prism2D 非着色 1019200B、着色 1076800B，卸载 resident=0、返回恢复；截短非当前文件回退通过。包含 Qt S31 APP workflow 与 HiFiPlayer backend 回归，不是 S31 上边播音乐边流式加载的实测。匹配源码 c5ef750671d46291d2b99641ef5b99b719de234e，模拟器 ce37382d5049c37cfc1c015e4cadbe78ea288a0a。Windows/S31 真机待验收。
