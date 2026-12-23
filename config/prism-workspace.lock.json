@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d7-sprite-paths",
-    "revision": "221d43df1d858b2038009ab9d6971c613af4abda",
+    "branch": "work/p1-4-2d9-scene-timeline",
+    "revision": "b36262632b344d80e7feab8e7789f53ed5f3f214",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
