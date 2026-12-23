@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d4-prism-2d-engine",
-    "revision": "6cd75133741067dac33a624c02325783a06c05ba",
+    "branch": "work/p1-4-2d5-streaming-assets",
+    "revision": "c5ef750671d46291d2b99641ef5b99b719de234e",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
