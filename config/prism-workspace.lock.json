@@ -22,8 +22,8 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-4-2d3-scene-actors-lighting",
-      "revision": "b58c89d2abe033ed6783f74a5f025531596a478a",
+      "branch": "work/p1-4-2d4-prism-2d-engine",
+      "revision": "174c23c8f5521943e441d595bc2a244c74fcc9d2",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d3-scene-actors-lighting",
-    "revision": "70ba5cb87e2b242bad7e1d611e759e1f4ae4c295",
+    "branch": "work/p1-4-2d4-prism-2d-engine",
+    "revision": "6cd75133741067dac33a624c02325783a06c05ba",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
