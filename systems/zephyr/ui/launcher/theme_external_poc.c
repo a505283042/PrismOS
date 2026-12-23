@@ -552,7 +552,10 @@ static bool scene_draw_2d(void)
         };
         stamps[i] = (prism_2d_stamp_t){
             .rect = {px, pose.y, (int32_t)pose.width, (int32_t)pose.height},
-            .asset = i + 1u, .revision = frame, .opacity = opa
+            .asset = i + 1u,
+            /* A lit sprite can change pixels while sky, pose and frame stay identical. */
+            .revision = frame + (data->lit ? (uint32_t)scene_period * PRISM_SCENE_MAX_FRAMES : 0u),
+            .opacity = opa
         };
     }
     prism_2d_damage_t damage;
@@ -689,13 +692,17 @@ static bool scene_update(bool force)
             if (scene.sprites[i].lit || scene.sprites[i].occluder) scene_unload_one(i);
         /* Single buffer: defer until the current native frame is drained.
          * The native port's flush is synchronous; board builds never use it. */
-        lv_image_cache_drop(&scene_image);
-        if (!scene_read(scene.backgrounds[period], scene_pixels, PRISM_SCENE_BG_BYTES))
-            return false;
+        bool changed_sky = scene_period < 0 ||
+            strcmp(scene.backgrounds[scene_period], scene.backgrounds[period]);
+        if (changed_sky) {
+            lv_image_cache_drop(&scene_image);
+            if (!scene_read(scene.backgrounds[period], scene_pixels, PRISM_SCENE_BG_BYTES))
+                return false;
+            if (scene_use_2d) scene_2d_background_dirty = true;
+            else lv_obj_invalidate(scene_bg);
+        }
         scene_period = period;
-        if (scene_use_2d) scene_2d_background_dirty = true;
-        else lv_obj_invalidate(scene_bg);
-        uint32_t color = plan.period == PRISM_SCENE_NIGHT ? scene.night_text : scene.day_text;
+        uint32_t color = (scene.night_mask & (1u << plan.period)) ? scene.night_text : scene.day_text;
         lv_obj_t *labels[] = {clock_label, scene_date, scene_brand, scene_status};
         for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
             lv_obj_set_style_text_color(labels[i], lv_color_hex(color), 0);

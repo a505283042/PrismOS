@@ -35,9 +35,9 @@ class Rect(C.Structure):
 
 class Manifest(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32),
-                ("backgrounds", (C.c_char * 64) * 5),
+                ("backgrounds", (C.c_char * 64) * 16),
                 ("sprite_count", C.c_uint32), ("cache_bytes", C.c_uint32),
-                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*5), ("light_strength", C.c_uint32*5), ("actor_count", C.c_uint32*2)]
+                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32)]
 
 
 class Plan(C.Structure):
@@ -447,7 +447,7 @@ class SceneTest(unittest.TestCase):
 
     def test_asset_preflight_registry_and_output_unchanged(self):
         m=self.parsed(self.layered([self.layer("land"),self.layer("rain",weather=16)]))
-        expected = {x.value: BG for x in m.backgrounds}
+        expected = {x.value: BG for x in m.backgrounds[:m.period_count]}
         expected.update({x.path:x.bytes for x in m.sprites[:m.sprite_count]})
         seen=[]
         @Check
@@ -496,6 +496,45 @@ class SceneTest(unittest.TestCase):
         rng=random.Random(142)
         for _ in range(400):
             self.reject(bytes(rng.randrange(256) for _ in range(rng.randrange(1,300))))
+
+    def test_timeline_nine_slots_eight_assets(self):
+        starts = [300, 360, 450, 660, 810, 990, 1050, 1110, 1170]
+        paths = [f"backgrounds/bg-{i}.rgb565" for i in range(9)]
+        paths[4] = paths[2]
+        doc = self.layered([self.layer("day", periods=127),
+                            self.layer("night", periods=384)])
+        doc.pop("sky")
+        doc["timeline"] = [[n, paths[i], 0x334455, i, int(i >= 7)]
+                           for i,n in enumerate(starts)]
+        m = self.parsed(doc)
+        self.assertEqual(m.period_count,9)
+        self.assertEqual(m.backgrounds[2].value,m.backgrounds[4].value)
+        self.assertEqual(m.night_mask,384)
+        seen = []
+        @Check
+        def check(_,path,size):
+            seen.append(path)
+            return True
+        self.assertTrue(self.check_assets(C.byref(m),check,None))
+        self.assertEqual(len(seen), 10) # 8 sky files, 2 layers
+        for minute in range(1440):
+            phase = max((i for i,n in enumerate(starts) if minute >= n), default=8)
+            plan = Plan()
+            self.assertTrue(self.plan(C.byref(m),minute,1,False,C.byref(plan)))
+            self.assertEqual(plan.period,phase)
+            self.assertEqual(plan.sprite_mask,1 if phase < 7 else 2)
+        for mutate in (
+            lambda d: d["timeline"].__setitem__(1,[300,paths[1],0,0,0]),
+            lambda d: d["timeline"][8].__setitem__(0,1440),
+            lambda d: d["timeline"][0].__setitem__(4,2),
+            lambda d: d["timeline"][0].__setitem__(3,256),
+            lambda d: d["timeline"][0].__setitem__(1,"../bad"),
+            lambda d: d.update(sky=VALID["sky"]),
+            lambda d: d.update(lighting=[[0,0]]*5),
+            lambda d: d["layers"][0].update(periods=512),
+            lambda d: d.update(timeline=[]),
+        ):
+            bad=copy.deepcopy(doc); mutate(bad); self.reject(encode(bad))
 
     def test_time_cross_product(self):
         m=self.parsed(self.layered([self.layer("night",periods=16),self.layer("sun",periods=15,weather=7),

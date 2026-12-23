@@ -12,11 +12,12 @@
 #define PRISM_SCENE_PATH_BYTES 64u
 #define PRISM_SCENE_WIDTH 460u
 #define PRISM_SCENE_HEIGHT 460u
-#define PRISM_SCENE_BACKGROUNDS 5u
+#define PRISM_SCENE_LEGACY_PERIODS 5u
+#define PRISM_SCENE_BACKGROUNDS 16u
 #define PRISM_SCENE_MAX_SPRITES 32u
 #define PRISM_SCENE_LAYER_DEFAULT (2u * 1024u * 1024u)
 #define PRISM_SCENE_LAYER_LIMIT (3u * 1024u * 1024u)
-#define PRISM_SCENE_ALL_PERIODS 31u
+#define PRISM_SCENE_ALL_PERIODS 65535u
 #define PRISM_SCENE_ALL_WEATHER 127u
 #define PRISM_SCENE_SCRATCH_RESERVE (16u * 1024u)
 #define PRISM_SCENE_BG_BYTES (PRISM_SCENE_WIDTH * PRISM_SCENE_HEIGHT * 2u)
@@ -101,10 +102,12 @@ typedef struct {
     uint32_t day_text, night_text, panel_bg, panel_fg, panel_surface, panel_accent;
     uint32_t light_rgb[PRISM_SCENE_BACKGROUNDS], light_strength[PRISM_SCENE_BACKGROUNDS];
     uint32_t actor_count[PRISM_SCENE_ACTOR_SLOTS]; /* Derived, not a JSON field. */
+    /* Chronological intervals, last wraps across midnight; bit i selects interval i. */
+    uint32_t period_count, period_start[PRISM_SCENE_BACKGROUNDS], night_mask;
 } prism_scene_manifest_t;
 
 typedef struct {
-    prism_scene_period_t period;
+    uint32_t period; /* index in the parsed timeline */
     uint32_t sprite_mask; /* Sprite order is the painter's order. */
     uint32_t visible_bytes; /* Resident packed bytes, not total file lengths. */
 } prism_scene_plan_t;
