@@ -29,3 +29,5 @@
 ## 验收
 
 C11 strict host gate `tests/test_prism_2d.py`：像素顺序/遮罩/Alpha、packed 与 expanded 等价、矩形裁剪与容量上限、帧/透明度/删除/重排、100 帧随机局部重绘与全帧逐字节一致、S31 16 行条带与整屏一致、非法 stride/资源长度拒绝且不写目标。测试为确定性合成，不代表真实美术质量或实际帧率。Native smoke 重用 d.3 角色诊断数据，两个后端均检查真实 LVGL 输出像素、淡入淡出、换时段遮罩/局部灯光、回到桌面、预算和故障边界；2D 另检查动画累加局部更新且不累加全屏重绘。
+
+2026-12-23 候选 CI 证据： [原生桌面 A/B 回归](https://github.com/a505283042/prism-sim/actions/runs/51225815461) 的 native 构建、460×460 shell 生命周期以及同素材 LVGL/2D 像素、角色切换、局部合成计数、内存和回退步骤均 PASS；[精确工作区](https://github.com/a505283042/PrismOS/actions/runs/51225850931) 的依赖/ABI/发布矩阵及锁政策检查 PASS。完整 APP 包、Qt 联合回归与固件流水线尚在执行；Windows 本机、真实手绘素材、S31 TE/音频并发/性能仍待验收。
