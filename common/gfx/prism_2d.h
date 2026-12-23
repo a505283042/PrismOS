@@ -39,6 +39,7 @@ typedef struct {
     int32_t x, y;
     uint8_t opacity;
     bool restore_background; /* alpha silhouette; ignore RGB, copy underlying background */
+    uint32_t width, height; /* Both 0: native size; otherwise destination size. */
 } prism_2d_layer_t;
 
 /* List order is painter order; position is screen-relative. */

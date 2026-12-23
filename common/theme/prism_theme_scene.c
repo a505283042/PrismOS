@@ -53,6 +53,55 @@ static bool number(reader_t *r, uint32_t *out)
     return true;
 }
 
+static bool signed_coord(reader_t *r, int16_t *out)
+{
+    bool neg = take(r, '-');
+    uint32_t n;
+    /* Do not accept whitespace between the sign and number. */
+    if (neg && (r->p == r->end || !digit(*r->p))) return false;
+    if (!number(r, &n) || n > (neg ? 460u : 920u)) return false;
+    *out = neg ? -(int16_t)n : (int16_t)n;
+    return true;
+}
+
+static bool track(reader_t *r, prism_scene_sprite_t *s)
+{
+    if (!take(r, '[')) return false;
+    do {
+        if (s->key_count >= PRISM_SCENE_MAX_KEYS) return false;
+        prism_scene_key_t *k = &s->keys[s->key_count];
+        uint32_t scale, opacity;
+        if (!take(r, '[') || !number(r, &k->ms) || !take(r, ',') ||
+            !signed_coord(r, &k->x) || !take(r, ',') ||
+            !signed_coord(r, &k->y) || !take(r, ',') ||
+            !number(r, &scale) || !take(r, ',') || !number(r, &opacity) ||
+            !take(r, ']') || scale < 100u || scale > 2000u || opacity > 255u ||
+            k->ms > 600000u || (s->key_count ?
+                k->ms <= s->keys[s->key_count-1u].ms : k->ms != 0u))
+            return false;
+        k->scale = (uint16_t)scale;
+        k->opacity = (uint8_t)opacity;
+        ++s->key_count;
+        if (take(r, ']')) return s->key_count >= 2u && k->ms >= 200u;
+    } while (take(r, ','));
+    return false;
+}
+
+static bool anchor(reader_t *r, prism_scene_sprite_t *s)
+{
+    uint32_t x, y;
+    if (!take(r, '[') || !number(r, &x) || !take(r, ',') ||
+        !number(r, &y) || !take(r, ']') || x > 1000u || y > 1000u) return false;
+    s->anchor_x = (uint16_t)x; s->anchor_y = (uint16_t)y;
+    return true;
+}
+
+static uint32_t scaled_extent(uint32_t size, uint32_t scale)
+{
+    uint32_t n = (size * scale + 500u) / 1000u;
+    return n ? n : 1u;
+}
+
 static bool mark(unsigned *seen, unsigned bit)
 {
     if (*seen & bit) return false;
@@ -124,16 +173,21 @@ static bool sprite(reader_t *r, prism_scene_sprite_t *s)
 {
     enum { PATH=1, X=2, Y=4, W=8, H=16, FRAMES=32, FPS=64, WHEN=128,
            PERIODS=256, WEATHER=512, ROLE=1024, MOTION=2048, TRAVEL=4096, CYCLE=8192,
-           LIT=16384, OCCLUDER=32768, SLOT=65536, VARIANT=131072 };
+           LIT=16384, OCCLUDER=32768, SLOT=65536, VARIANT=131072, TRACK=262144, ANCHOR=524288 };
     static const char *const roles[] = {"celestial","cloud","landscape","tree","ground",
                                         "character","foreground","weather","effect"};
-    static const char *const motions[] = {"still", "sway-x", "sway-y"};
+    static const char *const motions[] = {"still", "sway-x", "sway-y", "path"};
     unsigned seen = 0;
+    s->anchor_x = s->anchor_y = 500u;
     if (!take(r, '{')) return false;
     do {
         char key[16];
         if (!string(r, key, sizeof(key)) || !take(r, ':')) return false;
-        if (!strcmp(key, "path")) {
+        if (!strcmp(key, "track")) {
+            if (!mark(&seen, TRACK) || !track(r, s)) return false;
+        } else if (!strcmp(key, "anchor")) {
+            if (!mark(&seen, ANCHOR) || !anchor(r, s)) return false;
+        } else if (!strcmp(key, "path")) {
             if (!mark(&seen, PATH) || !string(r, s->path, sizeof(s->path)) ||
                 !valid_path(s->path, true)) return false;
         } else if (!strcmp(key, "when")) {
@@ -185,7 +239,16 @@ static bool sprite(reader_t *r, prism_scene_sprite_t *s)
             {
                 if (!s->periods || s->periods > PRISM_SCENE_ALL_PERIODS ||
                     !s->weather || s->weather > PRISM_SCENE_ALL_WEATHER) return false;
-                if (s->motion == PRISM_MOTION_STILL) {
+                if (s->motion == PRISM_MOTION_PATH) {
+                    if (!(seen & TRACK) || s->travel || s->cycle_ms ||
+                        s->width > PRISM_SCENE_PATH_MAX_EXTENT ||
+                        s->height > PRISM_SCENE_PATH_MAX_EXTENT) return false;
+                    for (unsigned i = 0; i < s->key_count; ++i)
+                        if (scaled_extent(s->width, s->keys[i].scale) > PRISM_SCENE_PATH_MAX_EXTENT ||
+                            scaled_extent(s->height, s->keys[i].scale) > PRISM_SCENE_PATH_MAX_EXTENT)
+                            return false;
+                } else if (seen & (TRACK | ANCHOR)) return false;
+                else if (s->motion == PRISM_MOTION_STILL) {
                     if (s->travel || s->cycle_ms) return false;
                 } else {
                     uint32_t room = s->motion == PRISM_MOTION_SWAY_X ?
@@ -550,6 +613,38 @@ bool prism_scene_layer_position(const prism_scene_sprite_t *s, uint32_t elapsed_
         else py += delta;
     }
     *x = px; *y = py;
+    return true;
+}
+
+static int32_t interpolate(int32_t a, int32_t b, uint32_t t, uint32_t duration)
+{
+    return a + (int32_t)(((int64_t)b - a) * t / duration);
+}
+
+bool prism_scene_layer_pose(const prism_scene_sprite_t *s, uint32_t elapsed_ms,
+                            prism_scene_pose_t *out)
+{
+    if (!s || !out) return false;
+    if (s->motion != PRISM_MOTION_PATH) {
+        uint32_t x, y;
+        if (!prism_scene_layer_position(s, elapsed_ms, &x, &y)) return false;
+        *out = (prism_scene_pose_t){(int32_t)x, (int32_t)y, s->width, s->height, 255u};
+        return true;
+    }
+    /* All keys have already been validated by the manifest parser. */
+    if (s->key_count < 2u || s->key_count > PRISM_SCENE_MAX_KEYS ||
+        !s->keys[s->key_count-1u].ms) return false;
+    uint32_t t = elapsed_ms % s->keys[s->key_count-1u].ms;
+    unsigned i = 1;
+    while (i < s->key_count-1u && t >= s->keys[i].ms) ++i;
+    const prism_scene_key_t *a = &s->keys[i-1u], *b = &s->keys[i];
+    if (b->ms <= a->ms || t < a->ms) return false;
+    uint32_t dt = t - a->ms, duration = b->ms - a->ms;
+    uint32_t scale = (uint32_t)interpolate(a->scale, b->scale, dt, duration);
+    uint32_t w = scaled_extent(s->width, scale), h = scaled_extent(s->height, scale);
+    int32_t x = interpolate(a->x, b->x, dt, duration) - (int32_t)((w*s->anchor_x+500u)/1000u);
+    int32_t y = interpolate(a->y, b->y, dt, duration) - (int32_t)((h*s->anchor_y+500u)/1000u);
+    *out = (prism_scene_pose_t){x, y, w, h, (uint8_t)interpolate(a->opacity, b->opacity, dt, duration)};
     return true;
 }
 

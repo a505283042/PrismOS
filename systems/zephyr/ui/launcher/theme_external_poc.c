@@ -212,6 +212,9 @@ static bool scene_manifest(void)
         prism_scene_parse(data, (size_t)entry.size, &scene) &&
         !strcmp(scene.id, selected_scene_id) &&
         prism_scene_check_assets(&scene, scene_stat, NULL);
+    if (ok && !scene_use_2d)
+        for (unsigned i = 0; i < scene.sprite_count; ++i)
+            if (scene.sprites[i].motion == PRISM_MOTION_PATH) ok = false;
     uint32_t expanded_budget;
     /* The new backend owns an extra RGB565 composition canvas. Keep the
      * existing expanded peak as a conservative bound, even though unlit
@@ -528,12 +531,15 @@ static bool scene_draw_2d(void)
         const prism_scene_sprite_t *data = &scene.sprites[i];
         const scene_sprite_t *s = &scene_sprites[i];
         if (!(scene_mask & (1u << i)) || !s->pixels) continue;
-        uint32_t x, y;
-        if (!prism_scene_layer_position(data, scene_anim_elapsed, &x, &y)) return false;
-        uint8_t opa = data->slot ?
+        prism_scene_pose_t pose;
+        if (!prism_scene_layer_pose(data, scene_anim_elapsed, &pose)) return false;
+        uint8_t actor_opa = data->slot ?
             prism_scene_actor_opacity(&scene_actors[data->slot-1u], scene_anim_elapsed) : 255u;
-        int32_t off = (int32_t)((255u - opa) * 24u / 255u);
-        int32_t px = (int32_t)x + (data->slot == 1u ? -off : off);
+        uint8_t opa = (uint8_t)((pose.opacity * actor_opa + 127u) / 255u);
+        int32_t off = (int32_t)((255u - actor_opa) * 24u / 255u);
+        int32_t px = pose.x + (data->slot == 1u ? -off : off);
+        if (!opa || px >= (int32_t)PRISM_SCENE_WIDTH || pose.y >= (int32_t)PRISM_SCENE_HEIGHT ||
+            px + (int32_t)pose.width <= 0 || pose.y + (int32_t)pose.height <= 0) continue;
         unsigned frame = prism_scene_frame_at(data, scene_anim_elapsed);
         uint32_t stride = data->width * s->bpp, frame_bytes = stride * data->height;
         const uint8_t *pixels;
@@ -541,10 +547,11 @@ static bool scene_draw_2d(void)
         layers[i] = (prism_2d_layer_t){
             .bitmap = {pixels, frame_bytes, stride,
                        data->width, data->height, s->bpp == 3u ? PRISM_2D_RGB565A8 : PRISM_2D_BGRA8888},
-            .x = px, .y = (int32_t)y, .opacity = opa, .restore_background = data->occluder != 0
+            .x = px, .y = pose.y, .opacity = opa, .restore_background = data->occluder != 0,
+            .width = pose.width, .height = pose.height
         };
         stamps[i] = (prism_2d_stamp_t){
-            .rect = {px, (int32_t)y, (int32_t)data->width, (int32_t)data->height},
+            .rect = {px, pose.y, (int32_t)pose.width, (int32_t)pose.height},
             .asset = i + 1u, .revision = frame, .opacity = opa
         };
     }

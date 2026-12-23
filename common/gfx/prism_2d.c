@@ -172,7 +172,10 @@ bool prism_2d_compose(const prism_2d_scene_t *s, prism_2d_rect_t rect,
     for (size_t i=0;i<s->count;++i) {
         const prism_2d_layer_t *l=&s->layers[i];
         if (l->opacity && (!bitmap_valid(&l->bitmap) ||
-            (l->restore_background && l->bitmap.format==PRISM_2D_RGB565))) return false;
+            (!!l->width != !!l->height) ||
+            (l->width && !extent(l->width,l->height)) ||
+            (l->restore_background && (l->bitmap.format==PRISM_2D_RGB565 ||
+                (l->width && (l->width!=l->bitmap.width || l->height!=l->bitmap.height)))))) return false;
     }
     const prism_2d_bitmap_t *bg=&s->background;
     for (int32_t y=0;y<rect.h;++y)
@@ -182,20 +185,26 @@ bool prism_2d_compose(const prism_2d_scene_t *s, prism_2d_rect_t rect,
         const prism_2d_layer_t *l=&s->layers[i];
         if (!l->opacity) continue;
         const prism_2d_bitmap_t *b=&l->bitmap;
+        uint32_t w=l->width?l->width:b->width, h=l->height?l->height:b->height;
+        bool scaled=w!=b->width || h!=b->height;
         prism_2d_rect_t hit;
-        if (!intersection(rect,(prism_2d_rect_t){l->x,l->y,(int32_t)b->width,(int32_t)b->height},&hit))
+        if (!intersection(rect,(prism_2d_rect_t){l->x,l->y,(int32_t)w,(int32_t)h},&hit))
             continue;
         unsigned n=pixel_bytes(b->format);
         for (int32_t y=hit.y;y<end_y(hit);++y) {
-            const uint8_t *src=b->pixels+(size_t)((int64_t)y-l->y)*b->stride+
-                (size_t)((int64_t)hit.x-l->x)*n;
+            uint32_t sy=(uint32_t)((int64_t)y-l->y);
+            if (scaled) sy=sy*b->height/h;
+            uint32_t sx=(uint32_t)((int64_t)hit.x-l->x);
+            const uint8_t *row=b->pixels+(size_t)sy*b->stride;
+            const uint8_t *src=row+(size_t)(scaled?sx*b->width/w:sx)*n;
             uint8_t *dst=t->pixels+(size_t)(y-rect.y)*t->stride+(size_t)(hit.x-rect.x)*2u;
-            if (b->format==PRISM_2D_RGB565 && l->opacity==255u) {
+            if (!scaled && b->format==PRISM_2D_RGB565 && l->opacity==255u) {
                 memcpy(dst,src,(size_t)hit.w*2u);
                 continue;
             }
             const uint8_t *back=bg->pixels+(size_t)y*bg->stride+(size_t)hit.x*2u;
-            for (int32_t x=0;x<hit.w;++x,src+=n,dst+=2,back+=2) {
+            for (int32_t x=0;x<hit.w;++x,dst+=2,back+=2) {
+                src=row+(size_t)(scaled?(sx+(uint32_t)x)*b->width/w:sx+(uint32_t)x)*n;
                 unsigned alpha=b->format==PRISM_2D_RGB565?255u:src[n-1u];
                 alpha=(alpha*l->opacity+127u)/255u;
                 if (!alpha) continue;

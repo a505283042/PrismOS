@@ -16,10 +16,18 @@ LIMIT = 3 * 1024 * 1024
 SCRATCH = 16 * 1024
 
 
+class Key(C.Structure):
+    _fields_ = [("ms", C.c_uint32), ("x", C.c_int16), ("y", C.c_int16),
+                ("scale", C.c_uint16), ("opacity", C.c_uint8)]
+
+class Pose(C.Structure):
+    _fields_ = [("x", C.c_int32), ("y", C.c_int32), ("width", C.c_uint32),
+                ("height", C.c_uint32), ("opacity", C.c_uint8)]
+
 class Sprite(C.Structure):
     _fields_ = [("path", C.c_char * 64)] + [(n, C.c_uint32) for n in
         ("x", "y", "width", "height", "frames", "fps", "bytes")] + [("when", C.c_int)] + [(n, C.c_uint32) for n in
-        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)] + [(n, C.c_uint32) for n in ("lit","occluder","slot","variant")]
+        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)] + [(n, C.c_uint32) for n in ("lit","occluder","slot","variant")] + [("anchor_x", C.c_uint16), ("anchor_y", C.c_uint16), ("key_count", C.c_uint32), ("keys", Key * 8)]
 
 
 class Rect(C.Structure):
@@ -92,6 +100,7 @@ class SceneTest(unittest.TestCase):
             ("register", [C.POINTER(Registry), C.POINTER(Manifest)]),
             ("desktop_cache", [C.POINTER(Manifest), C.POINTER(C.c_uint32)]),
             ("desktop_cache_for", [C.POINTER(Manifest), C.c_uint32, C.POINTER(C.c_uint32)]),
+            ("layer_pose", [C.POINTER(Sprite), C.c_uint32, C.POINTER(Pose)]),
             ("layer_position", [C.POINTER(Sprite), C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)]),
             ("expand_argb8888", [C.POINTER(C.c_uint8), C.c_size_t, C.c_size_t]),
             ("particle", [C.c_int, C.c_uint32, C.c_uint, C.POINTER(Particle)]),
@@ -123,6 +132,39 @@ class SceneTest(unittest.TestCase):
                  travel=0, cycle_ms=0)
         s.update(kwargs)
         return s
+
+    def test_path_interpolates_signed_anchor_scale_opacity_and_wrap(self):
+        path = self.layer("bird", width=32, height=24, motion="path", role="effect",
+                          track=[[0,-20,200,500,0],[1000,100,240,1500,255],
+                                 [2000,500,200,500,0]])
+        m = self.parsed(self.layered([path]))
+        p = Pose()
+        for ms, expected in [(0,(-28,194,16,12,0)),(500,(24,208,32,24,127)),
+                             (1000,(76,222,48,36,255)),(2000,(-28,194,16,12,0))]:
+            self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),ms,C.byref(p)))
+            self.assertEqual((p.x,p.y,p.width,p.height,p.opacity),expected)
+        self.assertEqual(m.cache_bytes, self.parsed(self.layered([
+            self.layer("bird", width=32,height=24)])).cache_bytes)
+        path["anchor"]=[500,1000]
+        m=self.parsed(self.layered([path]))
+        self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),1000,C.byref(p)))
+        self.assertEqual((p.x,p.y),(76,204))
+
+    def test_path_contract_rejects_unbounded_or_incompatible_keys(self):
+        path = self.layer("bird", width=64,height=64, motion="path",
+                          track=[[0,-20,200,500,0],[1000,500,200,2000,255]])
+        bad = [dict(path,track=[]),dict(path,track=[[1,0,0,1000,255],[1000,0,0,1000,255]]),
+               dict(path,track=[[0,0,0,1000,255],[0,0,0,1000,255]]),
+               dict(path,track=[[0,-461,0,1000,255],[1000,0,0,1000,255]]),
+               dict(path,track=[[0,0,0,1000,256],[1000,0,0,1000,255]]),
+               dict(path,track=[[0,0,0,99,255],[1000,0,0,1000,255]]),
+               dict(path,track=[[0,0,0,1000,255],[199,0,0,1000,255]]),
+               dict(path,track=[[i*200,0,0,1000,255] for i in range(9)]),
+               dict(path,anchor=[500,1001]),dict(path,width=65),dict(path,motion="still"),
+               dict(path,occluder=1),dict(path,travel=1)]
+        missing = dict(path); del missing["track"]; bad.append(missing)
+        for item in bad:
+            self.reject(encode(self.layered([item])))
 
     def test_actor_select_and_worst_joint_cache(self):
         layers = [self.layer("mask", width=2, height=2, occluder=1),

@@ -26,7 +26,8 @@ class Target(C.Structure):
 
 class Layer(C.Structure):
     _fields_=[("bitmap",Bitmap),("x",C.c_int32),("y",C.c_int32),
-              ("opacity",C.c_uint8),("restore_background",C.c_bool)]
+              ("opacity",C.c_uint8),("restore_background",C.c_bool),
+              ("width",C.c_uint32),("height",C.c_uint32)]
 
 class Scene(C.Structure):
     _fields_=[("background",Bitmap),("layers",C.POINTER(Layer)),("count",C.c_size_t)]
@@ -183,8 +184,9 @@ class Prism2DTest(unittest.TestCase):
             for i in order:
                 x,y=rng.randrange(-8,w+8),rng.randrange(-8,h+8)
                 opacity=rng.choice([0,64,160,255])
-                layers.append(Layer(art[i],x,y,opacity,i==3))
-                stamps.append(Stamp(Rect(x,y,art[i].width,art[i].height),i+1,0,opacity))
+                dw,dh = (art[i].width,art[i].height) if i==3 else (rng.randrange(1,17),rng.randrange(1,17))
+                layers.append(Layer(art[i],x,y,opacity,i==3,dw,dh))
+                stamps.append(Stamp(Rect(x,y,dw,dh),i+1,0,opacity))
             after=(Stamp*len(stamps))(*stamps)
             s=scene(bg,layers)
             d=self.damage(w,h)
@@ -214,6 +216,21 @@ class Prism2DTest(unittest.TestCase):
             t.height=rows
             self.assertTrue(self.compose(C.byref(s),Rect(0,y,w,rows),C.byref(t)))
             self.assertEqual(bytes(raw[:rows*w*2]),bytes(full[y*w*2:(y+rows)*w*2]))
+
+    def test_scaled_alpha_clip_and_invalid_destination(self):
+        bg=solid(4,3,0,fmt=RGB565)
+        art=bitmap(2,2,RGB565A8,b"".join(struct.pack("<HB",c,a) for c,a in
+                   [(0xf800,255),(0x07e0,255),(0x001f,255),(0xffff,0)]))
+        s=scene(bg,[Layer(art,-1,0,255,False,4,4)])
+        raw,t=self.render(s,Rect(0,0,4,3))
+        self.assertEqual(pixels(raw,4,3,t.stride),
+                         [0xf800,0x07e0,0x07e0,0]*2+[0x001f,0,0,0])
+        raw,t=target(4,3)
+        initial=bytes(raw)
+        for w,h,mask in [(0,4,False),(2049,4,False),(4,4,True)]:
+            s.layers[0].width=w; s.layers[0].height=h; s.layers[0].restore_background=mask
+            self.assertFalse(self.compose(C.byref(s),Rect(0,0,4,3),C.byref(t)))
+            self.assertEqual(bytes(raw),initial)
 
     def test_reject_invalid_before_writing(self):
         bg=solid(8,8,0x001f,fmt=RGB565)

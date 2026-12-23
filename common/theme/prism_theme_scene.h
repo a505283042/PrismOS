@@ -21,6 +21,8 @@
 #define PRISM_SCENE_SCRATCH_RESERVE (16u * 1024u)
 #define PRISM_SCENE_BG_BYTES (PRISM_SCENE_WIDTH * PRISM_SCENE_HEIGHT * 2u)
 #define PRISM_SCENE_MAX_FPS 10u
+#define PRISM_SCENE_MAX_KEYS 8u
+#define PRISM_SCENE_PATH_MAX_EXTENT 128u
 #define PRISM_SCENE_MAX_FRAMES 1024u
 /* One static frame, two-frame clips resident, longer clips demand-streamed. */
 #define PRISM_SCENE_CACHE_FRAMES 2u
@@ -50,8 +52,21 @@ typedef enum {
     PRISM_LAYER_FOREGROUND, PRISM_LAYER_WEATHER, PRISM_LAYER_EFFECT
 } prism_scene_role_t;
 typedef enum {
-    PRISM_MOTION_STILL, PRISM_MOTION_SWAY_X, PRISM_MOTION_SWAY_Y
+    PRISM_MOTION_STILL, PRISM_MOTION_SWAY_X, PRISM_MOTION_SWAY_Y, PRISM_MOTION_PATH
 } prism_scene_motion_t;
+
+/* Track key: time in ms, signed screen anchor, scale in permille, opacity 0..255. */
+typedef struct {
+    uint32_t ms;
+    int16_t x, y;
+    uint16_t scale;
+    uint8_t opacity;
+} prism_scene_key_t;
+typedef struct {
+    int32_t x, y;
+    uint32_t width, height;
+    uint8_t opacity;
+} prism_scene_pose_t;
 
 typedef struct {
     char path[PRISM_SCENE_PATH_BYTES];
@@ -63,6 +78,9 @@ typedef struct {
     prism_scene_role_t role;
     prism_scene_motion_t motion;
     uint32_t lit, occluder, slot, variant; /* Optional schema 2 extensions. */
+    uint16_t anchor_x, anchor_y;
+    uint32_t key_count;
+    prism_scene_key_t keys[PRISM_SCENE_MAX_KEYS];
 } prism_scene_sprite_t;
 
 typedef struct { uint32_t x, y, width, height; } prism_scene_rect_t;
@@ -159,6 +177,10 @@ bool prism_scene_desktop_cache_for(const prism_scene_manifest_t *manifest,
                                    uint32_t limit, uint32_t *out);
 bool prism_scene_layer_position(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms,
                                  uint32_t *x, uint32_t *y);
+/* Evaluates signed, clipped-at-render poses without allocation or asset I/O.
+ * Only path motion has scale/opacity keys; still/sway retain native dimensions. */
+bool prism_scene_layer_pose(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms,
+                            prism_scene_pose_t *out);
 bool prism_scene_expand_argb8888(uint8_t *buffer, size_t packed_bytes, size_t capacity);
 unsigned prism_scene_frame_at(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms);
 
