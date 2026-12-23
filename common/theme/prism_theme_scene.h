@@ -23,6 +23,9 @@
 #define PRISM_SCENE_MAX_FPS 10u
 #define PRISM_SCENE_MAX_FRAMES 16u
 #define PRISM_SCENE_REGISTRY_MAX 8u
+#define PRISM_SCENE_ACTOR_SLOTS 2u
+#define PRISM_SCENE_ACTOR_VARIANTS 8u
+#define PRISM_SCENE_ACTOR_TRANSITION_MS 400u
 
 typedef enum {
     PRISM_SCENE_DAWN, PRISM_SCENE_MORNING, PRISM_SCENE_AFTERNOON,
@@ -57,6 +60,7 @@ typedef struct {
     uint32_t periods, weather, travel, cycle_ms;
     prism_scene_role_t role;
     prism_scene_motion_t motion;
+    uint32_t lit, occluder, slot, variant; /* Optional schema 2 extensions. */
 } prism_scene_sprite_t;
 
 typedef struct { uint32_t x, y, width, height; } prism_scene_rect_t;
@@ -75,6 +79,8 @@ typedef struct {
     uint32_t schema;
     prism_scene_rect_t ui[PRISM_UI_COUNT];
     uint32_t day_text, night_text, panel_bg, panel_fg, panel_surface, panel_accent;
+    uint32_t light_rgb[PRISM_SCENE_BACKGROUNDS], light_strength[PRISM_SCENE_BACKGROUNDS];
+    uint32_t actor_count[PRISM_SCENE_ACTOR_SLOTS]; /* Derived, not a JSON field. */
 } prism_scene_manifest_t;
 
 typedef struct {
@@ -102,6 +108,30 @@ bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *ou
 bool prism_scene_plan(const prism_scene_manifest_t *manifest, unsigned minute,
                       prism_scene_weather_t weather, bool playing,
                       prism_scene_plan_t *out);
+
+/* Theme-local persona and pet selections: 1-based; absent slot uses 0.
+ * Existing prism_scene_plan selects the first variant of every present slot. */
+bool prism_scene_plan_selected(const prism_scene_manifest_t *manifest, unsigned minute,
+                               prism_scene_weather_t weather, bool playing,
+                               const uint32_t choices[PRISM_SCENE_ACTOR_SLOTS], prism_scene_plan_t *out);
+
+/* One slot at a time; EXIT old, swap at 0 opacity, ENTER new. No simultaneous
+ * old/new caches. The UI owner owns the actual load/unload and scheduling. */
+typedef enum { PRISM_ACTOR_IDLE, PRISM_ACTOR_EXIT, PRISM_ACTOR_ENTER } prism_scene_actor_phase_t;
+typedef struct {
+    uint32_t active, target, started;
+    prism_scene_actor_phase_t phase;
+} prism_scene_actor_t;
+bool prism_scene_actor_request(prism_scene_actor_t *actor, uint32_t variant, uint32_t count, uint32_t now);
+bool prism_scene_actor_tick(prism_scene_actor_t *actor, uint32_t now, bool animate);
+uint8_t prism_scene_actor_opacity(const prism_scene_actor_t *actor, uint32_t now);
+
+/* RGB565A8 expands to BGRA; tint exactly once after each asset read. Restore
+ * the selected background RGB in a fixed occluder silhouette, preserving A8. */
+bool prism_scene_tint_argb8888(uint8_t *pixels, size_t bytes, uint32_t rgb, uint32_t strength);
+bool prism_scene_restore_background(uint8_t *pixels, size_t bytes,
+                                    const uint8_t *background, size_t background_bytes,
+                                    const prism_scene_sprite_t *sprite);
 
 /* Supplied by the storage owner: root-relative, regular file, no links,
  * exact length. The host must keep the verified root/asset identity stable;
@@ -140,4 +170,5 @@ typedef struct {
 bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
                            unsigned index, prism_scene_particle_t *out);
 #endif
+
 

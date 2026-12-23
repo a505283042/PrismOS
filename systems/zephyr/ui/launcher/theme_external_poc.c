@@ -13,6 +13,7 @@
 #include "prism_theme_layout.h"
 #ifdef CONFIG_PRISM_STORYBOOK_POC
 #include "prism_theme_scene.h"
+#include <src/misc/cache/instance/lv_image_cache.h>
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,8 @@ static prism_scene_weather_t preview_weather = PRISM_WEATHER_UNKNOWN;
 static bool preview_playing, preview_motion = true;
 static bool scene_state_dirty = true, scene_visual_dirty = true, scene_anim_paused = true;
 static uint32_t scene_mask, scene_allocated, scene_anim_elapsed, scene_anim_last, scene_anim_rendered;
+static uint32_t scene_choices[PRISM_SCENE_ACTOR_SLOTS];
+static prism_scene_actor_t scene_actors[PRISM_SCENE_ACTOR_SLOTS];
 static uint32_t scene_budget = PRISM_SCENE_LAYER_DEFAULT, scene_peak;
 static uint32_t scene_effective_limit(void)
 {
@@ -61,6 +64,7 @@ bool prism_scene_engine_preview_budget(int mib)
 bool prism_scene_engine_select(const char *id)
 {
     if (story || !prism_scene_valid_id(id)) return false;
+    if (strcmp(selected_scene_id, id)) memset(scene_choices, 0, sizeof(scene_choices));
     snprintf(selected_scene_id, sizeof(selected_scene_id), "%s", id);
     return true;
 }
@@ -73,11 +77,32 @@ void prism_scene_engine_preview_cache(uint32_t *limit, uint32_t *resident,
     *peak = scene_peak;
     *schema = scene.schema;
 }
+/* Requests are queued on the same native UI owner as state and clock preview. */
+bool prism_scene_engine_preview_actor(int slot, int variant)
+{
+    if (!story || !ready || slot < 1 || slot > (int)PRISM_SCENE_ACTOR_SLOTS || variant < 1)
+        return false;
+    for (unsigned i = 0; i < PRISM_SCENE_ACTOR_SLOTS; ++i)
+        if (scene_actors[i].phase != PRISM_ACTOR_IDLE) return false;
+    return prism_scene_actor_request(&scene_actors[slot-1], (uint32_t)variant,
+                                     scene.actor_count[slot-1], scene_anim_elapsed);
+}
+
+void prism_scene_engine_preview_actors(uint32_t *counts, uint32_t *active, uint32_t *phases)
+{
+    for (unsigned i = 0; i < PRISM_SCENE_ACTOR_SLOTS; ++i) {
+        counts[i] = scene.actor_count[i];
+        active[i] = scene_actors[i].active;
+        phases[i] = scene_actors[i].phase;
+    }
+}
+
 typedef struct {
     uint8_t *pixels;
     lv_image_dsc_t image;
     lv_obj_t *obj;
     unsigned frame;
+    uint8_t opacity;
 } scene_sprite_t;
 static scene_sprite_t scene_sprites[PRISM_SCENE_MAX_SPRITES];
 static lv_obj_t *scene_particles[PRISM_SCENE_WEATHER_PARTICLES];
@@ -353,12 +378,19 @@ static bool scene_load_one(unsigned i)
     if (scene_allocated > scene_peak) scene_peak = scene_allocated;
     if (!scene_read(data->path, s->pixels, data->bytes) ||
         !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes)) return false;
+    if (data->occluder &&
+        !prism_scene_restore_background(s->pixels, bytes, scene_pixels, PRISM_SCENE_BG_BYTES, data))
+        return false;
+    if (data->lit && !prism_scene_tint_argb8888(s->pixels, bytes,
+        scene.light_rgb[scene_period], scene.light_strength[scene_period])) return false;
     s->image = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
                    .w = data->width, .h = data->height, .stride = data->width * 4u},
         .data_size = data->width * data->height * 4u, .data = s->pixels
     };
     s->frame = 0;
+    s->opacity = 255;
+    lv_obj_set_style_image_opa(s->obj, LV_OPA_COVER, 0);
     lv_image_set_src(s->obj, &s->image);
     return true;
 }
@@ -433,9 +465,19 @@ static void scene_animate(bool force)
         bool visible = (scene_mask & (1u << i)) != 0;
         if (visible && s->pixels) {
             uint32_t x, y;
-            if (prism_scene_layer_position(&scene.sprites[i], scene_anim_elapsed, &x, &y) &&
-                (lv_obj_get_x(s->obj) != (int32_t)x || lv_obj_get_y(s->obj) != (int32_t)y))
-                lv_obj_set_pos(s->obj, x, y);
+            const prism_scene_sprite_t *data = &scene.sprites[i];
+            uint8_t opacity = data->slot ?
+                prism_scene_actor_opacity(&scene_actors[data->slot-1u], scene_anim_elapsed) : 255u;
+            if (s->opacity != opacity) {
+                lv_obj_set_style_image_opa(s->obj, opacity, 0);
+                s->opacity = opacity;
+            }
+            if (prism_scene_layer_position(data, scene_anim_elapsed, &x, &y)) {
+                int32_t offset = (int32_t)((255u - opacity) * 24u / 255u);
+                int32_t px = (int32_t)x + (data->slot == 1u ? -offset : offset);
+                if (lv_obj_get_x(s->obj) != px || lv_obj_get_y(s->obj) != (int32_t)y)
+                    lv_obj_set_pos(s->obj, px, y);
+            }
             unsigned frame = prism_scene_frame_at(&scene.sprites[i], scene_anim_elapsed);
             if (frame != s->frame) {
                 lv_image_cache_drop(&s->image);
@@ -468,6 +510,15 @@ static void scene_animate(bool force)
 static bool scene_update(bool force)
 {
     uint32_t now = aster_os_uptime32();
+    for (unsigned i = 0; i < PRISM_SCENE_ACTOR_SLOTS; ++i) {
+        prism_scene_actor_t *a = &scene_actors[i];
+        if (a->phase == PRISM_ACTOR_IDLE) continue;
+        if (prism_scene_actor_tick(a, scene_anim_elapsed, preview_motion)) {
+            scene_choices[i] = a->active;
+            scene_state_dirty = true;
+        }
+        if (a->phase == PRISM_ACTOR_IDLE) scene_visual_dirty = true;
+    }
     if (!force && !scene_state_dirty && now - clock_updated < 250u) return true;
     scene_state_dirty = false;
     clock_updated = now;
@@ -476,15 +527,15 @@ static bool scene_update(bool force)
     unsigned minute = preview_minute >= 0 ? (unsigned)preview_minute :
                       valid ? (unsigned)t.hour * 60 + t.minute : 480u;
     prism_scene_plan_t plan;
-    if (!prism_scene_plan(&scene, minute, preview_weather, preview_playing, &plan))
+    if (!prism_scene_plan_selected(&scene, minute, preview_weather, preview_playing, scene_choices, &plan))
         return false;
-    if (scene_mask != plan.sprite_mask) {
-        if (!scene_sync_layers(plan.sprite_mask)) return false;
-        scene_visual_dirty = true;
-    }
-    scene_mask = plan.sprite_mask;
     int period = (int)plan.period;
-    if (scene_period != period) {
+    bool changed_period = scene_period != period;
+    if (changed_period) {
+        /* No second sky or actor cache; release period-dependent sprites
+         * before reading the new sky and reconstructing active masks. */
+        for (unsigned i = 0; i < scene.sprite_count; ++i)
+            if (scene.sprites[i].lit || scene.sprites[i].occluder) scene_unload_one(i);
         /* Single buffer: defer until the current native frame is drained.
          * The native port's flush is synchronous; board builds never use it. */
         lv_image_cache_drop(&scene_image);
@@ -498,6 +549,11 @@ static bool scene_update(bool force)
             lv_obj_set_style_text_color(labels[i], lv_color_hex(color), 0);
         aster_service_logf(3, "storybook: period=%d cache=%u", period,
                            (unsigned)PRISM_SCENE_BG_BYTES);
+    }
+    if (changed_period || scene_mask != plan.sprite_mask) {
+        if (!scene_sync_layers(plan.sprite_mask)) return false;
+        scene_mask = plan.sprite_mask;
+        scene_visual_dirty = true;
     }
     char value[48];
     if (valid || preview_minute >= 0)
@@ -542,6 +598,11 @@ static bool scene_content(void)
     lv_obj_set_pos(scene_bg, 0, 0);
     lv_obj_clear_flag(scene_bg, LV_OBJ_FLAG_CLICKABLE);
     if (!scene_load_layers()) return false;
+    for (unsigned i = 0; i < PRISM_SCENE_ACTOR_SLOTS; ++i) {
+        if (!scene.actor_count[i]) scene_choices[i] = 0;
+        else if (!scene_choices[i] || scene_choices[i] > scene.actor_count[i]) scene_choices[i] = 1;
+        scene_actors[i] = (prism_scene_actor_t){.active = scene_choices[i]};
+    }
     scene_brand = scene_label("FakePod", 24, PRISM_UI_BRAND);
     clock_label = scene_label("--:--", 48, PRISM_UI_CLOCK);
     scene_date = scene_label("", 20, PRISM_UI_DATE);
@@ -706,6 +767,7 @@ static void poc_hide(aster_ui_hide_reason_t reason)
     }
     memset(scene_sprites, 0, sizeof(scene_sprites));
     memset(scene_particles, 0, sizeof(scene_particles));
+    memset(scene_actors, 0, sizeof(scene_actors));
     scene_mask = scene_allocated = scene_peak = scene_anim_elapsed = scene_anim_last = scene_anim_rendered = 0;
     scene_state_dirty = scene_visual_dirty = scene_anim_paused = true;
     scene_bg = scene_date = scene_brand = scene_status = NULL;
@@ -856,4 +918,5 @@ const aster_ui_theme_t prism_ui_theme_scene_engine = {
     .can_switch = can_switch, .palette = palette, .power_error = power_error,
 };
 #endif
+
 

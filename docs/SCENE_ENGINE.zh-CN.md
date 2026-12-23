@@ -10,7 +10,7 @@
 
 目录 `/SD:/aster/themes/<id>/manifest.json`。必须匹配 manifest.id。字段示例见 `tests/fixtures/theme_scene/manifest.json`。最大 manifest 16 KiB，ASCII 严格 JSON，无未知键/重复键/代码/路径逃逸。屏幕当前限定 S31 460×460。
 
-- `sky`：dawn、morning、afternoon、dusk、night 五张纯天空 RGB565，路径 `backgrounds/bg-*.rgb565`，每份恰好 423200 字节。只加载当前一张。
+- `sky`：dawn、morning、afternoon、dusk、night 五张天空或合成远景 RGB565，路径 `backgrounds/bg-*.rgb565`，每份恰好 423200 字节。只加载当前一张。
 - `layers`：最多 32 个小图层，前后顺序由数组定义，均为 `layers/ly-*.rgb565a8`（小端 RGB565 两字节加独立 alpha 一字节，帧顺序连续）。每图层 `x,y,width,height,frames,fps`，1 帧的 fps 必须 0，多帧最高 10 帧/秒、最多 16 帧。完整几何及移动范围必须在屏幕内。
 - `role`：celestial/cloud/landscape/tree/ground/character/foreground/weather/effect；角色标签本身不改变绘制顺序或执行权限。
 - `periods`：位掩码，清晨1/上午2/午后4/黄昏8/夜晚16；31=全部。时段按 05:00 / 08:00 / 12:00 / 17:00 / 20:00 边界。
@@ -33,3 +33,23 @@
 - Windows 本机视觉验收、正式原画分层、S31 真机 dirty-region/TE/PSRAM/96kHz 音乐并发仍待进行。合成诊断素材仅测试显示管线，不是最终手绘 UI。
 
 2026-12-22 CI 证据：原生 LVGL 构建及统一引擎两套独立主题数据、图层像素运动/遮挡/时段天气、UI 动作、1 MiB 缓存峰值/卸载及旧格式/非法资源回退均通过 [native scene gate](https://github.com/a505283042/prism-sim/actions/runs/51076839601)；[跨仓库精确锁与兼容门](https://github.com/a505283042/PrismOS/actions/runs/51076892169) 整体通过。首轮夹具因固定云朵探针未在 100ms 节流下覆盖预期位置失败，修改为同一屏幕坐标实际颜色的进入/离开验证，重跑通过。其余完整 Qt/SDK/固件流水线及 Windows/S31 实机尚未确认。
+
+
+## P1.4.2d.3 可选扩展：遮挡、局部光照、独立人物/动物
+
+schema 仍为 2；无扩展字段时行为与 d.1 相同。五张 sky 底图允许包含合成城堡和远景，不再要求纯天空。仍为小端 RGB565，每张 423200 B。
+
+| 字段 | 约束与含义 |
+|---|---|
+| manifest.lighting | 可选，恰好五组 `[RGB24, strength]`，按 dawn/morning/afternoon/dusk/night 顺序。strength 0–255，默认 0；建议白天仅 0–40 微调，夜间单独画面优先。 |
+| layer.lit | 可选整数 0/1，默认 0；1 表示按当前时段混色，BGRA 每个 RGB 通道线性混合，A8 不变。只在装载时执行，时段变化读原素材重新混色，不累积。 |
+| layer.occluder | 可选整数 0/1，默认 0；1 表示静态背景回填遮罩。frames=1、fps=0、motion=still、when=always、lit=0、slot=0；RGB565 输入颜色忽略，从当前天空/城堡背景对应矩形取 RGB，保留输入 A8。可用 periods/weather 控制显示。 |
+| layer.slot | 可选整数 0/1/2，0 普通层、1 人物槽、2 动物槽。非零要求 role=character 且 variant 非零。同一槽的所有图层必须在 layers 中连续，不允许跨公共层重进。 |
+| layer.variant | 可选 0 或 1–8，slot=0 时必须 0；每槽编号从 1 连续，不允许缺号。每个变体在全部 70 状态至少有一个活动层。 |
+
+遮罩在远云上、近云下，透明区域保留远云，实心区域恢复背景。必须使用与当前底图匹配的轮廓及裁剪位置；若五时段轮廓不同，可各自输出遮罩并通过 periods 选择。软边 Alpha 是把已绘制远云与背景线性混合，并非重新构建独立城堡图像；PS 需要检查半透明边缘。遮罩按普通展开缓存计费，不新增全屏图。灯效不照亮其他图层，不是光线追踪；建议独立夜间 periods=16 的半透明窗灯层。白天角色/宠物/树草可 lit=1，独立夜间版 periods=16 不着色。按照角色槽位分组导出，雨伞/音乐附件也要放在所属角色槽及变体。
+
+`V ?` 返回 person/pet 可用变体数、各 active 编号及 phase（0 idle、1 exit、2 enter）；`V 1 2` 选择人物 2、`V 2 2` 选择动物 2。预览 toolbar “角色”选择，忙时拒绝请求；默认 variant=1，未定义槽为 0。采用已有 UI-owner 动画时钟，400ms 出场与 400ms 入场，淡化和至多 24px 水平位移（人物向左/动物向右）；不需要专门帧即可演示，实际走路/眨眼/尾巴等必须另制动画素材。动画关闭时立即换角。APP 返回到同一资源身份时保留已生效的角色选择；尚无磁盘持久化或外部角色包安装器。
+
+所有 cache profile 使用两槽独立最大活动变体，而非所有变体的总和；非活动层先卸载，时段改变释放所有 lit/occluder 并从原始文件重建。保持背景单缓冲，与现有所有素材预检和失败回退一致。默认 2 MiB，不突破 3 MiB 硬上限；仅 Windows/native 实验。Studio 下一版负责从 PS 导出图层、裁剪位置、深度和角色变体，以及逐时段预览；角色独立资源包与持久化选择后续实现。
+

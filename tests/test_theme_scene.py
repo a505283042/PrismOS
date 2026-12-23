@@ -19,7 +19,7 @@ SCRATCH = 16 * 1024
 class Sprite(C.Structure):
     _fields_ = [("path", C.c_char * 64)] + [(n, C.c_uint32) for n in
         ("x", "y", "width", "height", "frames", "fps", "bytes")] + [("when", C.c_int)] + [(n, C.c_uint32) for n in
-        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)]
+        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)] + [(n, C.c_uint32) for n in ("lit","occluder","slot","variant")]
 
 
 class Rect(C.Structure):
@@ -29,12 +29,16 @@ class Manifest(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32),
                 ("backgrounds", (C.c_char * 64) * 5),
                 ("sprite_count", C.c_uint32), ("cache_bytes", C.c_uint32),
-                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")]
+                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*5), ("light_strength", C.c_uint32*5), ("actor_count", C.c_uint32*2)]
 
 
 class Plan(C.Structure):
     _fields_ = [("period", C.c_int), ("sprite_mask", C.c_uint32),
                 ("visible_bytes", C.c_uint32)]
+
+
+class Actor(C.Structure):
+    _fields_ = [(n,C.c_uint32) for n in ("active","target","started")] + [("phase",C.c_int)]
 
 
 class Particle(C.Structure):
@@ -73,6 +77,11 @@ class SceneTest(unittest.TestCase):
         for name, args in (
             ("parse", [C.c_void_p, C.c_size_t, C.POINTER(Manifest)]),
             ("plan", [C.POINTER(Manifest), C.c_uint, C.c_int, C.c_bool, C.POINTER(Plan)]),
+            ("plan_selected", [C.POINTER(Manifest), C.c_uint, C.c_int, C.c_bool, C.POINTER(C.c_uint32), C.POINTER(Plan)]),
+            ("tint_argb8888", [C.POINTER(C.c_uint8), C.c_size_t, C.c_uint32, C.c_uint32]),
+            ("restore_background", [C.POINTER(C.c_uint8), C.c_size_t, C.POINTER(C.c_uint8), C.c_size_t, C.POINTER(Sprite)]),
+            ("actor_request", [C.POINTER(Actor), C.c_uint32, C.c_uint32, C.c_uint32]),
+            ("actor_tick", [C.POINTER(Actor), C.c_uint32, C.c_bool]),
             ("check_assets", [C.POINTER(Manifest), Check, C.c_void_p]),
             ("register", [C.POINTER(Registry), C.POINTER(Manifest)]),
             ("desktop_cache", [C.POINTER(Manifest), C.POINTER(C.c_uint32)]),
@@ -85,6 +94,9 @@ class SceneTest(unittest.TestCase):
             fn.argtypes, fn.restype = args, C.c_bool
             setattr(cls, name, fn)
 
+        cls.opacity = cls.lib.prism_scene_actor_opacity
+        cls.opacity.argtypes = [C.POINTER(Actor), C.c_uint32]
+        cls.opacity.restype = C.c_uint8
         cls.frame_at = cls.lib.prism_scene_frame_at
         cls.frame_at.argtypes = [C.POINTER(Sprite), C.c_uint32]
         cls.frame_at.restype = C.c_uint
@@ -99,6 +111,65 @@ class SceneTest(unittest.TestCase):
                  travel=0, cycle_ms=0)
         s.update(kwargs)
         return s
+
+    def test_actor_select_and_worst_joint_cache(self):
+        layers = [self.layer("mask", width=2, height=2, occluder=1),
+                  self.layer("girl", role="character", slot=1, variant=1),
+                  self.layer("girl-night", role="character", slot=1, variant=1, periods=16),
+                  self.layer("boy", role="character", slot=1, variant=2, width=100),
+                  self.layer("cat", role="character", slot=2, variant=1, width=80),
+                  self.layer("dog", role="character", slot=2, variant=2, width=50)]
+        doc = dict(self.layered(layers),lighting=[[0x987654,20],[0,0],[0,0],[0x123456,40],[0,0]])
+        m = self.parsed(doc)
+        self.assertEqual(list(m.actor_count), [2,2])
+        p=Plan()
+        for minute in range(0,1440,17):
+            for weather in range(7):
+                for playing in (False,True):
+                    self.assertTrue(self.plan_selected(C.byref(m),minute,weather,playing,
+                        (C.c_uint32*2)(2,1),C.byref(p)))
+                    self.assertEqual(p.sprite_mask,1|8|16)
+        peak=C.c_uint32()
+        self.assertTrue(self.desktop_cache_for(C.byref(m), 2*1024*1024,C.byref(peak)))
+        self.assertEqual(peak.value,BG+SCRATCH+16+(2*200*250+80*250)*4)
+        self.assertFalse(self.plan_selected(C.byref(m),600,0,False,(C.c_uint32*2)(0,1),C.byref(p)))
+        for fail in (dict(layers[0],lit=1), dict(layers[0],frames=2,fps=1),
+                     dict(layers[1],slot=3),dict(layers[1],role="tree")):
+            self.reject(encode(self.layered([fail])))
+        self.reject(encode(self.layered([dict(layers[1],variant=2)])))
+        self.reject(encode(self.layered([dict(layers[1],periods=15)])))
+        self.reject(encode(self.layered([layers[1],layers[0],layers[3]])))
+        self.reject(encode(dict(doc,lighting=[[0,256]]*5)))
+
+    def test_light_and_silhouette_alpha(self):
+        data=(C.c_uint8*8)(0,0,255,128,19,30,40,0)
+        self.assertTrue(self.tint_argb8888(data,8,0x0000ff,128))
+        self.assertEqual(list(data[:4]),[128,0,127,128])
+        self.assertEqual(data[7],0)
+        self.assertFalse(self.tint_argb8888(data,7,0,10))
+        bg=(C.c_uint8*BG)()
+        offset=(160*460+0)*2
+        bg[offset]=0xe0;bg[offset+1]=0x07
+        bg[offset+2]=0x1f;bg[offset+3]=0
+        m=self.parsed(self.layered([self.layer("mask",width=2,height=1,occluder=1)]))
+        self.assertTrue(self.restore_background(data,8,bg,BG,C.byref(m.sprites[0])))
+        self.assertEqual(list(data),[0,255,0,128,255,0,0,0])
+
+    def test_actor_transition_wrap_and_static(self):
+        a=Actor(active=1)
+        now=0xffffff00
+        self.assertTrue(self.actor_request(C.byref(a),2,2,now))
+        self.assertFalse(self.actor_request(C.byref(a),1,2,now))
+        self.assertEqual(self.opacity(C.byref(a),now),255)
+        self.assertEqual(self.opacity(C.byref(a),(now+200)&0xffffffff),128)
+        self.assertFalse(self.actor_tick(C.byref(a),(now+399)&0xffffffff,True))
+        self.assertTrue(self.actor_tick(C.byref(a),(now+400)&0xffffffff,True))
+        self.assertEqual((a.active,a.phase,self.opacity(C.byref(a),(now+400)&0xffffffff)),(2,2,0))
+        self.assertFalse(self.actor_tick(C.byref(a),(now+800)&0xffffffff,True))
+        self.assertEqual((a.active,a.phase),(2,0))
+        self.assertTrue(self.actor_request(C.byref(a),1,2,1000))
+        self.assertTrue(self.actor_tick(C.byref(a),1001,False))
+        self.assertEqual((a.active,a.phase),(1,0))
 
     def test_layered_peak_all_states_and_profiles(self):
         # Weather variants do not coexist. Their combined bytes exceed 1MiB
@@ -316,4 +387,5 @@ class SceneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
