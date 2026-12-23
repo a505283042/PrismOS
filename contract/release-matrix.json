@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2d1-layered-scene",
-    "revision": "e13fa215af706af3867111a7d28d4b2c266a094f"
+    "branch": "work/p1-4-2d3-scene-actors-lighting",
+    "revision": "b58c89d2abe033ed6783f74a5f025531596a478a"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
