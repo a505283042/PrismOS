@@ -13,6 +13,7 @@
 #include "prism_theme_layout.h"
 #ifdef CONFIG_PRISM_STORYBOOK_POC
 #include "prism_theme_scene.h"
+#include "prism_2d.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
 #endif
 #include <stdio.h>
@@ -34,7 +35,10 @@ static uint32_t clock_updated;
 static char selected_scene_id[PRISM_SCENE_ID_BYTES];
 static bool story;
 static prism_scene_manifest_t scene;
-static uint8_t *scene_pixels;
+static uint8_t *scene_pixels, *scene_composed;
+static bool scene_use_2d, scene_2d_background_dirty = true;
+static prism_2d_stamp_t scene_2d_previous[PRISM_SCENE_MAX_SPRITES];
+static uint32_t scene_2d_rects, scene_2d_pixels, scene_2d_full, scene_2d_updates;
 static lv_image_dsc_t scene_image;
 static lv_obj_t *scene_bg, *scene_date, *scene_brand, *scene_status;
 static int scene_period = -1, preview_minute = -1;
@@ -48,6 +52,21 @@ static uint32_t scene_budget = PRISM_SCENE_LAYER_DEFAULT, scene_peak;
 static uint32_t scene_effective_limit(void)
 {
     return scene_budget;
+}
+
+/* Experimental compositor selected only outside a mounted scene. */
+bool prism_scene_engine_preview_renderer(int mode)
+{
+    if (story || (mode != 0 && mode != 1)) return false;
+    scene_use_2d = mode != 0;
+    return true;
+}
+
+void prism_scene_engine_preview_damage(uint32_t *mode, uint32_t *rects, uint32_t *pixels,
+                                       uint32_t *full, uint32_t *updates)
+{
+    *mode = scene_use_2d; *rects = scene_2d_rects; *pixels = scene_2d_pixels;
+    *full = scene_2d_full; *updates = scene_2d_updates;
 }
 
 /* Native control accepts a new profile only while Storybook is unmounted.
@@ -101,7 +120,8 @@ typedef struct {
     uint8_t *pixels;
     lv_image_dsc_t image;
     lv_obj_t *obj;
-    unsigned frame;
+    unsigned frame, bpp;
+    uint32_t bytes;
     uint8_t opacity;
 } scene_sprite_t;
 static scene_sprite_t scene_sprites[PRISM_SCENE_MAX_SPRITES];
@@ -179,7 +199,11 @@ static bool scene_manifest(void)
         !strcmp(scene.id, selected_scene_id) &&
         prism_scene_check_assets(&scene, scene_stat, NULL);
     uint32_t expanded_budget;
-    if (ok) ok = prism_scene_desktop_cache_for(&scene, scene_budget, &expanded_budget);
+    /* The new backend owns an extra RGB565 composition canvas. Keep the
+     * existing expanded peak as a conservative bound, even though unlit
+     * sprites remain packed; the selected budget includes BOTH canvases. */
+    uint32_t limit = scene_budget - (scene_use_2d ? PRISM_SCENE_BG_BYTES : 0u);
+    if (ok) ok = prism_scene_desktop_cache_for(&scene, limit, &expanded_budget);
     aster_os_free_external(data);
     return ok;
 }
@@ -368,21 +392,24 @@ static bool scene_load_one(unsigned i)
     const prism_scene_sprite_t *data = &scene.sprites[i];
     scene_sprite_t *s = &scene_sprites[i];
     if (s->pixels) return true;
-    uint32_t bytes = (data->bytes / 3u) * 4u;
+    unsigned bpp = scene_use_2d && !data->lit ? 3u : 4u;
+    uint32_t bytes = (data->bytes / 3u) * bpp;
     uint32_t limit = scene_effective_limit();
     if (scene_allocated > limit - PRISM_SCENE_SCRATCH_RESERVE ||
         bytes > limit - PRISM_SCENE_SCRATCH_RESERVE - scene_allocated) return false;
     s->pixels = aster_os_alloc_external(bytes);
     if (!s->pixels) return false;
+    s->bytes = bytes; s->bpp = bpp;
     scene_allocated += bytes;
     if (scene_allocated > scene_peak) scene_peak = scene_allocated;
     if (!scene_read(data->path, s->pixels, data->bytes) ||
-        !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes)) return false;
-    if (data->occluder &&
+        (bpp == 4u && !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes))) return false;
+    if (!scene_use_2d && data->occluder &&
         !prism_scene_restore_background(s->pixels, bytes, scene_pixels, PRISM_SCENE_BG_BYTES, data))
         return false;
     if (data->lit && !prism_scene_tint_argb8888(s->pixels, bytes,
         scene.light_rgb[scene_period], scene.light_strength[scene_period])) return false;
+    if (scene_use_2d) return true;
     s->image = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
                    .w = data->width, .h = data->height, .stride = data->width * 4u},
@@ -399,11 +426,14 @@ static void scene_unload_one(unsigned i)
 {
     scene_sprite_t *s = &scene_sprites[i];
     if (!s->pixels) return;
-    scene_visible(s->obj, false);
-    lv_image_cache_drop(&s->image);
-    lv_image_set_src(s->obj, NULL);
+    if (s->obj) {
+        scene_visible(s->obj, false);
+        lv_image_cache_drop(&s->image);
+        lv_image_set_src(s->obj, NULL);
+    }
     aster_os_free_external(s->pixels);
-    scene_allocated -= (scene.sprites[i].bytes / 3u) * 4u;
+    scene_allocated -= s->bytes;
+    s->bytes = s->bpp = 0;
     s->pixels = NULL;
     memset(&s->image, 0, sizeof(s->image));
     s->frame = 0;
@@ -423,7 +453,7 @@ static bool scene_sync_layers(uint32_t mask)
 
 static bool scene_load_layers(void)
 {
-    for (unsigned i = 0; i < scene.sprite_count; ++i) {
+    if (!scene_use_2d) for (unsigned i = 0; i < scene.sprite_count; ++i) {
         const prism_scene_sprite_t *data = &scene.sprites[i];
         scene_sprite_t *s = &scene_sprites[i];
         s->obj = lv_image_create(root);
@@ -445,7 +475,71 @@ static void scene_pause(void)
     scene_anim_last = aster_os_uptime32();
 }
 
-static void scene_animate(bool force)
+/* Compose only changed footprints. This native experiment keeps a full
+ * RGB565 canvas for LVGL to display, in addition to the immutable sky.
+ * Hardware strip submission is a later adapter, not this path. */
+static bool scene_draw_2d(void)
+{
+    prism_2d_layer_t layers[PRISM_SCENE_MAX_SPRITES] = {0};
+    prism_2d_stamp_t stamps[PRISM_SCENE_MAX_SPRITES] = {0};
+    for (unsigned i = 0; i < scene.sprite_count; ++i) {
+        const prism_scene_sprite_t *data = &scene.sprites[i];
+        const scene_sprite_t *s = &scene_sprites[i];
+        if (!(scene_mask & (1u << i)) || !s->pixels) continue;
+        uint32_t x, y;
+        if (!prism_scene_layer_position(data, scene_anim_elapsed, &x, &y)) return false;
+        uint8_t opa = data->slot ?
+            prism_scene_actor_opacity(&scene_actors[data->slot-1u], scene_anim_elapsed) : 255u;
+        int32_t off = (int32_t)((255u - opa) * 24u / 255u);
+        int32_t px = (int32_t)x + (data->slot == 1u ? -off : off);
+        unsigned frame = prism_scene_frame_at(data, scene_anim_elapsed);
+        uint32_t stride = data->width * s->bpp, frame_bytes = stride * data->height;
+        layers[i] = (prism_2d_layer_t){
+            .bitmap = {s->pixels + frame * frame_bytes, frame_bytes, stride,
+                       data->width, data->height, s->bpp == 3u ? PRISM_2D_RGB565A8 : PRISM_2D_BGRA8888},
+            .x = px, .y = (int32_t)y, .opacity = opa, .restore_background = data->occluder != 0
+        };
+        stamps[i] = (prism_2d_stamp_t){
+            .rect = {px, (int32_t)y, (int32_t)data->width, (int32_t)data->height},
+            .asset = i + 1u, .revision = frame, .opacity = opa
+        };
+    }
+    prism_2d_damage_t damage;
+    if (!prism_2d_damage_init(&damage, PRISM_SCENE_WIDTH, PRISM_SCENE_HEIGHT) ||
+        !prism_2d_damage_diff(&damage, scene_2d_previous, scene.sprite_count,
+                             stamps, scene.sprite_count, scene_2d_background_dirty)) return false;
+    scene_2d_rects = (uint32_t)damage.count; scene_2d_pixels = 0;
+    if (damage.count) {
+        lv_image_cache_drop(&scene_image);
+        prism_2d_scene_t view = {
+            .background = {scene_pixels, PRISM_SCENE_BG_BYTES, PRISM_SCENE_WIDTH * 2u,
+                           PRISM_SCENE_WIDTH, PRISM_SCENE_HEIGHT, PRISM_2D_RGB565},
+            .layers = layers, .count = scene.sprite_count
+        };
+        lv_area_t coords;
+        lv_obj_get_coords(scene_bg, &coords);
+        for (size_t i = 0; i < damage.count; ++i) {
+            prism_2d_rect_t r = damage.rects[i];
+            size_t offset = ((size_t)r.y * PRISM_SCENE_WIDTH + (size_t)r.x) * 2u;
+            prism_2d_target_t dst = {
+                scene_composed + offset, PRISM_SCENE_BG_BYTES - offset, PRISM_SCENE_WIDTH * 2u,
+                (uint32_t)r.w, (uint32_t)r.h
+            };
+            if (!prism_2d_compose(&view, r, &dst)) return false;
+            lv_area_t area = {coords.x1 + r.x, coords.y1 + r.y,
+                              coords.x1 + r.x + r.w - 1, coords.y1 + r.y + r.h - 1};
+            lv_obj_invalidate_area(scene_bg, &area);
+            scene_2d_pixels += (uint32_t)r.w * (uint32_t)r.h;
+        }
+        ++scene_2d_updates;
+        if (scene_2d_pixels == PRISM_SCENE_WIDTH * PRISM_SCENE_HEIGHT) ++scene_2d_full;
+    }
+    memcpy(scene_2d_previous, stamps, sizeof(stamps));
+    scene_2d_background_dirty = false;
+    return true;
+}
+
+static bool scene_animate(bool force)
 {
     uint32_t now = aster_os_uptime32();
     if (!scene_anim_paused && preview_motion) {
@@ -456,11 +550,13 @@ static void scene_animate(bool force)
     scene_anim_paused = false;
     scene_anim_last = now;
     if (!force && !scene_visual_dirty &&
-        scene_anim_elapsed - scene_anim_rendered < 100u) return;
+        scene_anim_elapsed - scene_anim_rendered < 100u) return true;
     scene_visual_dirty = false;
     scene_anim_rendered = scene_anim_elapsed;
 
-    for (unsigned i = 0; i < scene.sprite_count; ++i) {
+    if (scene_use_2d) {
+        if (!scene_draw_2d()) return false;
+    } else for (unsigned i = 0; i < scene.sprite_count; ++i) {
         scene_sprite_t *s = &scene_sprites[i];
         bool visible = (scene_mask & (1u << i)) != 0;
         if (visible && s->pixels) {
@@ -503,9 +599,11 @@ static void scene_animate(bool force)
         }
         scene_visible(obj, visible);
     }
+    return true;
 }
 
-/* Only a single background allocation. The preceding native pump has fully
+/* Only a single immutable sky allocation; the 2D renderer additionally owns
+ * a measured display canvas. The preceding native pump has fully
  * copied pixels to its own framebuffer before this UI-owner call. */
 static bool scene_update(bool force)
 {
@@ -542,7 +640,8 @@ static bool scene_update(bool force)
         if (!scene_read(scene.backgrounds[period], scene_pixels, PRISM_SCENE_BG_BYTES))
             return false;
         scene_period = period;
-        lv_obj_invalidate(scene_bg);
+        if (scene_use_2d) scene_2d_background_dirty = true;
+        else lv_obj_invalidate(scene_bg);
         uint32_t color = plan.period == PRISM_SCENE_NIGHT ? scene.night_text : scene.day_text;
         lv_obj_t *labels[] = {clock_label, scene_date, scene_brand, scene_status};
         for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
@@ -587,10 +686,16 @@ static bool scene_content(void)
     scene_pixels = aster_os_alloc_external(PRISM_SCENE_BG_BYTES);
     if (!scene_pixels) return false;
     scene_allocated = scene_peak = PRISM_SCENE_BG_BYTES;
+    if (scene_use_2d) {
+        scene_composed = aster_os_alloc_external(PRISM_SCENE_BG_BYTES);
+        if (!scene_composed) return false;
+        scene_allocated += PRISM_SCENE_BG_BYTES;
+        scene_peak = scene_allocated;
+    }
     scene_image = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
                    .w = 460, .h = 460, .stride = 920},
-        .data_size = PRISM_SCENE_BG_BYTES, .data = scene_pixels
+        .data_size = PRISM_SCENE_BG_BYTES, .data = scene_use_2d ? scene_composed : scene_pixels
     };
     scene_bg = lv_image_create(root);
     if (!scene_bg) return false;
@@ -609,9 +714,9 @@ static bool scene_content(void)
     scene_status = scene_label("", 14, PRISM_UI_STATUS);
     if (!scene_brand || !clock_label || !scene_date || !scene_status ||
         !scene_update(true)) return false;
+    if (!scene_animate(true)) return false;
     lv_image_set_src(scene_bg, &scene_image);
-    scene_animate(true);
-    aster_service_logf(3, "storybook: expanded assets=%u bytes layers=%u",
+    aster_service_logf(3, "storybook: resident assets=%u bytes layers=%u",
                        (unsigned)scene_allocated, (unsigned)scene.sprite_count);
     /* Generic scene has no hard-coded character hitbox. The trusted
      * app catalog, settings and recovery remain UI-owner actions. */
@@ -759,6 +864,11 @@ static void poc_hide(aster_ui_hide_reason_t reason)
         aster_os_free_external(scene_pixels);
     }
     scene_pixels = NULL;
+    if (scene_composed) aster_os_free_external(scene_composed);
+    scene_composed = NULL;
+    memset(scene_2d_previous, 0, sizeof(scene_2d_previous));
+    scene_2d_background_dirty = true;
+    scene_2d_rects = scene_2d_pixels = scene_2d_full = scene_2d_updates = 0;
     for (unsigned i = 0; i < PRISM_SCENE_MAX_SPRITES; ++i) {
         if (scene_sprites[i].pixels) {
             lv_image_cache_drop(&scene_sprites[i].image);
@@ -871,7 +981,10 @@ static void poc_tick(void)
                 aster_ui_shell_theme_report_mount_failure();
                 return;
             }
-            scene_animate(false);
+            if (!scene_animate(false)) {
+                aster_ui_shell_theme_report_mount_failure();
+                return;
+            }
         }
     } else
 #endif
@@ -918,5 +1031,6 @@ const aster_ui_theme_t prism_ui_theme_scene_engine = {
     .can_switch = can_switch, .palette = palette, .power_error = power_error,
 };
 #endif
+
 
 
