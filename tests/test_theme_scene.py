@@ -37,7 +37,7 @@ class Manifest(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32),
                 ("backgrounds", (C.c_char * 64) * 16),
                 ("sprite_count", C.c_uint32), ("cache_bytes", C.c_uint32),
-                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32)]
+                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32), ("weather_sky", (C.c_char * 64) * 4)]
 
 
 class Plan(C.Structure):
@@ -112,6 +112,9 @@ class SceneTest(unittest.TestCase):
             fn.argtypes, fn.restype = args, C.c_bool
             setattr(cls, name, fn)
 
+        cls.background = cls.lib.prism_scene_background
+        cls.background.argtypes = [C.POINTER(Manifest), C.c_uint, C.c_int]
+        cls.background.restype = C.c_char_p
         cls.resident_bytes = cls.lib.prism_scene_resident_bytes
         cls.resident_bytes.argtypes = [C.POINTER(Sprite), C.c_uint]
         cls.resident_bytes.restype = C.c_uint32
@@ -132,6 +135,42 @@ class SceneTest(unittest.TestCase):
                  travel=0, cycle_ms=0)
         s.update(kwargs)
         return s
+
+    def test_weather_background_priority_and_asset_checks(self):
+        doc=copy.deepcopy(VALID)
+        plain=self.parsed(doc)
+        doc["weather_sky"]={k:f"backgrounds/bg-{k}.rgb565" for k in ("rain","snow","rain-night","snow-night")}
+        m=self.parsed(doc)
+        self.assertEqual(m.cache_bytes,plain.cache_bytes)
+        for p in range(m.period_count):
+            for weather in range(7):
+                k={4:"rain",5:"snow"}.get(weather)
+                if k and (m.night_mask & (1<<p)):k+="-night"
+                expected=doc["weather_sky"].get(k,m.backgrounds[p].value)
+                if isinstance(expected,str):expected=expected.encode()
+                self.assertEqual(self.background(C.byref(m),p,weather),expected)
+        self.assertIsNone(self.background(C.byref(m),m.period_count,4))
+        self.assertIsNone(self.background(C.byref(m),0,7))
+        checked=[]
+        @Check
+        def check(_,path,size):
+            checked.append((path,size));return path!=b"backgrounds/bg-snow.rgb565"
+        self.assertFalse(self.check_assets(C.byref(m),check,None))
+        self.assertIn((b"backgrounds/bg-rain.rgb565",BG),checked)
+        self.assertIn((b"backgrounds/bg-snow.rgb565",BG),checked)
+        del doc["weather_sky"]["snow"]
+        del doc["weather_sky"]["rain-night"]
+        m=self.parsed(doc)
+        self.assertEqual(self.background(C.byref(m),0,5),m.backgrounds[0].value)
+        self.assertEqual(self.background(C.byref(m),m.period_count-1,4),b"backgrounds/bg-rain.rgb565")
+        self.assertEqual(self.background(C.byref(m),m.period_count-1,5),b"backgrounds/bg-snow-night.rgb565")
+        for bad in ({}, {"fog":"backgrounds/bg-fog.rgb565"},
+                    {"rain":"../bg-rain.rgb565"}, {"snow":123}):
+            doc["weather_sky"]=bad
+            data=encode(doc);self.assertFalse(self.parse(C.create_string_buffer(data),len(data),C.byref(Manifest())))
+        doc["weather_sky"]={"rain":"backgrounds/bg-rain.rgb565"}
+        data=encode(doc).replace(b'"rain":',b'"rain":"backgrounds/bg-rain.rgb565","rain":')
+        self.assertFalse(self.parse(C.create_string_buffer(data),len(data),C.byref(Manifest())))
 
     def test_path_interpolates_signed_anchor_scale_opacity_and_wrap(self):
         path = self.layer("bird", width=32, height=24, motion="path", role="effect",

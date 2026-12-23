@@ -169,6 +169,27 @@ static bool backgrounds(reader_t *r, prism_scene_manifest_t *m)
     return false;
 }
 
+static bool weather_backgrounds(reader_t *r, prism_scene_manifest_t *m)
+{
+    unsigned seen = 0;
+    if (!take(r, '{')) return false;
+    do {
+        char key[16];
+        if (!string(r, key, sizeof(key)) || !take(r, ':')) return false;
+        unsigned i;
+        if (!strcmp(key, "rain")) i = 0;
+        else if (!strcmp(key, "snow")) i = 1;
+        else if (!strcmp(key, "rain-night")) i = 2;
+        else if (!strcmp(key, "snow-night")) i = 3;
+        else return false;
+        if (!mark(&seen, 1u << i) ||
+            !string(r, m->weather_sky[i], PRISM_SCENE_PATH_BYTES) ||
+            !valid_path(m->weather_sky[i], false)) return false;
+        if (take(r, '}')) return true;
+    } while (take(r, ','));
+    return false;
+}
+
 static bool sprite(reader_t *r, prism_scene_sprite_t *s)
 {
     enum { PATH=1, X=2, Y=4, W=8, H=16, FRAMES=32, FPS=64, WHEN=128,
@@ -533,6 +554,8 @@ bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *ou
             if (!mark(&seen, 512u) || !ui(&r, &m)) return false;
         } else if (!strcmp(key, "timeline")) {
             if (!mark(&seen, 2048u) || !timeline(&r, &m)) return false;
+        } else if (!strcmp(key, "weather_sky")) {
+            if (!mark(&seen, 4096u) || !weather_backgrounds(&r, &m)) return false;
         } else if (!strcmp(key, "lighting")) {
             if (!mark(&seen, 1024u) || !lighting(&r, &m)) return false;
         } else return false;
@@ -554,6 +577,21 @@ bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *ou
         }
     } while (take(&r, ','));
     return false;
+}
+
+const char *prism_scene_background(const prism_scene_manifest_t *m,
+                                   unsigned period, prism_scene_weather_t weather)
+{
+    if (!m || !m->period_count || m->period_count > PRISM_SCENE_BACKGROUNDS ||
+        period >= m->period_count || weather < PRISM_WEATHER_UNKNOWN ||
+        weather > PRISM_WEATHER_FOG) return NULL;
+    if (weather == PRISM_WEATHER_RAIN || weather == PRISM_WEATHER_SNOW) {
+        unsigned i = weather == PRISM_WEATHER_RAIN ? 0u : 1u;
+        if ((m->night_mask & (1u << period)) && m->weather_sky[i+2u][0])
+            return m->weather_sky[i+2u];
+        if (m->weather_sky[i][0]) return m->weather_sky[i];
+    }
+    return m->backgrounds[period];
 }
 
 bool prism_scene_plan_selected(const prism_scene_manifest_t *m, unsigned minute,
@@ -606,6 +644,16 @@ bool prism_scene_check_assets(const prism_scene_manifest_t *m,
         for (unsigned j=0; j<i; ++j)
             if (!strcmp(m->backgrounds[i], m->backgrounds[j])) { first = false; break; }
         if (first && !check(context, m->backgrounds[i], PRISM_SCENE_BG_BYTES)) return false;
+    }
+    for (unsigned i = 0; i < 4u; ++i) {
+        const char *path = m->weather_sky[i];
+        if (!path[0]) continue;
+        bool first = true;
+        for (unsigned j = 0; j < m->period_count; ++j)
+            if (!strcmp(path, m->backgrounds[j])) { first = false; break; }
+        for (unsigned j = 0; j < i; ++j)
+            if (!strcmp(path, m->weather_sky[j])) { first = false; break; }
+        if (first && !check(context, path, PRISM_SCENE_BG_BYTES)) return false;
     }
     for (unsigned i = 0; i < m->sprite_count; ++i)
         if (!check(context, m->sprites[i].path, m->sprites[i].bytes)) return false;

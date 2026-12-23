@@ -30,8 +30,8 @@
     {
       "id": "prism-themes",
       "repository": "a505283042/prism-themes",
-      "branch": "work/p1-4-2d9-scene-timeline",
-      "revision": "dbb9fdad82601c182be7793c0dbc493b9407849f",
+      "branch": "work/p1-4-2d10-studio-layer-tools",
+      "revision": "e18bab408ec65fdf11445e259a0e280d219d0a6a",
       "path": "../prism-themes",
       "role": "Theme L1 resources, optional L2 overrides and optional L3 Views"
     },

@@ -42,6 +42,7 @@ static uint32_t scene_2d_rects, scene_2d_pixels, scene_2d_full, scene_2d_updates
 static lv_image_dsc_t scene_image;
 static lv_obj_t *scene_bg, *scene_date, *scene_brand, *scene_status;
 static int scene_period = -1, preview_minute = -1;
+static const char *scene_bg_path; /* Pointer into the mounted manifest. */
 static prism_scene_weather_t preview_weather = PRISM_WEATHER_UNKNOWN;
 static bool preview_playing, preview_motion = true;
 static bool scene_state_dirty = true, scene_visual_dirty = true, scene_anim_paused = true;
@@ -685,19 +686,21 @@ static bool scene_update(bool force)
         return false;
     int period = (int)plan.period;
     bool changed_period = scene_period != period;
-    if (changed_period) {
+    const char *next_sky = prism_scene_background(&scene, plan.period, preview_weather);
+    if (!next_sky) return false;
+    bool changed_sky = !scene_bg_path || strcmp(scene_bg_path, next_sky);
+    if (changed_period || changed_sky) {
         /* No second sky or actor cache; release period-dependent sprites
          * before reading the new sky and reconstructing active masks. */
         for (unsigned i = 0; i < scene.sprite_count; ++i)
             if (scene.sprites[i].lit || scene.sprites[i].occluder) scene_unload_one(i);
         /* Single buffer: defer until the current native frame is drained.
          * The native port's flush is synchronous; board builds never use it. */
-        bool changed_sky = scene_period < 0 ||
-            strcmp(scene.backgrounds[scene_period], scene.backgrounds[period]);
         if (changed_sky) {
             lv_image_cache_drop(&scene_image);
-            if (!scene_read(scene.backgrounds[period], scene_pixels, PRISM_SCENE_BG_BYTES))
+            if (!scene_read(next_sky, scene_pixels, PRISM_SCENE_BG_BYTES))
                 return false;
+            scene_bg_path = next_sky;
             if (scene_use_2d) scene_2d_background_dirty = true;
             else lv_obj_invalidate(scene_bg);
         }
@@ -706,10 +709,10 @@ static bool scene_update(bool force)
         lv_obj_t *labels[] = {clock_label, scene_date, scene_brand, scene_status};
         for (unsigned i = 0; i < sizeof(labels)/sizeof(labels[0]); ++i)
             lv_obj_set_style_text_color(labels[i], lv_color_hex(color), 0);
-        aster_service_logf(3, "storybook: period=%d cache=%u", period,
-                           (unsigned)PRISM_SCENE_BG_BYTES);
+        aster_service_logf(3, "storybook: period=%d cache=%u sky=%s", period,
+                           (unsigned)PRISM_SCENE_BG_BYTES, next_sky);
     }
-    if (changed_period || scene_mask != plan.sprite_mask) {
+    if (changed_period || changed_sky || scene_mask != plan.sprite_mask) {
         if (!scene_sync_layers(plan.sprite_mask)) return false;
         scene_mask = plan.sprite_mask;
         scene_visual_dirty = true;
@@ -944,6 +947,7 @@ static void poc_hide(aster_ui_hide_reason_t reason)
     memset(&scene_image, 0, sizeof(scene_image));
     memset(&scene, 0, sizeof(scene));
     scene_period = -1;
+    scene_bg_path = NULL;
     story = false;
 #endif
     root = clock_label = catalog = notice = NULL;

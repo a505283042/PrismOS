@@ -104,6 +104,8 @@ typedef struct {
     uint32_t actor_count[PRISM_SCENE_ACTOR_SLOTS]; /* Derived, not a JSON field. */
     /* Chronological intervals, last wraps across midnight; bit i selects interval i. */
     uint32_t period_count, period_start[PRISM_SCENE_BACKGROUNDS], night_mask;
+    /* Optional weather overrides: rain, snow, rain-night, snow-night. */
+    char weather_sky[4][PRISM_SCENE_PATH_BYTES];
 } prism_scene_manifest_t;
 
 typedef struct {
@@ -128,6 +130,10 @@ bool prism_scene_valid_id(const char *id);
 /* Only parsed manifests may be passed to subsequent APIs. No I/O or heap.
  * On failure parsing and planning leave the output unchanged. */
 bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *out);
+/* Select one background, prioritizing an available rain/snow override.
+ * Returned pointer belongs to the parsed manifest. NULL on invalid input. */
+const char *prism_scene_background(const prism_scene_manifest_t *manifest,
+                                   unsigned period, prism_scene_weather_t weather);
 bool prism_scene_plan(const prism_scene_manifest_t *manifest, unsigned minute,
                       prism_scene_weather_t weather, bool playing,
                       prism_scene_plan_t *out);
