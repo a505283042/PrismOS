@@ -22,16 +22,16 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-4-2d7-sprite-paths",
-      "revision": "768eeceb107e84219832c5c6d72a6d96330eb071",
+      "branch": "work/p1-4-2d9-scene-timeline",
+      "revision": "5542f494e493ae87ad992c0c4b99a4fa6460b73f",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
     {
       "id": "prism-themes",
       "repository": "a505283042/prism-themes",
-      "branch": "main",
-      "revision": "53a4ad5da44d1ddb8a57bc0320710a1af0c178fa",
+      "branch": "work/p1-4-2d9-scene-timeline",
+      "revision": "dbb9fdad82601c182be7793c0dbc493b9407849f",
       "path": "../prism-themes",
       "role": "Theme L1 resources, optional L2 overrides and optional L3 Views"
     },
