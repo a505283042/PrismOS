@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2d9-scene-timeline",
-      "revision": "5542f494e493ae87ad992c0c4b99a4fa6460b73f",
+      "revision": "ea2a1086d53bdc299ca41f0a884be34f22a3068b",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
