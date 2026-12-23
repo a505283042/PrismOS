@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2d9-scene-timeline",
-    "revision": "ea2a1086d53bdc299ca41f0a884be34f22a3068b"
+    "branch": "work/p1-4-2d10-studio-layer-tools",
+    "revision": "4f53d950e7e398a3a09aad57b4c8c7d740b72365"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",

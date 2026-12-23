@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d9-scene-timeline",
-    "revision": "b36262632b344d80e7feab8e7789f53ed5f3f214",
+    "branch": "work/p1-4-2d10-studio-layer-tools",
+    "revision": "18d68134f52ca962907662490b03cd4a67b7e1e3",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
