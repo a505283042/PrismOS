@@ -1412,3 +1412,12 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 本地严格 C11 主机合约及合成回归 25 项 PASS，含坐标/缩放/Alpha/锚点/循环、拒绝非法关键帧、随机 100 次带缩放的 dirty replay 与全量合成逐像素一致。原生完整构建、Windows 和 S31 实机验收另行记录。详见 [场景引擎协议](SCENE_ENGINE.zh-CN.md)。
 
 2026-12-23 验收证据：匹配 native source `221d43df1d858b2038009ab9d6971c613af4abda` 与 simulator `768eeceb107e84219832c5c6d72a6d96330eb071`，[原生桌面/Qt APP 联合回归](https://github.com/a505283042/prism-sim/actions/runs/51271961312) 和 [SDK host CI](https://github.com/a505283042/prism-sim/actions/runs/51271961505) 完整 PASS。实际帧像素检查输出 `PASS: signed path, scale, occlusion, dirty replay, source cache and LVGL rescue`；同时保留 d.5 长片段、角色与 HiFiPlayer 联合回归。首次 workspace 门发现 release matrix 与新模拟器锁不符，已对齐；[重跑](https://github.com/a505283042/PrismOS/actions/runs/51272301809) 整体 PASS（含 exact checkouts、S31 AOT/WASM 打包与 HiFiPlayer 回归），[固件契约与 host runtime](https://github.com/a505283042/PrismOS/actions/runs/51272301868) 亦整体 PASS。Windows 本机、S31 真机及美术素材编辑器尚未验收。
+
+
+### P1.4.2d.8：Prism Scene Studio 可视化路径编辑器（2026-12-23）
+
+- 工具 v0.5 在独立 v0.4 源包上增量开发；使用现有 d.7 schema 2、Prism2D、源帧流式读取/缓存设计，无固件或 SDK ABI 变更。取消实时旋转，不添加旋转字段。
+- 路径编辑窗口提供 460×460 当前场景预览（含屏外坐标区）、2–8 点拖拽/数值编辑、时间轴播放暂停/定位、插入/删除中间点、10–200% 跨帧缩放、0–255 透明度、中心/底部中心/自定义锚点和飞行模板。源/目标最大边长 128；分段线性、整数插值及最近邻采样与 d.7 一致。动作 FPS 与路径时长独立。末帧可在编辑器检查，runtime 按终点时间循环。
+- 保存只修改图层 options，路径/锚点写入 scene-settings.json 及 manifest，自动选择 2d renderer；PS 原画、Alpha、Z 顺序、视频精灵序列及原版设置保持。取消不改动场景；主题包创建到新目录。非路径旧项目仍可加载；错误坐标、大小、时间、后端、缓存及 manifest 超限拒绝。编辑器临时强制所选精灵显示以便定位，主窗口及真正 runtime 保持条件筛选。
+- 30 项主机 Python 测试 PASS（含生成包经 d.7 C parser/asset check 和 1200 组 C/Python pose 对比），JSX mock PASS，诊断主题生成/CLI 打包 PASS。GUI 交互为可执行自测脚本，当前无可用图形 display，Windows 本机视觉与交互验收、正式手绘素材及 S31 真机待确认。编辑器 RGBA 预览不等于最终 RGB565 和 LVGL UI/粒子实机画面。
+- 下一步先进行 Windows 用户素材验收；曲线/缓动（需同引擎契约）、通用粒子发射、风场为后续可选能力，异步 I/O 和播放并发、栈内存、LCD/功耗等仍属 S31 验收范围。
