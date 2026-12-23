@@ -121,6 +121,7 @@ typedef struct {
     lv_image_dsc_t image;
     lv_obj_t *obj;
     unsigned frame, bpp;
+    prism_scene_frame_cache_t cache;
     uint32_t bytes;
     uint8_t opacity;
 } scene_sprite_t;
@@ -165,23 +166,36 @@ static bool scene_stat(void *context, const char *relative, uint32_t size)
            !aster_os_stat(path, &entry) && entry.type == ASTER_OS_FILE && entry.size == size;
 }
 
-static bool scene_read(const char *relative, uint8_t *data, size_t size)
+/* Whole-file manifest/sky reads and seekable sprite frame reads share the
+ * same exact file-length check. Bounded per read; no transient whole-file
+ * allocation for animation. Native UI owner only; no board I/O task yet. */
+static bool scene_read_range(const char *relative, uint32_t total,
+                             uint32_t offset, uint8_t *data, size_t size)
 {
     char path[128];
-    if (!scene_stat(NULL, relative, (uint32_t)size) ||
-        !scene_path(path, sizeof(path), relative)) return false;
+    if (!data || !size || offset > total || size > total - offset ||
+        !scene_stat(NULL, relative, total) || !scene_path(path, sizeof(path), relative))
+        return false;
     aster_os_file_t file = {0};
     if (aster_os_file_open(&file, path, ASTER_OS_READ)) return false;
+    bool ok = !offset || !aster_os_file_seek(&file, offset, ASTER_OS_SEEK_SET);
     size_t got = 0;
-    while (got < size) {
-        int n = aster_os_file_read(&file, data + got, size - got);
-        if (n <= 0 || (size_t)n > size - got) break;
+    while (ok && got < size) {
+        size_t chunk = size - got > 32768u ? 32768u : size - got;
+        int n = aster_os_file_read(&file, data + got, chunk);
+        if (n <= 0 || (size_t)n > chunk) { ok = false; break; }
         got += (size_t)n;
     }
     unsigned char extra;
-    bool ok = got == size && aster_os_file_read(&file, &extra, 1) == 0;
+    ok = ok && got == size &&
+        (offset + size != total || aster_os_file_read(&file, &extra, 1) == 0);
     if (aster_os_file_close(&file)) ok = false;
     return ok;
+}
+
+static bool scene_read(const char *relative, uint8_t *data, size_t size)
+{
+    return size <= UINT32_MAX && scene_read_range(relative, (uint32_t)size, 0, data, size);
 }
 
 static bool scene_manifest(void)
@@ -387,33 +401,60 @@ static lv_obj_t *scene_effect_box(void)
     return obj;
 }
 
+/* Reader for one streamed frame. File offsets are relative to the packed
+ * sequence, regardless of the renderer's expanded in-memory format. */
+static bool scene_read_sprite_frame(void *context, uint32_t offset,
+                                    uint32_t packed, uint8_t *target, size_t capacity)
+{
+    const prism_scene_sprite_t *data = context;
+    if (!scene_read_range(data->path, data->bytes, offset, target, packed)) return false;
+    if (capacity != packed && !prism_scene_expand_argb8888(target, packed, capacity))
+        return false;
+    if (data->lit && !prism_scene_tint_argb8888(target, capacity,
+        scene.light_rgb[scene_period], scene.light_strength[scene_period])) return false;
+    return true;
+}
+
+static bool scene_select_frame(unsigned i, unsigned frame, const uint8_t **out)
+{
+    scene_sprite_t *s = &scene_sprites[i];
+    const prism_scene_sprite_t *data = &scene.sprites[i];
+    return prism_scene_select_frame(data, s->bpp, s->pixels, s->bytes, frame,
+        &s->cache, scene_read_sprite_frame, (void *)data, out);
+}
+
 static bool scene_load_one(unsigned i)
 {
     const prism_scene_sprite_t *data = &scene.sprites[i];
     scene_sprite_t *s = &scene_sprites[i];
     if (s->pixels) return true;
     unsigned bpp = scene_use_2d && !data->lit ? 3u : 4u;
-    uint32_t bytes = (data->bytes / 3u) * bpp;
+    uint32_t bytes = prism_scene_resident_bytes(data, bpp);
     uint32_t limit = scene_effective_limit();
-    if (scene_allocated > limit - PRISM_SCENE_SCRATCH_RESERVE ||
+    if (!bytes || scene_allocated > limit - PRISM_SCENE_SCRATCH_RESERVE ||
         bytes > limit - PRISM_SCENE_SCRATCH_RESERVE - scene_allocated) return false;
     s->pixels = aster_os_alloc_external(bytes);
     if (!s->pixels) return false;
     s->bytes = bytes; s->bpp = bpp;
     scene_allocated += bytes;
     if (scene_allocated > scene_peak) scene_peak = scene_allocated;
-    if (!scene_read(data->path, s->pixels, data->bytes) ||
-        (bpp == 4u && !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes))) return false;
-    if (!scene_use_2d && data->occluder &&
-        !prism_scene_restore_background(s->pixels, bytes, scene_pixels, PRISM_SCENE_BG_BYTES, data))
-        return false;
-    if (data->lit && !prism_scene_tint_argb8888(s->pixels, bytes,
-        scene.light_rgb[scene_period], scene.light_strength[scene_period])) return false;
+    const uint8_t *first = s->pixels;
+    if (data->frames > PRISM_SCENE_CACHE_FRAMES) {
+        if (!scene_select_frame(i, 0, &first)) return false;
+    } else {
+        if (!scene_read(data->path, s->pixels, data->bytes) ||
+            (bpp == 4u && !prism_scene_expand_argb8888(s->pixels, data->bytes, bytes))) return false;
+        if (!scene_use_2d && data->occluder &&
+            !prism_scene_restore_background(s->pixels, bytes, scene_pixels, PRISM_SCENE_BG_BYTES, data))
+            return false;
+        if (data->lit && !prism_scene_tint_argb8888(s->pixels, bytes,
+            scene.light_rgb[scene_period], scene.light_strength[scene_period])) return false;
+    }
     if (scene_use_2d) return true;
     s->image = (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888,
                    .w = data->width, .h = data->height, .stride = data->width * 4u},
-        .data_size = data->width * data->height * 4u, .data = s->pixels
+        .data_size = data->width * data->height * 4u, .data = first
     };
     s->frame = 0;
     s->opacity = 255;
@@ -437,6 +478,7 @@ static void scene_unload_one(unsigned i)
     s->pixels = NULL;
     memset(&s->image, 0, sizeof(s->image));
     s->frame = 0;
+    memset(&s->cache, 0, sizeof(s->cache));
 }
 
 /* Native flush is synchronous. Release inactive variants BEFORE loading new
@@ -494,8 +536,10 @@ static bool scene_draw_2d(void)
         int32_t px = (int32_t)x + (data->slot == 1u ? -off : off);
         unsigned frame = prism_scene_frame_at(data, scene_anim_elapsed);
         uint32_t stride = data->width * s->bpp, frame_bytes = stride * data->height;
+        const uint8_t *pixels;
+        if (!scene_select_frame(i, frame, &pixels)) return false;
         layers[i] = (prism_2d_layer_t){
-            .bitmap = {s->pixels + frame * frame_bytes, frame_bytes, stride,
+            .bitmap = {pixels, frame_bytes, stride,
                        data->width, data->height, s->bpp == 3u ? PRISM_2D_RGB565A8 : PRISM_2D_BGRA8888},
             .x = px, .y = (int32_t)y, .opacity = opa, .restore_background = data->occluder != 0
         };
@@ -576,8 +620,10 @@ static bool scene_animate(bool force)
             }
             unsigned frame = prism_scene_frame_at(&scene.sprites[i], scene_anim_elapsed);
             if (frame != s->frame) {
+                const uint8_t *pixels;
+                if (!scene_select_frame(i, frame, &pixels)) return false;
                 lv_image_cache_drop(&s->image);
-                s->image.data = s->pixels + frame * s->image.data_size;
+                s->image.data = pixels;
                 s->frame = frame;
                 lv_obj_invalidate(s->obj);
             }
@@ -1031,6 +1077,7 @@ const aster_ui_theme_t prism_ui_theme_scene_engine = {
     .can_switch = can_switch, .palette = palette, .power_error = power_error,
 };
 #endif
+
 
 
 

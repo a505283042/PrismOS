@@ -53,6 +53,12 @@ class Registry(C.Structure):
     _fields_ = [("count", C.c_uint32), ("entries", Entry * 8)]
 
 
+class FrameCache(C.Structure):
+    _fields_ = [("frame", C.c_uint32), ("bank", C.c_uint32), ("valid", C.c_bool)]
+
+
+ReadFrame = C.CFUNCTYPE(C.c_bool, C.c_void_p, C.c_uint32, C.c_uint32,
+                        C.POINTER(C.c_uint8), C.c_size_t)
 Check = C.CFUNCTYPE(C.c_bool, C.c_void_p, C.c_char_p, C.c_uint32)
 
 
@@ -89,11 +95,17 @@ class SceneTest(unittest.TestCase):
             ("layer_position", [C.POINTER(Sprite), C.c_uint32, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32)]),
             ("expand_argb8888", [C.POINTER(C.c_uint8), C.c_size_t, C.c_size_t]),
             ("particle", [C.c_int, C.c_uint32, C.c_uint, C.POINTER(Particle)]),
+            ("select_frame", [C.POINTER(Sprite), C.c_uint, C.POINTER(C.c_uint8), C.c_size_t,
+                              C.c_uint, C.POINTER(FrameCache), ReadFrame, C.c_void_p,
+                              C.POINTER(C.POINTER(C.c_uint8))]),
         ):
             fn = getattr(cls.lib, "prism_scene_" + name)
             fn.argtypes, fn.restype = args, C.c_bool
             setattr(cls, name, fn)
 
+        cls.resident_bytes = cls.lib.prism_scene_resident_bytes
+        cls.resident_bytes.argtypes = [C.POINTER(Sprite), C.c_uint]
+        cls.resident_bytes.restype = C.c_uint32
         cls.opacity = cls.lib.prism_scene_actor_opacity
         cls.opacity.argtypes = [C.POINTER(Actor), C.c_uint32]
         cls.opacity.restype = C.c_uint8
@@ -235,7 +247,11 @@ class SceneTest(unittest.TestCase):
         self.reject(encode(self.layered([self.layer(str(i),width=1,height=1) for i in range(33)])))
         self.reject(encode(dict(self.layered([layer]),sprites=[])))
         self.reject(encode(dict(self.layered([layer]),backgrounds=VALID["sky"])))
-        self.reject(encode(self.layered([dict(layer,width=460,height=300,y=0,frames=16,fps=10)])))
+        # Long sequences no longer charge all disk frames, but joint resident
+        # banks still cannot exceed the hard runtime budget.
+        self.reject(encode(self.layered([dict(layer,path=f"layers/ly-huge{i}.rgb565a8",
+            width=460,height=300,y=0,frames=16,fps=10) for i in range(4)])))
+        self.reject(encode(self.layered([dict(layer,frames=1025,fps=10)])))
         doc = self.layered([self.layer("night",periods=16)])
         m = self.parsed(doc)
         @Check
@@ -256,6 +272,74 @@ class SceneTest(unittest.TestCase):
             expected.extend(((b << 3) | (b >> 2), (g << 2) | (g >> 4),
                              (r << 3) | (r >> 2), n & 255))
         self.assertEqual(bytes(buf), expected)
+
+    def test_long_file_budget_and_full_length_preflight(self):
+        # 3.6 MB per sequence, two incompatible weather sets, two independent
+        # actor variants: disk > memory, active bank peak independent of length.
+        layers=[self.layer("clear",width=160,height=180,frames=60,fps=8,weather=7),
+                self.layer("rain",width=160,height=180,frames=180,fps=8,weather=120)]
+        m=self.parsed(self.layered(layers))
+        self.assertGreater(sum(x.bytes for x in m.sprites[:2]),LIMIT)
+        self.assertEqual(m.sprites[0].bytes,160*180*3*60)
+        self.assertEqual(m.cache_bytes,BG+SCRATCH+160*180*3*2)
+        peak=C.c_uint32()
+        self.assertTrue(self.desktop_cache_for(C.byref(m),2*1024*1024,C.byref(peak)))
+        self.assertEqual(peak.value,BG+SCRATCH+160*180*4*2)
+        for weather in range(7):
+            p=Plan()
+            self.assertTrue(self.plan(C.byref(m),600,weather,False,C.byref(p)))
+            self.assertEqual(p.visible_bytes,BG+160*180*3*2)
+            self.assertEqual(p.sprite_mask,1 if weather<3 else 2)
+        @Check
+        def check(_,path,size):
+            # Deliberately truncated inactive sequence (only the resident banks).
+            return size==BG or (path.endswith(b"clear.rgb565a8") and size==160*180*3*60)
+        self.assertFalse(self.check_assets(C.byref(m),check,None))
+        maximal=self.parsed(self.layered([self.layer("long",width=460,height=460,y=0,frames=1024,fps=10)]))
+        self.assertEqual(maximal.sprites[0].bytes,460*460*3*1024)
+        self.assertEqual(self.frame_at(C.byref(maximal.sprites[0]),102300),1023)
+        self.assertEqual(self.frame_at(C.byref(maximal.sprites[0]),102400),0)
+
+    def test_stream_banks_transaction_and_wrap(self):
+        s=self.parsed(self.layered([self.layer("stream",width=2,height=3,frames=60,fps=8)])).sprites[0]
+        for bpp in (3,4):
+            resident=self.resident_bytes(C.byref(s),bpp)
+            stride=2*3*bpp
+            self.assertEqual(resident,2*stride)
+            buf=(C.c_uint8*resident)()
+            cache=FrameCache()
+            ptr=C.POINTER(C.c_uint8)()
+            reads=[]; fail=[False]
+            @ReadFrame
+            def reader(_,offset,packed,target,capacity):
+                reads.append((offset,packed,capacity))
+                C.memset(target,offset//18+1,capacity)
+                return not fail[0]
+            def select(frame,capacity=resident):
+                return self.select_frame(C.byref(s),bpp,buf,capacity,frame,C.byref(cache),
+                                         reader,None,C.byref(ptr))
+            self.assertTrue(select(0));self.assertEqual((cache.frame,cache.bank),(0,0))
+            self.assertTrue(select(0));self.assertEqual(len(reads),1)
+            self.assertTrue(select(59));self.assertEqual((cache.frame,cache.bank),(59,1))
+            self.assertEqual(reads[-1],(59*18,18,stride))
+            self.assertEqual(C.string_at(ptr,stride),bytes([60])*stride)
+            old=C.cast(ptr,C.c_void_p).value
+            fail[0]=True
+            self.assertFalse(select(0))
+            self.assertEqual((cache.frame,cache.bank),(59,1))
+            self.assertEqual(C.cast(ptr,C.c_void_p).value,old)
+            self.assertEqual(C.string_at(ptr,stride),bytes([60])*stride)
+            fail[0]=False
+            self.assertTrue(select(0));self.assertEqual((cache.frame,cache.bank),(0,0))
+            self.assertEqual(C.string_at(ptr,stride),bytes([1])*stride)
+            n=len(reads)
+            self.assertFalse(select(60));self.assertFalse(select(1,resident-1))
+            self.assertEqual(len(reads),n)
+            short=self.parsed(self.layered([self.layer("short",width=2,height=3,frames=2,fps=8)])).sprites[0]
+            self.assertTrue(self.select_frame(C.byref(short),bpp,buf,resident,1,C.byref(FrameCache()),
+                                             reader,None,C.byref(ptr)))
+            self.assertEqual(C.cast(ptr,C.c_void_p).value,C.addressof(buf)+stride)
+            self.assertEqual(len(reads),n)
 
     def test_frame_clock(self):
         s = self.parsed(self.layered([self.layer("frame",frames=4,fps=5)])).sprites[0]
@@ -387,5 +471,6 @@ class SceneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

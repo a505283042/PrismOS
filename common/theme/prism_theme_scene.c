@@ -232,6 +232,49 @@ static bool layer_active(const prism_scene_sprite_t *s, unsigned period,
 /* For schema 2 plan all legal states, not only the state at mount time.
  * This permits mutually exclusive variants without accounting them twice.
  * uint64_t prevents aggregate overflow even on corrupt input. */
+uint32_t prism_scene_resident_bytes(const prism_scene_sprite_t *s, unsigned bpp)
+{
+    if (!s || (bpp != 3u && bpp != 4u) ||
+        !s->width || s->width > PRISM_SCENE_WIDTH ||
+        !s->height || s->height > PRISM_SCENE_HEIGHT ||
+        !s->frames || s->frames > PRISM_SCENE_MAX_FRAMES ||
+        s->bytes != (uint64_t)s->width * s->height * s->frames * 3u)
+        return 0;
+    uint32_t frames = s->frames < PRISM_SCENE_CACHE_FRAMES ?
+                      s->frames : PRISM_SCENE_CACHE_FRAMES;
+    return s->width * s->height * bpp * frames;
+}
+
+bool prism_scene_select_frame(const prism_scene_sprite_t *s, unsigned bpp,
+    uint8_t *pixels, size_t capacity, unsigned frame, prism_scene_frame_cache_t *cache,
+    prism_scene_frame_read_t reader, void *context, const uint8_t **out)
+{
+    uint32_t resident = prism_scene_resident_bytes(s, bpp);
+    if (!resident || !pixels || capacity < resident || !cache || !out ||
+        frame >= s->frames || (cache->valid &&
+           (cache->frame >= s->frames || cache->bank >= PRISM_SCENE_CACHE_FRAMES)))
+        return false;
+    uint32_t packed = s->width * s->height * 3u;
+    uint32_t stride = s->width * s->height * bpp;
+    if (s->frames <= PRISM_SCENE_CACHE_FRAMES) {
+        *out = pixels + frame * stride;
+        return true;
+    }
+    if (cache->valid && cache->frame == frame) {
+        *out = pixels + cache->bank * stride;
+        return true;
+    }
+    uint32_t bank = cache->valid ? 1u - cache->bank : 0u;
+    uint8_t *target = pixels + bank * stride;
+    /* The validated frame/file geometry fits uint32 (max ~620 MiB).
+     * A failed short/partial read never replaces the currently shown bank. */
+    if (!reader || !reader(context, frame * packed, packed, target, stride))
+        return false;
+    *cache = (prism_scene_frame_cache_t){.frame=frame, .bank=bank, .valid=true};
+    *out = target;
+    return true;
+}
+
 static bool layer_peak(const prism_scene_manifest_t *m, bool expanded,
                        uint32_t limit, uint32_t *out)
 {
@@ -244,7 +287,8 @@ static bool layer_peak(const prism_scene_manifest_t *m, bool expanded,
                 for (unsigned i = 0; i < m->sprite_count; ++i) {
                     const prism_scene_sprite_t *s = &m->sprites[i];
                     if (!layer_active(s, period, weather, playing != 0)) continue;
-                    uint64_t n = expanded ? (uint64_t)(s->bytes / 3u) * 4u : s->bytes;
+                    uint64_t n = prism_scene_resident_bytes(s, expanded ? 4u : 3u);
+                    if (!n) return false;
                     if (s->slot) actors[s->slot-1u][s->variant-1u] += n;
                     else bytes += n;
                 }
@@ -430,8 +474,9 @@ bool prism_scene_plan_selected(const prism_scene_manifest_t *m, unsigned minute,
             (!s->slot || choices[s->slot-1u]==s->variant);
         if (visible) {
             p.sprite_mask |= 1u << i;
-            if (s->bytes > PRISM_SCENE_LAYER_LIMIT - p.visible_bytes) return false;
-            p.visible_bytes += s->bytes;
+            uint32_t resident = prism_scene_resident_bytes(s, 3u);
+            if (!resident || resident > PRISM_SCENE_LAYER_LIMIT - p.visible_bytes) return false;
+            p.visible_bytes += resident;
         }
     }
     *out = p;
@@ -621,5 +666,6 @@ bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
     *out = p;
     return true;
 }
+
 
 

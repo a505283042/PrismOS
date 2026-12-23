@@ -21,7 +21,9 @@
 #define PRISM_SCENE_SCRATCH_RESERVE (16u * 1024u)
 #define PRISM_SCENE_BG_BYTES (PRISM_SCENE_WIDTH * PRISM_SCENE_HEIGHT * 2u)
 #define PRISM_SCENE_MAX_FPS 10u
-#define PRISM_SCENE_MAX_FRAMES 16u
+#define PRISM_SCENE_MAX_FRAMES 1024u
+/* One static frame, two-frame clips resident, longer clips demand-streamed. */
+#define PRISM_SCENE_CACHE_FRAMES 2u
 #define PRISM_SCENE_REGISTRY_MAX 8u
 #define PRISM_SCENE_ACTOR_SLOTS 2u
 #define PRISM_SCENE_ACTOR_VARIANTS 8u
@@ -74,7 +76,7 @@ typedef struct {
     char id[PRISM_SCENE_ID_BYTES];
     uint32_t version;
     char backgrounds[PRISM_SCENE_BACKGROUNDS][PRISM_SCENE_PATH_BYTES];
-    uint32_t sprite_count, cache_bytes; /* Peak packed cache + reserve. */
+    uint32_t sprite_count, cache_bytes; /* Peak resident packed cache + reserve. */
     prism_scene_sprite_t sprites[PRISM_SCENE_MAX_SPRITES];
     uint32_t schema;
     prism_scene_rect_t ui[PRISM_UI_COUNT];
@@ -86,7 +88,7 @@ typedef struct {
 typedef struct {
     prism_scene_period_t period;
     uint32_t sprite_mask; /* Sprite order is the painter's order. */
-    uint32_t visible_bytes;
+    uint32_t visible_bytes; /* Resident packed bytes, not total file lengths. */
 } prism_scene_plan_t;
 
 typedef struct {
@@ -147,7 +149,7 @@ bool prism_scene_check_assets(const prism_scene_manifest_t *manifest,
 bool prism_scene_register(prism_scene_registry_t *registry,
                            const prism_scene_manifest_t *manifest);
 
-/* Desktop ARGB8888 adapter expands all cached sprite frames from packed
+/* Desktop ARGB8888 adapter expands only resident sprite frames from packed
  * RGB565+A8. Check the REAL expanded total (not just stored byte lengths).
  * Reserve includes scratch; UI-owner objects are separately budgeted. */
 bool prism_scene_desktop_cache(const prism_scene_manifest_t *manifest, uint32_t *out);
@@ -160,6 +162,24 @@ bool prism_scene_layer_position(const prism_scene_sprite_t *sprite, uint32_t ela
 bool prism_scene_expand_argb8888(uint8_t *buffer, size_t packed_bytes, size_t capacity);
 unsigned prism_scene_frame_at(const prism_scene_sprite_t *sprite, uint32_t elapsed_ms);
 
+/* Total file length remains sprite->bytes. Cache charges at most two
+ * equal-size frames; each read is an exact seekable range of the full file. */
+uint32_t prism_scene_resident_bytes(const prism_scene_sprite_t *sprite, unsigned bpp);
+typedef struct {
+    uint32_t frame, bank;
+    bool valid;
+} prism_scene_frame_cache_t;
+typedef bool (*prism_scene_frame_read_t)(void *context, uint32_t offset,
+    uint32_t packed_bytes, uint8_t *target, size_t capacity);
+/* Short clips are preloaded by the owner. For a streamed clip, read into the
+ * non-displayed bank and commit only on success. No I/O on the same frame.
+ * Caller owns backing storage, sync/drain and any expansion/tint in reader.
+ * Failure leaves selection and output unchanged (staging bytes undefined). */
+bool prism_scene_select_frame(const prism_scene_sprite_t *sprite, unsigned bpp,
+    uint8_t *pixels, size_t capacity, unsigned frame, prism_scene_frame_cache_t *cache,
+    prism_scene_frame_read_t reader, void *context, const uint8_t **out);
+
+
 #define PRISM_SCENE_WEATHER_PARTICLES 18u
 typedef struct {
     uint16_t x, y, width, height;
@@ -170,5 +190,6 @@ typedef struct {
 bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
                            unsigned index, prism_scene_particle_t *out);
 #endif
+
 
 
