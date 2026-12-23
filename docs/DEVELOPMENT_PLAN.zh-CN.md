@@ -1410,3 +1410,5 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 首先在 Windows/Linux native Prism2D 验证（LVGL 对照后端拒绝路径资源并走安全回退）。之后 Scene Studio 增加关键帧/路径编辑、预览、自动匹配原素材锚点；再增加曲线/缓动、旋转、粒子发射与风场（落叶、花瓣、萤火虫等），按画面需要使用离线姿态和实时变换，不重复造专用引擎。
 - 实机验证门：S31 全屏/局部像素传输、显示稳定性、实际 PSRAM/内部堆/解析栈、主题卸载恢复、音频尤其 96kHz 并行播放与 SD I/O 争用、熄屏暂停和功耗；未通过前不启用新真机默认路径。当前无实机性能承诺。
 - 本地严格 C11 主机合约及合成回归 25 项 PASS，含坐标/缩放/Alpha/锚点/循环、拒绝非法关键帧、随机 100 次带缩放的 dirty replay 与全量合成逐像素一致。原生完整构建、Windows 和 S31 实机验收另行记录。详见 [场景引擎协议](SCENE_ENGINE.zh-CN.md)。
+
+2026-12-23 验收证据：匹配 native source `221d43df1d858b2038009ab9d6971c613af4abda` 与 simulator `768eeceb107e84219832c5c6d72a6d96330eb071`，[原生桌面/Qt APP 联合回归](https://github.com/a505283042/prism-sim/actions/runs/51271961312) 和 [SDK host CI](https://github.com/a505283042/prism-sim/actions/runs/51271961505) 完整 PASS。实际帧像素检查输出 `PASS: signed path, scale, occlusion, dirty replay, source cache and LVGL rescue`；同时保留 d.5 长片段、角色与 HiFiPlayer 联合回归。首次 workspace 门发现 release matrix 与新模拟器锁不符，已对齐；[重跑](https://github.com/a505283042/PrismOS/actions/runs/51272301809) 的 exact checkouts 契约步骤 PASS，其他完整固件/打包步骤待 CI 完成。Windows 本机、S31 真机及美术素材编辑器尚未验收。
