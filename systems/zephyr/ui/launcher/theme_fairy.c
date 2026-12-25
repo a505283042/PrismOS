@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* P1.3.3.1: UI owner only, no APP ABI changes. Cooperative frame reads:
+/* P1.3.3.2: UI owner only, no APP ABI changes. Cooperative frame reads:
  * one bounded SD read per tick, no background worker/decoder. Mount and
  * day/night background reads remain synchronous; hardware QoS is not certified. */
 #include "ui_theme.h"
@@ -14,27 +14,26 @@
 #include "aster_os.h"
 #include "aster_player_service.h"
 #include "prism_actor_runtime.h"
+#include "prism_scene_view.h"
 #include <aster/icon.h>
 #include <src/misc/cache/instance/lv_image_cache.h>
 #include <stdio.h>
 #include <string.h>
 
 #define FAIRY_ROOT "/SD:/prism/themes/fairy/"
-#define BG_BYTES (460u*460u*2u)
 #define FRAME_CHUNK (32u*1024u)
-typedef struct { uint8_t *pixels; size_t capacity; lv_image_dsc_t dsc; } fairy_bitmap_t;
 typedef struct {
     prism_actor_t clock;
-    fairy_bitmap_t buf[2];
+    prism_bitmap_t buf[2];
     lv_obj_t *image;
     unsigned front;
     int shown_state,shown_frame;
 } fairy_slot_t;
 static prism_scene_t scene;
-static fairy_slot_t slots[2];
-static fairy_bitmap_t background[2];
-static unsigned bg_front;
-static lv_obj_t *root,*bg_obj,*clock_label,*date_label,*card,*track_label,*artist_label,*progress,*elapsed_label,*duration_label;
+static fairy_slot_t slots[PRISM_ACTORS];
+static prism_layout_t layout;
+static prism_scene_view_t scenery;
+static lv_obj_t *root,*clock_label,*date_label,*card,*track_label,*artist_label,*progress,*elapsed_label,*duration_label;
 static lv_obj_t *controls[3],*glyphs[3][2];
 typedef struct {
     aster_os_file_t file;
@@ -52,66 +51,28 @@ static unsigned next_slot;
 static uint32_t cached_bytes;
 static char song[192],artist[128];
 
-static bool read_exact(aster_os_file_t *f,void *buf,size_t n){
-    uint8_t *p=buf;
-    while(n){size_t chunk=n>16384?16384:n;int got=aster_os_file_read(f,p,chunk);if(got<=0||(size_t)got>chunk)return false;p+=got;n-=(size_t)got;}
-    return true;
-}
-static bool read_scene(void){
-    uint8_t raw[PRISM_SCENE_SIZE];aster_os_file_t f={0};aster_os_entry_t st={0};
-    aster_service_files_lock();
-    bool ok=!aster_os_stat(FAIRY_ROOT "scene.prac",&st)&&st.type==ASTER_OS_FILE&&st.size==sizeof(raw)&&
-        !aster_os_file_open(&f,FAIRY_ROOT "scene.prac",ASTER_OS_READ);
-    if(ok){ok=read_exact(&f,raw,sizeof(raw));if(aster_os_file_close(&f))ok=false;}
-    aster_service_files_unlock();
-    return ok&&prism_scene_parse(&scene,raw,sizeof(raw));
-}
 bool aster_ui_theme_fairy_available(void){
     aster_os_entry_t st={0};
     return aster_ui_shell_storage_mounted()&&!aster_os_stat(FAIRY_ROOT "scene.prac",&st)&&st.type==ASTER_OS_FILE&&st.size==PRISM_SCENE_SIZE;
 }
-static bool reserve(fairy_bitmap_t *b,size_t cap){
-    b->pixels=aster_os_alloc_external(cap+ASTER_ICON_HDR_SIZE);
-    if(!b->pixels)return false;
-    b->capacity=cap+ASTER_ICON_HDR_SIZE;cached_bytes+=(uint32_t)b->capacity;return true;
-}
-static void drop(fairy_bitmap_t *b){
-    if(b->pixels){if(b->dsc.data)lv_image_cache_drop(&b->dsc);aster_os_free_external(b->pixels);cached_bytes-=(uint32_t)b->capacity;}
-    memset(b,0,sizeof(*b));
-}
-static bool bitmap_finish(fairy_bitmap_t *b,size_t size,uint16_t w,uint16_t h,uint8_t cf){
-    aster_icon_hdr_t hrd;
-    if(aster_icon_parse(b->pixels,size,&hrd)||hrd.w!=w||hrd.h!=h||hrd.cf!=cf)return false;
-    b->dsc=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=cf==ASTER_ICON_CF_RGB565?LV_COLOR_FORMAT_RGB565:LV_COLOR_FORMAT_RGB565A8,
-        .w=w,.h=h,.stride=w*2},.data_size=hrd.data_size,.data=b->pixels+ASTER_ICON_HDR_SIZE};
-    return true;
-}
-static bool load_bitmap(fairy_bitmap_t *b,const char *path,uint16_t w,uint16_t h,uint8_t cf){
-    const size_t size=(size_t)ASTER_ICON_HDR_SIZE+aster_icon_payload_size(cf,w,h);
-    if(!b->pixels||size>b->capacity)return false;
-    aster_os_entry_t st={0};aster_os_file_t f={0};
-    if(b->dsc.data)lv_image_cache_drop(&b->dsc);
-    aster_service_files_lock();
-    bool ok=!aster_os_stat(path,&st)&&st.type==ASTER_OS_FILE&&st.size==size&&!aster_os_file_open(&f,path,ASTER_OS_READ);
-    if(ok){ok=read_exact(&f,b->pixels,size);if(aster_os_file_close(&f))ok=false;}
-    aster_service_files_unlock();
-    return ok&&bitmap_finish(b,size,w,h,cf);
-}
 static bool actor_path(char *path,size_t size,unsigned k,prism_state_t state,uint16_t frame){
-    int n=snprintf(path,size,FAIRY_ROOT "a%u_%u_%03u.asti",k,(unsigned)state,(unsigned)frame);
+    const prism_layer_t *l=prism_layout_actor(&layout,k);
+    if(!l)return false;
+    int n=snprintf(path,size,FAIRY_ROOT "%s_%u_%03u.asti",l->day,(unsigned)state,(unsigned)frame);
     return n>=0&&(size_t)n<size;
 }
 static void present_actor(unsigned k,unsigned b,prism_state_t state,uint16_t frame){
     fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[state];
     lv_image_set_src(s->image,&s->buf[b].dsc);
-    lv_obj_set_pos(s->image,s->clock.def->x-c->ax,s->clock.def->y-c->ay);
+    const prism_layer_t *l=prism_layout_actor(&layout,k);
+    lv_obj_set_pos(s->image,l->x-c->ax,l->y-c->ay);
     s->front=b;s->shown_state=state;s->shown_frame=frame;
 }
 static bool load_actor(unsigned k){
     fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
-    unsigned b=s->front^1u;char path[100];
+    unsigned b=s->front^1u;char path[PRISM_RESOURCE_PATH_MAX];
     if(!actor_path(path,sizeof(path),k,s->clock.state,s->clock.frame)||
-       !load_bitmap(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8))return false;
+       !prism_bitmap_load(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8))return false;
     present_actor(k,b,s->clock.state,s->clock.frame);return true;
 }
 /* Only one in-flight file and never write the displayed buffer. Close on
@@ -122,7 +83,7 @@ static void cancel_frame(void){
 }
 static bool start_frame(unsigned k){
     fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
-    unsigned b=s->front^1u;fairy_bitmap_t *buf=&s->buf[b];char path[100];
+    unsigned b=s->front^1u;prism_bitmap_t *buf=&s->buf[b];char path[PRISM_RESOURCE_PATH_MAX];
     size_t size=ASTER_ICON_HDR_SIZE+aster_icon_payload_size(ASTER_ICON_CF_RGB565A8,c->w,c->h);
     if(!buf->pixels||size>buf->capacity||!actor_path(path,sizeof(path),k,s->clock.state,s->clock.frame))return false;
     if(buf->dsc.data)lv_image_cache_drop(&buf->dsc);
@@ -139,14 +100,15 @@ static bool pump_frame(void){
     if(!pending.open){
         for(unsigned i=0;i<PRISM_ACTORS;i++){
             unsigned k=(next_slot+i)%PRISM_ACTORS;fairy_slot_t *s=&slots[k];
-            if(s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame){
+            if(prism_layer_visible(prism_layout_actor(&layout,k),night)&&
+               (s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame)){
                 if(!start_frame(k))return false;
                 break;
             }
         }
     }
     if(!pending.open)return true;
-    fairy_slot_t *s=&slots[pending.slot];fairy_bitmap_t *b=&s->buf[pending.back];
+    fairy_slot_t *s=&slots[pending.slot];prism_bitmap_t *b=&s->buf[pending.back];
     size_t n=pending.size-pending.offset;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
     aster_service_files_lock();
     int got=aster_os_file_read(&pending.file,b->pixels+pending.offset,n);
@@ -159,19 +121,10 @@ static bool pump_frame(void){
     aster_service_files_unlock();
     pending.open=false;
     const prism_clip_t *c=&s->clock.def->clips[pending.state];
-    if(closed||!bitmap_finish(b,pending.size,c->w,c->h,ASTER_ICON_CF_RGB565A8)){cancel_frame();return false;}
+    if(closed||!prism_bitmap_finish(b,pending.size,c->w,c->h,ASTER_ICON_CF_RGB565A8)){cancel_frame();return false;}
     present_actor(pending.slot,pending.back,pending.state,pending.frame);
     next_slot=(pending.slot+1)%PRISM_ACTORS;
     cancel_frame();aster_ui_lvgl_request_frame();return true;
-}
-static bool load_bg(bool dark){
-    unsigned b=bg_front^1u;
-    if(!background[b].pixels&&!reserve(&background[b],BG_BYTES))return false;
-    if(!load_bitmap(&background[b],dark?FAIRY_ROOT "night.asti":FAIRY_ROOT "day.asti",460,460,ASTER_ICON_CF_RGB565))return false;
-    lv_image_set_src(bg_obj,&background[b].dsc);bg_front=b;night=dark;
-    /* LVGL draws synchronously from the selected descriptor on the UI owner;
-     * display DMA owns the LVGL display buffer, not actor/source storage. */
-    drop(&background[b^1u]);return true;
 }
 static lv_obj_t *lab(lv_obj_t *parent,const char *text,int x,int y,int w,unsigned px,uint32_t color){
     lv_obj_t *o=lv_label_create(parent);if(!o)return NULL;
@@ -274,7 +227,7 @@ static void poll_media(void){
 }
 static bool fairy_show(void){
     if(ready)return true;
-    if(!aster_ui_shell_storage_mounted()||!read_scene())return false;
+    if(!aster_ui_shell_storage_mounted()||!prism_scene_read(FAIRY_ROOT,&scene,&layout))return false;
     aster_ui_shell_input_prepare_show();
     if(aster_ui_lvgl_width()!=460||aster_ui_lvgl_height()!=460||
        aster_ui_lvgl_layout_width()!=460||aster_ui_lvgl_layout_height()!=460)return false;
@@ -282,17 +235,21 @@ static bool fairy_show(void){
     aster_ui_shell_clear_for_show();
     root=lv_obj_create(aster_ui_lvgl_screen());if(!root)return false;
     lv_obj_remove_style_all(root);lv_obj_set_size(root,460,460);lv_obj_set_pos(root,0,0);lv_obj_clear_flag(root,LV_OBJ_FLAG_SCROLLABLE);
-    bg_obj=lv_image_create(root);if(!bg_obj)return false;
+    if(!prism_scene_view_create(&scenery,root,&layout,FAIRY_ROOT))return false;
+    /* All scene layers are below the live UI; actor z order belongs to PRSC. */
     clock_label=lab(root,"--:--",28,48,232,56,0x36552e);
     date_label=lab(root,"--/--",34,125,224,20,0x36552e);
     if(!clock_label||!date_label)return false;
-    bool dark=false;update_time(&dark);if(!load_bg(dark))return false;
+    bool dark=false;update_time(&dark);
+    if(!prism_scene_view_apply(&scenery,dark))return false;
+    night=dark;
     uint64_t now=aster_os_uptime_ms();
-    for(unsigned k=0;k<2;k++){
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
         fairy_slot_t *s=&slots[k];prism_actor_init(&s->clock,&scene.actors[k],now);
         uint32_t cap=prism_actor_max_bytes(&scene.actors[k]);
-        if(!reserve(&s->buf[0],cap)||!reserve(&s->buf[1],cap))return false;
-        s->image=lv_image_create(root);if(!s->image)return false;
+        if(!prism_bitmap_reserve(&s->buf[0],cap,&cached_bytes)||
+           !prism_bitmap_reserve(&s->buf[1],cap,&cached_bytes))return false;
+        s->image=prism_scene_view_actor(&scenery,k);if(!s->image)return false;
         lv_obj_add_flag(s->image,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(s->image,tap,LV_EVENT_CLICKED,s);
         if(!load_actor(k))return false;
@@ -318,10 +275,10 @@ static void fairy_hide(aster_ui_hide_reason_t why){
     (void)why;
     cancel_frame();
     if(root){aster_ui_shell_input_prepare_hide();aster_ui_shell_clear_for_hide();}
-    root=bg_obj=clock_label=date_label=card=track_label=artist_label=progress=elapsed_label=duration_label=NULL;
+    root=clock_label=date_label=card=track_label=artist_label=progress=elapsed_label=duration_label=NULL;
     memset(controls,0,sizeof(controls));memset(glyphs,0,sizeof(glyphs));ready=want_show=false;
-    for(unsigned k=0;k<2;k++){drop(&slots[k].buf[0]);drop(&slots[k].buf[1]);memset(&slots[k],0,sizeof(slots[k]));drop(&background[k]);}
-    bg_front=0;playing=player_known=false;playback_state=0;cached_bytes=0;
+    for(unsigned k=0;k<PRISM_ACTORS;k++){prism_bitmap_drop(&slots[k].buf[0],&cached_bytes);prism_bitmap_drop(&slots[k].buf[1],&cached_bytes);memset(&slots[k],0,sizeof(slots[k]));}
+    prism_scene_view_release(&scenery);playing=player_known=false;playback_state=0;cached_bytes=0;
 }
 static void fairy_touch(const aster_touch_evt_t *e){
     bool pressed=e->action!=ASTER_TOUCH_UP;
@@ -349,7 +306,7 @@ static void fairy_tick(void){
         return;
     }
     bool covered=aster_qpanel_is_open()||aster_ui_shell_settings_pages_open();
-    for(unsigned k=0;k<2;k++){if(covered)prism_actor_pause(&slots[k].clock,now);else prism_actor_resume(&slots[k].clock,now);}
+    for(unsigned k=0;k<2;k++){if(covered||!prism_layer_visible(prism_layout_actor(&layout,k),night))prism_actor_pause(&slots[k].clock,now);else prism_actor_resume(&slots[k].clock,now);}
     if(aster_ui_fonts_poll())lv_obj_invalidate(aster_ui_lvgl_screen());
     if(now>=poll_after){poll_media();poll_after=now+500;}
     if(now>=day_after){
@@ -357,7 +314,8 @@ static void fairy_tick(void){
         /* Avoid a full background read during playback; apply on pause. */
         if(dark!=night&&!playing&&!covered){
             cancel_frame();
-            if(!load_bg(dark)){aster_ui_shell_theme_report_mount_failure();return;}
+            if(!prism_scene_view_apply(&scenery,dark)){aster_ui_shell_theme_report_mount_failure();return;}
+            night=dark;
             color_ui();
         }
     }
@@ -378,7 +336,7 @@ static bool visible(void){return ready;}
 static bool can_switch(void){return ready;}
 static uint32_t wait_ms(void){return aster_ui_shell_power_is_off()?25:10;}
 static void palette(aster_qpanel_palette_t *out){*out=night?(aster_qpanel_palette_t){.bg=0x253047,.fg=0xfff9e5,.dim=0xadc5ce,.surface=0x37445b,.accent=0xc9ce91}:(aster_qpanel_palette_t){.bg=0xfff9e5,.fg=0x36552e,.dim=0x78865a,.surface=0xe6ebcb,.accent=0x74954c};}
-static void stats(uint32_t *a,uint32_t *b,uint32_t *c){*a=*b=0;*c=cached_bytes;}
+static void stats(uint32_t *a,uint32_t *b,uint32_t *c){*a=*b=0;*c=cached_bytes+scenery.bytes;}
 const aster_ui_theme_t aster_ui_theme_fairy={
  .id="fairy",.name="Fairy (experimental)",.init=fairy_init,.show=fairy_show,.hide=fairy_hide,
  .request_show=request_show,.show_page=page,.step_page=step,.tick=fairy_tick,.idle_wait_ms=wait_ms,

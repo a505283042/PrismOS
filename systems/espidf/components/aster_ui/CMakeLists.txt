@@ -26,6 +26,6 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 # Explicitly opt in only after desktop/QoS acceptance; default firmware is unchanged.
 option(PRISM_ENABLE_FAIRY_EXPERIMENT "Enable the local Fairy theme experiment" OFF)
 if(PRISM_ENABLE_FAIRY_EXPERIMENT)
-    target_sources(${COMPONENT_LIB} PRIVATE "${UI}/launcher/prism_actor_runtime.c" "${UI}/launcher/theme_fairy.c")
+    target_sources(${COMPONENT_LIB} PRIVATE "${UI}/launcher/prism_actor_runtime.c" "${UI}/launcher/prism_scene_resource.c" "${UI}/launcher/prism_scene_view.c" "${UI}/launcher/theme_fairy.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PRISM_FAIRY_EXPERIMENT=1)
 endif()
