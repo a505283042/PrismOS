@@ -32,3 +32,9 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC ASTER_SYSTEM_ESP_IDF=1 CONFIG
 target_compile_options(${COMPONENT_LIB} PRIVATE -include "${CMAKE_CURRENT_LIST_DIR}/compat/zephyr/sys/util.h"
     -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
     -Wno-error -Wno-unused-function -Wno-unused-variable)
+
+# The LVGL config must agree with aster_ui when the opt-in theme uses lv_line.
+option(PRISM_ENABLE_FAIRY_EXPERIMENT "Enable the local Fairy theme experiment" OFF)
+if(PRISM_ENABLE_FAIRY_EXPERIMENT)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC PRISM_FAIRY_EXPERIMENT=1)
+endif()
