@@ -15,7 +15,13 @@
 
 #define THEME_KV "prism.ui"
 #define THEME_KEY "theme"
-static const aster_ui_theme_t *const themes[] = {&aster_ui_theme_flux, &aster_ui_theme_probe};
+/* FLUX stays index zero and the default boot/recovery desktop. */
+static const aster_ui_theme_t *const themes[] = {
+    &aster_ui_theme_flux, &aster_ui_theme_probe,
+#if defined(PRISM_FAIRY_EXPERIMENT)
+    &aster_ui_theme_fairy,
+#endif
+};
 static atomic_int active_index;
 static atomic_int pending_index = -1;
 static atomic_bool show_requested;
@@ -27,6 +33,18 @@ void aster_ui_shell_theme_observe(void (*observer)(const char *)) { phase_observ
 static void observe(const char *phase) { if (phase_observer) phase_observer(phase); }
 
 static const aster_ui_theme_t *active(void) { return themes[atomic_load(&active_index)]; }
+
+/* UI owner only: keep the existing two-theme cycle for absent local assets. */
+static unsigned selectable_count(void)
+{
+#if defined(PRISM_FAIRY_EXPERIMENT)
+    if (active() == &aster_ui_theme_fairy || aster_ui_theme_fairy_available())
+        return ARRAY_SIZE(themes);
+    return ARRAY_SIZE(themes) - 1;
+#else
+    return ARRAY_SIZE(themes);
+#endif
+}
 
 static int find_theme(const char *id)
 {
@@ -52,7 +70,7 @@ void aster_ui_shell_theme_cancel_pending(void) { atomic_store(&pending_index, -1
 
 void aster_ui_shell_theme_request_next(void)
 {
-    atomic_store(&pending_index, (atomic_load(&active_index) + 1) % ARRAY_SIZE(themes));
+    atomic_store(&pending_index, (atomic_load(&active_index) + 1) % selectable_count());
 }
 
 void aster_ui_shell_theme_set_blocked(bool blocked) { switch_blocked = blocked; }
@@ -62,7 +80,7 @@ void aster_ui_shell_theme_report_display_error(void) { switch_fault = true; }
 static int panel_count(void)
 {
     /* 前台 APP 不展示主题切换行；仍使用当前主题配色。 */
-    return active()->is_visible() && !switch_blocked && !switch_fault ? (int)ARRAY_SIZE(themes) : 1;
+    return active()->is_visible() && !switch_blocked && !switch_fault ? (int)selectable_count() : 1;
 }
 
 static int panel_index(void) { return atomic_load(&active_index); }
@@ -72,7 +90,7 @@ static const char *panel_name(int index)
 }
 static void panel_apply(int index)
 {
-    if (index >= 0 && index < (int)ARRAY_SIZE(themes) && active()->is_visible())
+    if (index >= 0 && index < (int)selectable_count() && active()->is_visible())
         atomic_store(&pending_index, index);
 }
 static void panel_palette(aster_qpanel_palette_t *out) { active()->palette(out); }
@@ -118,6 +136,11 @@ static bool present_theme(void)
 static void persist_theme(void)
 {
     const char *id = active()->id;
+#if defined(PRISM_FAIRY_EXPERIMENT)
+    /* Experimental themes never become a persisted boot preference. */
+    if (active() == &aster_ui_theme_fairy)
+        id = themes[0]->id;
+#endif
     if (aster_service_kv_set(THEME_KV, THEME_KEY, id, strlen(id) + 1)) {
         stats.kv_failures++;
         aster_service_logf(2, "theme: %s active for this boot; KV save failed", id);
@@ -135,6 +158,10 @@ static void restore_preference(void)
     if (!aster_service_kv_get(THEME_KV, THEME_KEY, id, sizeof(id), &bytes) &&
         bytes > 0 && bytes <= sizeof(id) && id[bytes - 1] == '\0' && strlen(id) + 1 == bytes) {
         int index = find_theme(id);
+#if defined(PRISM_FAIRY_EXPERIMENT)
+        if (index >= 0 && themes[index] == &aster_ui_theme_fairy)
+            index = 0;
+#endif
         if (index >= 0) {
             int empty = -1;
             (void)atomic_compare_exchange_strong(&pending_index, &empty, index);
@@ -209,7 +236,16 @@ static void switch_at_safe_point(void)
 
 /* 启动仍先使用 FLUX，保留首次资源准备及字体预热流程。 */
 int aster_ui_shell_init(void) { return themes[0]->init(); }
-void aster_ui_shell_show(void) { (void)active()->show(); }
+void aster_ui_shell_show(void)
+{
+    bool ok = active()->show();
+#if defined(PRISM_FAIRY_EXPERIMENT)
+    if (!ok && active() == &aster_ui_theme_fairy)
+        aster_ui_shell_theme_report_mount_failure();
+#else
+    (void)ok;
+#endif
+}
 void aster_ui_shell_request_show(void) { atomic_store(&show_requested, true); }
 void aster_ui_shell_show_page(int page) { atomic_store(&page_requested, page ? 1 : 0); }
 void aster_ui_shell_step_page(int dir) { active()->step_page(dir); }

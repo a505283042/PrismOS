@@ -57,9 +57,14 @@ if(CONFIG_ASTER_FIRST_BOOT)
   target_include_directories(app PRIVATE ${ASTER_ROOT}/third_party/qrcodegen)
 endif()
 
+option(PRISM_ENABLE_FAIRY_EXPERIMENT "Enable the local Fairy theme experiment" OFF)
 if(CONFIG_ASTER_LAUNCHER_NATIVE)
 	target_sources(app PRIVATE launcher/ui_shell.c launcher/ui_shell_lifecycle.c launcher/ui_shell_input.c launcher/ui_shell_state.c launcher/ui_shell_settings.c launcher/theme_probe.c launcher/flux.c launcher/flux_font.c flux_draw.c)
 	target_include_directories(app PRIVATE launcher)
+    if(PRISM_ENABLE_FAIRY_EXPERIMENT)
+        target_sources(app PRIVATE launcher/prism_actor_runtime.c launcher/theme_fairy.c)
+        target_compile_definitions(app PRIVATE PRISM_FAIRY_EXPERIMENT=1)
+    endif()
 endif()
 
 target_include_directories(app PRIVATE
