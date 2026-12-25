@@ -58,16 +58,22 @@ bool prism_scene_read(const char *root,prism_scene_t *scene,prism_layout_t *layo
     }
     return true;
 }
+static prism_bitmap_stats_t bitmap_stats;
+prism_bitmap_stats_t prism_bitmap_stats(void){return bitmap_stats;}
 bool prism_bitmap_reserve(prism_bitmap_t *b,size_t cap,uint32_t *bytes){
     if(b->pixels||cap>UINT32_MAX-ASTER_ICON_HDR_SIZE)return false;
     b->pixels=aster_os_alloc_external(cap+ASTER_ICON_HDR_SIZE);
     if(!b->pixels)return false;
-    b->capacity=cap+ASTER_ICON_HDR_SIZE;*bytes+=(uint32_t)b->capacity;return true;
+    b->capacity=cap+ASTER_ICON_HDR_SIZE;*bytes+=(uint32_t)b->capacity;
+    bitmap_stats.live+=(uint32_t)b->capacity;bitmap_stats.allocs++;
+    if(bitmap_stats.live>bitmap_stats.peak)bitmap_stats.peak=bitmap_stats.live;
+    return true;
 }
 void prism_bitmap_drop(prism_bitmap_t *b,uint32_t *bytes){
     if(b->pixels){
         if(b->dsc.data)lv_image_cache_drop(&b->dsc);
         aster_os_free_external(b->pixels);*bytes-=(uint32_t)b->capacity;
+        bitmap_stats.live-=(uint32_t)b->capacity;bitmap_stats.frees++;
     }
     memset(b,0,sizeof(*b));
 }

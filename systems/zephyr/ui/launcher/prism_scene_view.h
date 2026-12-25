@@ -26,6 +26,10 @@ typedef struct {
 
 bool prism_scene_read(const char *root,prism_scene_t *scene,prism_layout_t *layout);
 bool prism_scene_path(char *out,size_t size,const char *root,const char *relative);
+/* UI-owner lifetime counters. Payload capacity includes ASTI headers;
+ * these are not full-system heap or LVGL cache measurements. */
+typedef struct { uint32_t live,peak,allocs,frees; } prism_bitmap_stats_t;
+prism_bitmap_stats_t prism_bitmap_stats(void);
 bool prism_bitmap_reserve(prism_bitmap_t *b,size_t cap,uint32_t *bytes);
 void prism_bitmap_drop(prism_bitmap_t *b,uint32_t *bytes);
 bool prism_bitmap_finish(prism_bitmap_t *b,size_t size,uint16_t w,uint16_t h,uint8_t cf);
