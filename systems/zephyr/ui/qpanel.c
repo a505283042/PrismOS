@@ -593,6 +593,17 @@ static void on_theme_btn(lv_event_t *e)
 	 * whole screen restyles, so it closes and shows you that. */
 }
 
+#if defined(PRISM_FAIRY_EXPERIMENT)
+static void on_theme_pick(lv_event_t *e)
+{
+    int index=(int)(intptr_t)lv_event_get_user_data(e);
+    if(!s_ops||!s_ops->count||!s_ops->index||!s_ops->apply||
+       index<0||index>=s_ops->count()||index==s_ops->index())return;
+    aster_service_logf(3,"qpanel: selected theme %d",index);
+    s_ops->apply(index);
+}
+#endif
+
 static void on_close(lv_event_t *e)
 {
 	ARG_UNUSED(e);
@@ -1038,6 +1049,29 @@ static void build(void)
 
 	if (has_theme) {
 		row = mk_row(s_sheet, QP_ROW_H);
+#if defined(PRISM_FAIRY_EXPERIMENT)
+        /* Same-height row on the S31; includes an explicitly unavailable Fairy
+         * entry when the local PRAC file is absent. No extra overlay lifetime. */
+        if(dw==460&&dh==460){
+            const char *const names[]={"FLUX","Probe","Fairy"};
+            int count=s_ops->count(),current=s_ops->index();
+            int w=(dw-86)/3;
+            l=mk_label(row,"主题",s_pal.fg,0);
+            lv_obj_set_pos(l,12,QP_ROW_Y);
+            s_theme_name=s_theme_btn=NULL;
+            for(int i=0;i<3;i++){
+                lv_obj_t *b=mk_button(row,64+i*(w+4),(QP_ROW_H-QP_BTN_H)/2,w,QP_BTN_H,
+                                     i==2&&count<3?"Fairy -":names[i],NULL,NULL);
+                lv_obj_add_event_cb(b,on_theme_pick,LV_EVENT_CLICKED,(void *)(intptr_t)i);
+                if(i>=count)lv_obj_add_state(b,LV_STATE_DISABLED);
+                if(i==current){
+                    lv_obj_set_style_border_width(b,2,0);
+                    lv_obj_set_style_border_color(b,hexc(s_pal.accent),0);
+                }
+            }
+        }else
+#endif
+        {
 		l = mk_label(row, "主题", s_pal.fg, 0);
 		lv_obj_set_pos(l, QP_TXT_X, QP_ROW_Y);
 		s_theme_name = mk_label(row, "", s_pal.dim, 0);
@@ -1047,6 +1081,7 @@ static void build(void)
 		lv_label_set_long_mode(s_theme_name, LV_LABEL_LONG_MODE_DOTS);
 		s_theme_btn = mk_button(row, dw - QP_PAD_X - QP_BTN_W, (QP_ROW_H - QP_BTN_H) / 2,
 		                        QP_BTN_W, QP_BTN_H, "切换", on_theme_btn, NULL);
+        }
 	} else {
 		s_theme_name = s_theme_btn = NULL;
 	}
@@ -1304,3 +1339,4 @@ void aster_qpanel_tick(void)
 #endif
 	sd_refresh();
 }
+

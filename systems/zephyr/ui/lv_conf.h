@@ -115,7 +115,11 @@
 #define LV_USE_KEYBOARD 0
 #define LV_USE_LABEL 1
 #define LV_USE_LED 0
+#if defined(PRISM_FAIRY_EXPERIMENT)
+#define LV_USE_LINE 1 /* Fairy playback glyphs; default builds unchanged. */
+#else
 #define LV_USE_LINE 0
+#endif
 #define LV_USE_LIST 1
 #define LV_USE_LOTTIE 0
 #define LV_USE_MENU 0
@@ -181,3 +185,4 @@ void aster_ui_lvgl_assert(void);
 #define LV_DPI_DEF 130
 
 #endif /* LV_CONF_H */
+

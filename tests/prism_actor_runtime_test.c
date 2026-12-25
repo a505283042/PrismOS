@@ -14,6 +14,17 @@ int main(int argc,char **argv){
     assert(prism_actor_select(&a,PR_SLEEP,1000));assert(a.def->clips[PR_SLEEP].count==21);
     assert(prism_actor_select(&p,PR_SLEEP,1000));assert(p.def->clips[PR_SLEEP].count==11);
     prism_actor_pause(&a,1200);assert(a.frame==2&&!prism_actor_tick(&a,5000));prism_actor_resume(&a,5000);assert(prism_actor_tick(&a,5100)&&a.frame==3);
-    for(unsigned i=0;i<1000;i++){uint64_t t=6000+i*1000;prism_actor_select(&a,(prism_state_t)(i%5),t);prism_actor_select(&p,(prism_state_t)(i%5),t);prism_actor_tick(&a,t+750);prism_actor_tick(&p,t+750);assert(a.frame<a.def->clips[a.state].count&&p.frame<p.def->clips[p.state].count);}
-    printf("PASS: real PRAC scene, 2 independent actors, malformed header rejection, 1000 state cycles; actor pixel buffers %u bytes\n",2*(prism_actor_max_bytes(a.def)+prism_actor_max_bytes(p.def)));
+    prism_actor_environment(&a,false,false,5200);assert(a.state==PR_IDLE);
+    prism_actor_environment(&p,true,true,5200);assert(p.state==PR_MUSIC);
+    prism_actor_interact(&a,5300);assert(a.state==PR_TAP&&a.frame==0);
+    prism_actor_tick(&a,5400);assert(a.frame==1);
+    prism_actor_interact(&a,5400);assert(a.frame==0); /* repeated tap restarts */
+    uint64_t end=a.tap_until;
+    prism_actor_environment(&a,true,true,5450);assert(a.state==PR_TAP);
+    prism_actor_pause(&a,5450);prism_actor_environment(&a,true,true,end+1000);assert(a.state==PR_TAP);
+    prism_actor_resume(&a,6450);assert(a.tap_until==end+1000);
+    end=a.tap_until;prism_actor_environment(&a,false,true,end);assert(a.state==PR_SLEEP);
+    prism_actor_environment(&a,true,true,end+1);assert(a.state==PR_MUSIC);
+    for(unsigned i=0;i<1000;i++){uint64_t t=20000+i*1000;prism_actor_select(&a,(prism_state_t)(i%5),t);prism_actor_select(&p,(prism_state_t)(i%5),t);prism_actor_tick(&a,t+750);prism_actor_tick(&p,t+750);assert(a.frame<a.def->clips[a.state].count&&p.frame<p.def->clips[p.state].count);}
+    printf("PASS: PRAC scene, 2 independent actors, malformed header rejection, tap/pause policy, 1000 state cycles; actor pixel buffers %u bytes\n",2*(prism_actor_max_bytes(a.def)+prism_actor_max_bytes(p.def)));
 }

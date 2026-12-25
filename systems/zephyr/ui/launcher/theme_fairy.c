@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* P1.3.3 local experimental theme, no APP ABI changes. UI owner only.
- * No PNG decoder, no network, no independent UI task. Bounded synchronous
- * SD reads for this first slice; real playback/QoS must be measured before
- * enabling the experiment on hardware. */
+/* P1.3.3.1: UI owner only, no APP ABI changes. Cooperative frame reads:
+ * one bounded SD read per tick, no background worker/decoder. Mount and
+ * day/night background reads remain synchronous; hardware QoS is not certified. */
 #include "ui_theme.h"
 #include "ui_shell.h"
 #include "ui_shell_input.h"
@@ -22,6 +21,7 @@
 
 #define FAIRY_ROOT "/SD:/prism/themes/fairy/"
 #define BG_BYTES (460u*460u*2u)
+#define FRAME_CHUNK (32u*1024u)
 typedef struct { uint8_t *pixels; size_t capacity; lv_image_dsc_t dsc; } fairy_bitmap_t;
 typedef struct {
     prism_actor_t clock;
@@ -29,19 +29,28 @@ typedef struct {
     lv_obj_t *image;
     unsigned front;
     int shown_state,shown_frame;
-    uint64_t tap_until;
 } fairy_slot_t;
 static prism_scene_t scene;
 static fairy_slot_t slots[2];
 static fairy_bitmap_t background[2];
 static unsigned bg_front;
-static lv_obj_t *root,*bg_obj,*clock_label,*date_label,*track_label,*play_label;
+static lv_obj_t *root,*bg_obj,*clock_label,*date_label,*card,*track_label,*artist_label,*progress,*elapsed_label,*duration_label;
+static lv_obj_t *controls[3],*glyphs[3][2];
+typedef struct {
+    aster_os_file_t file;
+    size_t offset,size;
+    unsigned slot,back;
+    prism_state_t state;
+    uint16_t frame;
+    bool open;
+} frame_read_t;
+static frame_read_t pending;
 static bool ready,want_show,night,playing,player_known;
 static uint32_t playback_state;
 static uint64_t poll_after,day_after;
 static unsigned next_slot;
 static uint32_t cached_bytes;
-static char song[192];
+static char song[192],artist[128];
 
 static bool read_exact(aster_os_file_t *f,void *buf,size_t n){
     uint8_t *p=buf;
@@ -70,28 +79,90 @@ static void drop(fairy_bitmap_t *b){
     if(b->pixels){if(b->dsc.data)lv_image_cache_drop(&b->dsc);aster_os_free_external(b->pixels);cached_bytes-=(uint32_t)b->capacity;}
     memset(b,0,sizeof(*b));
 }
+static bool bitmap_finish(fairy_bitmap_t *b,size_t size,uint16_t w,uint16_t h,uint8_t cf){
+    aster_icon_hdr_t hrd;
+    if(aster_icon_parse(b->pixels,size,&hrd)||hrd.w!=w||hrd.h!=h||hrd.cf!=cf)return false;
+    b->dsc=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=cf==ASTER_ICON_CF_RGB565?LV_COLOR_FORMAT_RGB565:LV_COLOR_FORMAT_RGB565A8,
+        .w=w,.h=h,.stride=w*2},.data_size=hrd.data_size,.data=b->pixels+ASTER_ICON_HDR_SIZE};
+    return true;
+}
 static bool load_bitmap(fairy_bitmap_t *b,const char *path,uint16_t w,uint16_t h,uint8_t cf){
     const size_t size=(size_t)ASTER_ICON_HDR_SIZE+aster_icon_payload_size(cf,w,h);
     if(!b->pixels||size>b->capacity)return false;
-    aster_os_entry_t st={0};aster_os_file_t f={0};aster_icon_hdr_t hrd;
+    aster_os_entry_t st={0};aster_os_file_t f={0};
     if(b->dsc.data)lv_image_cache_drop(&b->dsc);
     aster_service_files_lock();
     bool ok=!aster_os_stat(path,&st)&&st.type==ASTER_OS_FILE&&st.size==size&&!aster_os_file_open(&f,path,ASTER_OS_READ);
     if(ok){ok=read_exact(&f,b->pixels,size);if(aster_os_file_close(&f))ok=false;}
     aster_service_files_unlock();
-    if(!ok||aster_icon_parse(b->pixels,size,&hrd)||hrd.w!=w||hrd.h!=h||hrd.cf!=cf)return false;
-    b->dsc=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=cf==ASTER_ICON_CF_RGB565?LV_COLOR_FORMAT_RGB565:LV_COLOR_FORMAT_RGB565A8,
-        .w=w,.h=h,.stride=w*2},.data_size=hrd.data_size,.data=b->pixels+ASTER_ICON_HDR_SIZE};
-    return true;
+    return ok&&bitmap_finish(b,size,w,h,cf);
+}
+static bool actor_path(char *path,size_t size,unsigned k,prism_state_t state,uint16_t frame){
+    int n=snprintf(path,size,FAIRY_ROOT "a%u_%u_%03u.asti",k,(unsigned)state,(unsigned)frame);
+    return n>=0&&(size_t)n<size;
+}
+static void present_actor(unsigned k,unsigned b,prism_state_t state,uint16_t frame){
+    fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[state];
+    lv_image_set_src(s->image,&s->buf[b].dsc);
+    lv_obj_set_pos(s->image,s->clock.def->x-c->ax,s->clock.def->y-c->ay);
+    s->front=b;s->shown_state=state;s->shown_frame=frame;
 }
 static bool load_actor(unsigned k){
     fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
     unsigned b=s->front^1u;char path[100];
-    int n=snprintf(path,sizeof(path),FAIRY_ROOT "a%u_%u_%03u.asti",k,(unsigned)s->clock.state,(unsigned)s->clock.frame);
-    if(n<0||(size_t)n>=sizeof(path)||!load_bitmap(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8))return false;
-    lv_image_set_src(s->image,&s->buf[b].dsc);
-    lv_obj_set_pos(s->image,s->clock.def->x-c->ax,s->clock.def->y-c->ay);
-    s->front=b;s->shown_state=s->clock.state;s->shown_frame=s->clock.frame;return true;
+    if(!actor_path(path,sizeof(path),k,s->clock.state,s->clock.frame)||
+       !load_bitmap(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8))return false;
+    present_actor(k,b,s->clock.state,s->clock.frame);return true;
+}
+/* Only one in-flight file and never write the displayed buffer. Close on
+ * state change, overlay, screen off, or hide before freeing any pixels. */
+static void cancel_frame(void){
+    if(pending.open){aster_service_files_lock();(void)aster_os_file_close(&pending.file);aster_service_files_unlock();}
+    memset(&pending,0,sizeof(pending));
+}
+static bool start_frame(unsigned k){
+    fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
+    unsigned b=s->front^1u;fairy_bitmap_t *buf=&s->buf[b];char path[100];
+    size_t size=ASTER_ICON_HDR_SIZE+aster_icon_payload_size(ASTER_ICON_CF_RGB565A8,c->w,c->h);
+    if(!buf->pixels||size>buf->capacity||!actor_path(path,sizeof(path),k,s->clock.state,s->clock.frame))return false;
+    if(buf->dsc.data)lv_image_cache_drop(&buf->dsc);
+    aster_os_entry_t st={0};
+    aster_service_files_lock();
+    bool ok=!aster_os_stat(path,&st)&&st.type==ASTER_OS_FILE&&st.size==size&&!aster_os_file_open(&pending.file,path,ASTER_OS_READ);
+    aster_service_files_unlock();
+    if(!ok)return false;
+    pending.open=true;pending.slot=k;pending.back=b;pending.state=s->clock.state;pending.frame=s->clock.frame;pending.size=size;
+    return true;
+}
+static bool pump_frame(void){
+    if(pending.open&&slots[pending.slot].clock.state!=pending.state)cancel_frame();
+    if(!pending.open){
+        for(unsigned i=0;i<PRISM_ACTORS;i++){
+            unsigned k=(next_slot+i)%PRISM_ACTORS;fairy_slot_t *s=&slots[k];
+            if(s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame){
+                if(!start_frame(k))return false;
+                break;
+            }
+        }
+    }
+    if(!pending.open)return true;
+    fairy_slot_t *s=&slots[pending.slot];fairy_bitmap_t *b=&s->buf[pending.back];
+    size_t n=pending.size-pending.offset;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
+    aster_service_files_lock();
+    int got=aster_os_file_read(&pending.file,b->pixels+pending.offset,n);
+    aster_service_files_unlock();
+    if(got<=0||(size_t)got>n){cancel_frame();return false;}
+    pending.offset+=(size_t)got;
+    if(pending.offset<pending.size)return true;
+    aster_service_files_lock();
+    int closed=aster_os_file_close(&pending.file);
+    aster_service_files_unlock();
+    pending.open=false;
+    const prism_clip_t *c=&s->clock.def->clips[pending.state];
+    if(closed||!bitmap_finish(b,pending.size,c->w,c->h,ASTER_ICON_CF_RGB565A8)){cancel_frame();return false;}
+    present_actor(pending.slot,pending.back,pending.state,pending.frame);
+    next_slot=(pending.slot+1)%PRISM_ACTORS;
+    cancel_frame();aster_ui_lvgl_request_frame();return true;
 }
 static bool load_bg(bool dark){
     unsigned b=bg_front^1u;
@@ -116,33 +187,90 @@ static void on_prev(lv_event_t *e){(void)e;media_control(ASTER_PLAYER_PREVIOUS);
 static void on_next(lv_event_t *e){(void)e;media_control(ASTER_PLAYER_NEXT);}
 static void on_play(lv_event_t *e){(void)e;if(playback_state==ASTER_PLAYER_PLAYING)media_control(ASTER_PLAYER_PAUSE);else if(playback_state==ASTER_PLAYER_PAUSED)media_control(ASTER_PLAYER_RESUME);}
 static void tap(lv_event_t *e){
-    unsigned k=lv_event_get_user_data(e)==&slots[1]?1u:0u;uint64_t now=aster_os_uptime_ms();
-    prism_actor_select(&slots[k].clock,PR_TAP,now);
-    slots[k].tap_until=now+1000u*slots[k].clock.def->clips[PR_TAP].count/slots[k].clock.def->fps;
+    unsigned k=lv_event_get_user_data(e)==&slots[1]?1u:0u;
+    prism_actor_interact(&slots[k].clock,aster_os_uptime_ms());
 }
-static lv_obj_t *button(lv_obj_t *p,const char *text,int x,lv_event_cb_t cb){
-    lv_obj_t *b=lv_button_create(p);if(!b)return NULL;
-    lv_obj_set_size(b,56,38);lv_obj_set_pos(b,x,70);lv_obj_set_style_bg_color(b,lv_color_hex(0x74954c),0);
-    lv_obj_t *l=lab(b,text,0,0,54,16,0xffffff);if(!l)return NULL;
-    lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);lv_obj_center(l);lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,NULL);return l;
+/* Vector line icons, independent of cpfont symbol coverage. */
+static const lv_point_precise_t prev_arrow[]={{16,9},{5,17},{16,25}};
+static const lv_point_precise_t next_arrow[]={{5,9},{16,17},{5,25}};
+static const lv_point_precise_t play_arrow[]={{9,8},{23,17},{9,26},{9,8}};
+static const lv_point_precise_t prev_bar[]={{3,8},{3,26}};
+static const lv_point_precise_t next_bar[]={{23,8},{23,26}};
+static const lv_point_precise_t pause_left[]={{11,8},{11,26}};
+static const lv_point_precise_t pause_right[]={{21,8},{21,26}};
+static lv_obj_t *line_icon(lv_obj_t *parent,const lv_point_precise_t *p,uint32_t count){
+    lv_obj_t *o=lv_line_create(parent);if(!o)return NULL;
+    lv_line_set_points(o,p,count);lv_obj_set_size(o,30,34);lv_obj_center(o);
+    lv_obj_set_style_line_width(o,3,0);lv_obj_set_style_line_rounded(o,true,0);
+    lv_obj_clear_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;
+}
+static bool button(unsigned idx,int x,lv_event_cb_t cb){
+    lv_obj_t *b=lv_button_create(card);if(!b)return false;controls[idx]=b;
+    lv_obj_set_size(b,58,40);lv_obj_set_pos(b,x,112);lv_obj_set_style_pad_all(b,0,0);
+    lv_obj_set_style_radius(b,14,0);lv_obj_set_style_shadow_width(b,0,0);
+    glyphs[idx][0]=line_icon(b,idx==0?prev_arrow:idx==1?play_arrow:next_arrow,idx==1?4:3);
+    glyphs[idx][1]=line_icon(b,idx==0?prev_bar:idx==1?pause_right:next_bar,2);
+    if(!glyphs[idx][0]||!glyphs[idx][1])return false;
+    if(idx==1)lv_obj_add_flag(glyphs[idx][1],LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,NULL);return true;
+}
+static void set_play_icon(bool active){
+    lv_line_set_points(glyphs[1][0],active?pause_left:play_arrow,active?2:4);
+    if(active)lv_obj_remove_flag(glyphs[1][1],LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(glyphs[1][1],LV_OBJ_FLAG_HIDDEN);
+}
+static void color_ui(void){
+    uint32_t fg=night?0xf3f0db:0x36552e,sub=night?0xb8cbd8:0x647e50;
+    lv_obj_set_style_text_color(clock_label,lv_color_hex(fg),0);
+    lv_obj_set_style_text_color(date_label,lv_color_hex(fg),0);
+    lv_obj_set_style_bg_color(card,lv_color_hex(night?0x23374e:0xfff9e5),0);
+    lv_obj_set_style_border_color(card,lv_color_hex(night?0x8da9bb:0xe5e8c6),0);
+    lv_obj_set_style_text_color(track_label,lv_color_hex(fg),0);
+    lv_obj_set_style_text_color(artist_label,lv_color_hex(sub),0);
+    lv_obj_set_style_text_color(elapsed_label,lv_color_hex(sub),0);
+    lv_obj_set_style_text_color(duration_label,lv_color_hex(sub),0);
+    lv_obj_set_style_bg_color(progress,lv_color_hex(night?0x53677a:0xd7dfbd),LV_PART_MAIN);
+    lv_obj_set_style_bg_color(progress,lv_color_hex(night?0xd8dfa4:0x74954c),LV_PART_INDICATOR);
+    for(unsigned k=0;k<3;k++){
+        lv_obj_set_style_bg_color(controls[k],lv_color_hex(night?0x48617a:0x74954c),0);
+        for(unsigned j=0;j<2;j++)lv_obj_set_style_line_color(glyphs[k][j],lv_color_hex(0xffffee),0);
+    }
+}
+static void label_change(lv_obj_t *o,const char *s,unsigned px){
+    if(strcmp(lv_label_get_text(o),s)){aster_ui_font_warm(px,s);lv_label_set_text(o,s);}
 }
 static void update_time(bool *dark){
-    aster_time_info_t t={.size=sizeof(t),.version=1};char s[40];
+    static const char *const weekdays[]={"日","一","二","三","四","五","六"};
+    aster_time_info_t t={.size=sizeof(t),.version=1};char s[48];
     if(!aster_ui_shell_wall_clock(&t)){
-        (void)snprintf(s,sizeof(s),"%02u:%02u",(unsigned)t.hour,(unsigned)t.minute);lv_label_set_text(clock_label,s);
-        (void)snprintf(s,sizeof(s),"%02u/%02u",(unsigned)t.month,(unsigned)t.day);lv_label_set_text(date_label,s);
-        *dark=t.hour<6||t.hour>=18;
+        (void)snprintf(s,sizeof(s),"%02u:%02u",(unsigned)t.hour,(unsigned)t.minute);label_change(clock_label,s,56);
+        (void)snprintf(s,sizeof(s),"%u月%u日  星期%s",(unsigned)t.month,(unsigned)t.day,t.weekday<7?weekdays[t.weekday]:"?");
+        label_change(date_label,s,20);*dark=t.hour<6||t.hour>=18;
     }
+}
+static void fmt_duration(char *out,size_t n,uint32_t ms){
+    uint32_t sec=ms/1000;snprintf(out,n,"%u:%02u",(unsigned)(sec/60),(unsigned)(sec%60));
 }
 static void poll_media(void){
     aster_player_info_t info={.size=sizeof(info),.version=1};
     player_known=aster_player_service_info(&info)==0;
     playback_state=player_known?info.state:ASTER_PLAYER_IDLE;playing=playback_state==ASTER_PLAYER_PLAYING;
-    info.title[sizeof(info.title)-1]=0;
-    const char *s=player_known&&info.title[0]?info.title:"Music";
-    if(strcmp(song,s)){snprintf(song,sizeof(song),"%s",s);aster_ui_font_warm(16,song);lv_label_set_text(track_label,song);}
-    const char *p=playing?"II":">";
-    if(strcmp(lv_label_get_text(play_label),p))lv_label_set_text(play_label,p);
+    info.title[sizeof(info.title)-1]=0;info.artist[sizeof(info.artist)-1]=0;
+    const char *s=player_known&&info.title[0]?info.title:"音乐";
+    const char *a=player_known&&info.artist[0]?info.artist:playback_state==ASTER_PLAYER_OPENING?"正在打开":playback_state==ASTER_PLAYER_ERROR?"播放失败":info.title[0]?"":"尚未播放";
+    if(strcmp(song,s)){snprintf(song,sizeof(song),"%s",s);label_change(track_label,song,20);}
+    if(strcmp(artist,a)){snprintf(artist,sizeof(artist),"%s",a);label_change(artist_label,artist,16);}
+    bool valid=player_known&&info.duration_ms&&(info.mode!=ASTER_PLAYER_BLUETOOTH||(info.flags&ASTER_PLAYER_F_POSITION));
+    uint32_t pos=valid?(info.position_ms>info.duration_ms?info.duration_ms:info.position_ms):0;
+    int value=valid?(int)((uint64_t)pos*1000/info.duration_ms):0;
+    if(lv_bar_get_value(progress)!=value)lv_bar_set_value(progress,value,LV_ANIM_OFF);
+    char t[24];if(valid)fmt_duration(t,sizeof(t),pos);else strcpy(t,"--:--");label_change(elapsed_label,t,14);
+    if(player_known&&info.duration_ms)fmt_duration(t,sizeof(t),info.duration_ms);else strcpy(t,"--:--");label_change(duration_label,t,14);
+    set_play_icon(playing);
+    for(unsigned i=0;i<3;i++){
+        bool enabled=player_known&&(i!=1||playback_state==ASTER_PLAYER_PLAYING||playback_state==ASTER_PLAYER_PAUSED);
+        if(enabled)lv_obj_remove_state(controls[i],LV_STATE_DISABLED);else lv_obj_add_state(controls[i],LV_STATE_DISABLED);
+    }
 }
 static bool fairy_show(void){
     if(ready)return true;
@@ -155,12 +283,10 @@ static bool fairy_show(void){
     root=lv_obj_create(aster_ui_lvgl_screen());if(!root)return false;
     lv_obj_remove_style_all(root);lv_obj_set_size(root,460,460);lv_obj_set_pos(root,0,0);lv_obj_clear_flag(root,LV_OBJ_FLAG_SCROLLABLE);
     bg_obj=lv_image_create(root);if(!bg_obj)return false;
-    clock_label=lab(root,"--:--",30,55,210,48,0x36552e);
-    date_label=lab(root,"--/--",36,122,180,20,0x36552e);
+    clock_label=lab(root,"--:--",28,48,232,56,0x36552e);
+    date_label=lab(root,"--/--",34,125,224,20,0x36552e);
     if(!clock_label||!date_label)return false;
     bool dark=false;update_time(&dark);if(!load_bg(dark))return false;
-    lv_obj_set_style_text_color(clock_label,lv_color_hex(night?0xe6ebcb:0x36552e),0);
-    lv_obj_set_style_text_color(date_label,lv_color_hex(night?0xe6ebcb:0x36552e),0);
     uint64_t now=aster_os_uptime_ms();
     for(unsigned k=0;k<2;k++){
         fairy_slot_t *s=&slots[k];prism_actor_init(&s->clock,&scene.actors[k],now);
@@ -171,19 +297,29 @@ static bool fairy_show(void){
         lv_obj_add_event_cb(s->image,tap,LV_EVENT_CLICKED,s);
         if(!load_actor(k))return false;
     }
-    lv_obj_t *card=lv_obj_create(root);if(!card)return false;
-    lv_obj_remove_style_all(card);lv_obj_set_size(card,226,125);lv_obj_set_pos(card,20,205);
-    lv_obj_set_style_bg_color(card,lv_color_hex(0xfff9e5),0);
-    lv_obj_set_style_bg_opa(card,LV_OPA_90,0);lv_obj_set_style_radius(card,18,0);lv_obj_clear_flag(card,LV_OBJ_FLAG_SCROLLABLE);
-    track_label=lab(card,"Music",15,20,196,16,0x36552e);
-    if(!track_label||!button(card,"|<",17,on_prev)||!(play_label=button(card,">",85,on_play))||!button(card,">|",153,on_next))return false;
-    ready=true;want_show=false;poll_after=day_after=0;next_slot=0;song[0]=0;
+    card=lv_obj_create(root);if(!card)return false;
+    lv_obj_remove_style_all(card);lv_obj_set_size(card,226,164);lv_obj_set_pos(card,20,184);
+    lv_obj_set_style_bg_opa(card,LV_OPA_90,0);lv_obj_set_style_radius(card,18,0);
+    lv_obj_set_style_border_width(card,1,0);lv_obj_clear_flag(card,LV_OBJ_FLAG_SCROLLABLE);
+    track_label=lab(card,"音乐",14,10,196,20,0x36552e);
+    artist_label=lab(card,"尚未播放",14,41,196,16,0x647e50);
+    progress=lv_bar_create(card);
+    elapsed_label=lab(card,"--:--",14,82,94,14,0x647e50);
+    duration_label=lab(card,"--:--",115,82,95,14,0x647e50);
+    if(!track_label||!artist_label||!progress||!elapsed_label||!duration_label)return false;
+    lv_obj_set_pos(progress,14,70);lv_obj_set_size(progress,196,6);lv_bar_set_range(progress,0,1000);
+    lv_obj_set_style_text_align(duration_label,LV_TEXT_ALIGN_RIGHT,0);
+    if(!button(0,14,on_prev)||!button(1,83,on_play)||!button(2,152,on_next))return false;
+    color_ui();song[0]=artist[0]=0;poll_media();
+    ready=true;want_show=false;poll_after=day_after=0;next_slot=0;
     aster_ui_shell_catalog_ack();aster_ui_shell_settings_on_show();aster_ui_shell_volume_discard_pending();return true;
 }
 static void fairy_hide(aster_ui_hide_reason_t why){
     (void)why;
+    cancel_frame();
     if(root){aster_ui_shell_input_prepare_hide();aster_ui_shell_clear_for_hide();}
-    root=bg_obj=clock_label=date_label=track_label=play_label=NULL;ready=want_show=false;
+    root=bg_obj=clock_label=date_label=card=track_label=artist_label=progress=elapsed_label=duration_label=NULL;
+    memset(controls,0,sizeof(controls));memset(glyphs,0,sizeof(glyphs));ready=want_show=false;
     for(unsigned k=0;k<2;k++){drop(&slots[k].buf[0]);drop(&slots[k].buf[1]);memset(&slots[k],0,sizeof(slots[k]));drop(&background[k]);}
     bg_front=0;playing=player_known=false;playback_state=0;cached_bytes=0;
 }
@@ -203,42 +339,34 @@ static void fairy_tick(void){
         if(!fairy_show()){fairy_hide(ASTER_UI_HIDE_REFRESH);aster_ui_shell_theme_report_mount_failure();return;}
     }
     if(!ready)return;
+    if(!aster_ui_shell_storage_mounted()){cancel_frame();aster_ui_shell_theme_report_mount_failure();return;}
     aster_ui_shell_input_poll(fairy_touch,reset_drag);
     uint64_t now=aster_os_uptime_ms();
     aster_launcher_power_tick();
     if(aster_ui_shell_power_is_off()){
+        cancel_frame();
         for(unsigned k=0;k<2;k++)prism_actor_pause(&slots[k].clock,now);
         return;
     }
-    for(unsigned k=0;k<2;k++)prism_actor_resume(&slots[k].clock,now);
+    bool covered=aster_qpanel_is_open()||aster_ui_shell_settings_pages_open();
+    for(unsigned k=0;k<2;k++){if(covered)prism_actor_pause(&slots[k].clock,now);else prism_actor_resume(&slots[k].clock,now);}
     if(aster_ui_fonts_poll())lv_obj_invalidate(aster_ui_lvgl_screen());
     if(now>=poll_after){poll_media();poll_after=now+500;}
     if(now>=day_after){
         bool dark=night;update_time(&dark);day_after=now+1000;
-        /* First slice: avoid a 423 KiB read during playback. Apply on pause
-         * or remount; native async IO is a separate acceptance gate. */
-        if(dark!=night&&!playing&&!aster_qpanel_is_open()){
+        /* Avoid a full background read during playback; apply on pause. */
+        if(dark!=night&&!playing&&!covered){
+            cancel_frame();
             if(!load_bg(dark)){aster_ui_shell_theme_report_mount_failure();return;}
-            lv_obj_set_style_text_color(clock_label,lv_color_hex(night?0xe6ebcb:0x36552e),0);
-            lv_obj_set_style_text_color(date_label,lv_color_hex(night?0xe6ebcb:0x36552e),0);
+            color_ui();
         }
     }
-    for(unsigned k=0;k<2;k++){
-        fairy_slot_t *s=&slots[k];if(now>=s->tap_until){
-            prism_state_t state=playing?PR_MUSIC:night?PR_SLEEP:PR_IDLE;
-            prism_actor_select(&s->clock,state,now);
-        }
-        prism_actor_tick(&s->clock,now);
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        prism_actor_environment(&slots[k].clock,playing,night,now);
+        prism_actor_tick(&slots[k].clock,now);
     }
-    /* At most one bounded frame read per UI tick. Prefer input/visible
-     * updates. While panel is open, leave sprites cached. */
-    if(!aster_qpanel_is_open())for(unsigned i=0;i<2;i++){
-        unsigned k=(next_slot+i)%2;fairy_slot_t *s=&slots[k];
-        if(s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame){
-            if(!load_actor(k)){aster_ui_shell_theme_report_mount_failure();return;}
-            next_slot=(k+1)%2;aster_ui_lvgl_request_frame();break;
-        }
-    }
+    if(covered)cancel_frame();
+    else if(!pump_frame()){aster_ui_shell_theme_report_mount_failure();return;}
     aster_ui_shell_catalog_ack();aster_ui_shell_settings_flush_brightness();aster_ui_shell_volume_flush();
     aster_ui_shell_settings_tick();if(!aster_ui_shell_power_is_off())aster_ui_lvgl_pump();
 }

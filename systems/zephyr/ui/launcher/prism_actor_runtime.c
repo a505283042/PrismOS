@@ -23,6 +23,18 @@ bool prism_actor_select(prism_actor_t *a,prism_state_t s,uint64_t now){
     if((unsigned)s>=PRISM_STATES||s==a->state)return false;
     a->state=s;a->frame=0;a->epoch=now;if(a->paused)a->pause_at=now;return true;
 }
+void prism_actor_interact(prism_actor_t *a,uint64_t now){
+    a->state=PR_TAP;a->frame=0;a->epoch=now;
+    if(a->paused)a->pause_at=now;
+    const uint64_t ms=((uint64_t)a->def->clips[PR_TAP].count*1000+a->def->fps-1)/a->def->fps;
+    a->tap_until=now+ms;
+}
+void prism_actor_environment(prism_actor_t *a,bool playing,bool night,uint64_t now){
+    if(a->paused)return;
+    if(a->tap_until&&now<a->tap_until)return;
+    a->tap_until=0;
+    prism_actor_select(a,playing?PR_MUSIC:night?PR_SLEEP:PR_IDLE,now);
+}
 bool prism_actor_tick(prism_actor_t *a,uint64_t now){
     if(a->paused||now<a->epoch)return false;
     uint64_t ms=now-a->epoch,n=a->def->clips[a->state].count,fps=a->def->fps;
@@ -31,7 +43,7 @@ bool prism_actor_tick(prism_actor_t *a,uint64_t now){
     a->frame=f;return true;
 }
 void prism_actor_pause(prism_actor_t *a,uint64_t now){if(!a->paused){prism_actor_tick(a,now);a->pause_at=now;a->paused=true;}}
-void prism_actor_resume(prism_actor_t *a,uint64_t now){if(a->paused&&now>=a->pause_at){a->epoch+=now-a->pause_at;a->paused=false;}}
+void prism_actor_resume(prism_actor_t *a,uint64_t now){if(a->paused&&now>=a->pause_at){uint64_t delta=now-a->pause_at;a->epoch+=delta;if(a->tap_until)a->tap_until+=delta;a->paused=false;}}
 uint32_t prism_actor_max_bytes(const prism_actor_def_t *d){
     uint32_t max=0;
     for(unsigned i=0;i<PRISM_STATES;i++){uint32_t n=(uint32_t)d->clips[i].w*d->clips[i].h*3;if(n>max)max=n;}

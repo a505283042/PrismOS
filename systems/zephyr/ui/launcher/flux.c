@@ -1968,7 +1968,12 @@ static void flux_pump_idle(void)
         if (r)
             notify("当前无法执行，请稍后再试。");
     } else if (a == ACT_THEME) {
-        aster_ui_shell_theme_request_next();
+#if defined(PRISM_FAIRY_EXPERIMENT)
+        if(aster_ui_lvgl_layout_width()==460&&aster_ui_lvgl_layout_height()==460)
+            aster_qpanel_open(ASTER_QPANEL_OVER_LAUNCHER);
+        else
+#endif
+            aster_ui_shell_theme_request_next();
     } else if (a == ACT_QUIET) {
         /* Mute FLUX interaction sounds only. Never touch the shared codec
          * volume or pause/mute a media session still running after APP exit. */
@@ -2104,3 +2109,4 @@ const aster_ui_theme_t aster_ui_theme_flux = {
     .can_switch = flux_can_switch, .palette = palette,
     .art_stats = flux_art_stats, .power_error = flux_power_error,
 };
+
