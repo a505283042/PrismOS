@@ -26,7 +26,23 @@ typedef struct {
     bool paused[PRISM_ACTORS];
     /* Failed operations also count; read_lock excludes file_read itself. */
     prism_fairy_latency_t mount,background,open,read_lock,read_io,close;
+    /* Exact partition of open, including the original size/type guard.
+     * open_io counts only actual file_open attempts; all other subphases
+     * count every preparation attempt, including failed stat/validation. */
+    prism_fairy_latency_t open_lock,open_stat,open_check,open_io,open_unlock;
 
 } prism_fairy_diag_t;
+/* Call after unlocking; no counter updates inside the file critical section.
+ * The boundaries are sampled consecutively; failed validation skips open_io. */
+static inline void prism_fairy_open_record(prism_fairy_diag_t *d,
+    uint32_t begin,uint32_t locked,uint32_t stated,uint32_t checked,
+    uint32_t opened,uint32_t end,bool attempted){
+    prism_fairy_latency_record(&d->open,begin,end);
+    prism_fairy_latency_record(&d->open_lock,begin,locked);
+    prism_fairy_latency_record(&d->open_stat,locked,stated);
+    prism_fairy_latency_record(&d->open_check,stated,checked);
+    if(attempted)prism_fairy_latency_record(&d->open_io,checked,opened);
+    prism_fairy_latency_record(&d->open_unlock,opened,end);
+}
 void prism_fairy_diag(prism_fairy_diag_t *out);
 #endif

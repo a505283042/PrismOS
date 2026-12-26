@@ -725,7 +725,7 @@ static void fairy_stats_poll(void)
     if (aster_idf_lcd_pipe_status)
         aster_idf_lcd_pipe_status(&pipe_requested, &pipe_enabled, &pipe_fault);
     uint64_t capture_us = esp_timer_get_time() - now;
-    printf("FAIRY BASELINE begin schema=1 uptime_us=%llu capture_us=%llu\n",
+    printf("FAIRY BASELINE begin schema=2 uptime_us=%llu capture_us=%llu\n",
            (unsigned long long)now, (unsigned long long)capture_us);
     printf("FAIRY THEME active=%s ready=%u night=%u playing=%u pending=%u app=%u fault=%u "
            "off=%u switches=%lu failures=%lu rollbacks=%lu\n",
@@ -747,6 +747,11 @@ static void fairy_stats_poll(void)
     fairy_latency_print("mount", &d.mount);
     fairy_latency_print("background", &d.background);
     fairy_latency_print("open", &d.open);
+    fairy_latency_print("open_lock", &d.open_lock);
+    fairy_latency_print("open_stat", &d.open_stat);
+    fairy_latency_print("open_check", &d.open_check);
+    fairy_latency_print("open_io", &d.open_io);
+    fairy_latency_print("open_unlock", &d.open_unlock);
     fairy_latency_print("read_lock", &d.read_lock);
     fairy_latency_print("read_io", &d.read_io);
     fairy_latency_print("close", &d.close);

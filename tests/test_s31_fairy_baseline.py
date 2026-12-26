@@ -13,10 +13,10 @@ baseline = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(baseline)
 
 
-def records(t=1000000, frames=10, theme="fairy", broken=False):
-    lines=[f"aster:~$ FAIRY BASELINE begin schema=1 uptime_us={t} capture_us=100"]
+def records(t=1000000, frames=10, theme="fairy", broken=False, schema=1):
+    lines=[f"aster:~$ FAIRY BASELINE begin schema={schema} uptime_us={t} capture_us=100"]
     for kind, keys in baseline.KEYS.items():
-        for index in (range(2) if kind=="ACTOR" else baseline.PHASES if kind=="LATENCY" else (None,)):
+        for index in (range(2) if kind=="ACTOR" else baseline.SCHEMA_PHASES[schema] if kind=="LATENCY" else (None,)):
             d=dict.fromkeys(keys.split(),0)
             if kind=="THEME":
                 d.update(active=theme,ready=int(theme=="fairy"))
@@ -29,7 +29,7 @@ def records(t=1000000, frames=10, theme="fairy", broken=False):
             elif kind=="ACTOR":
                 d.update(slot=index,presented=frames)
             elif kind=="LATENCY":
-                d.update(phase=index,count=frames,total_us=frames*100,max_us=200)
+                d.update(phase=index,count=frames,total_us=frames*(20 if index in baseline.OPEN_PHASES else 100),max_us=200)
             elif kind=="PLAYER":
                 d.update(state=2,rate=96000)
             elif kind=="PREFETCH":
@@ -72,6 +72,31 @@ class Baseline(unittest.TestCase):
         self.assertTrue(any("unexpected theme" in x for x in r["findings"]))
         self.assertTrue(any("sample rate" in x for x in r["findings"]))
 
+    def test_split_schema(self):
+        args=argparse.Namespace(label="split",expect_theme="fairy",expect_rate=96000,require_split=True)
+        def report(lines):
+            p=baseline.Parser()
+            samples=[s for line in lines if (s:=p.feed(line)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=records(schema=2)
+        second=records(3000000,30,schema=2)
+        r=report(first+second)
+        self.assertEqual(r["result"],"CAPTURED")
+        b=r["open_breakdown"]
+        self.assertEqual(b["attempts"],20)
+        self.assertEqual(b["file_open_attempts"],20)
+        self.assertEqual(b["total_us"],2000)
+        self.assertAlmostEqual(b["busy_percent"],0.1)
+        self.assertEqual(b["phases"]["open_stat"]["avg_us"],20)
+        self.assertEqual(b["phases"]["open_stat"]["share_percent"],20)
+        for lines in (records()+records(3000000,30), records()+second,
+                      first+[l for l in second if "phase=open_stat " not in l],
+                      first+[l.replace("total_us=600","total_us=601") if "phase=open_stat " in l else l for l in second],
+                      first+[l.replace("count=30","count=29") if "phase=open_lock " in l else l for l in second]):
+            r=report(lines)
+            self.assertEqual(r["result"],"REVIEW")
+            self.assertIsNone(r["open_breakdown"])
+
     def test_timing_wrap(self):
         cc=shutil.which("cc")
         if not cc:
@@ -85,6 +110,13 @@ int main(void) {
     prism_fairy_latency_record(&x, UINT32_MAX-9u, 10);
     prism_fairy_latency_record(&x, 100, 130);
     assert(x.count==2 && x.total_us==50 && x.max_us==30);
+    prism_fairy_diag_t d={0};
+    prism_fairy_open_record(&d,UINT32_MAX-9u,UINT32_MAX-4u,2,3,8,10,true);
+    prism_fairy_open_record(&d,100,101,110,111,111,112,false);
+    assert(d.open.count==2 && d.open.total_us==32);
+    assert(d.open_lock.total_us==6 && d.open_stat.total_us==16);
+    assert(d.open_check.total_us==2 && d.open_io.total_us==5);
+    assert(d.open_io.count==1 && d.open_unlock.total_us==3);
     return 0;
 }
 ''')

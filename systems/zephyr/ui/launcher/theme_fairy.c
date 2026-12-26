@@ -119,9 +119,19 @@ static bool start_frame(unsigned k){
     aster_os_entry_t st={0};
     uint32_t begin=aster_os_cycle_us();
     aster_service_files_lock();
-    bool ok=!aster_os_stat(path,&st)&&st.type==ASTER_OS_FILE&&st.size==size&&!aster_os_file_open(&pending.file,path,ASTER_OS_READ);
+    uint32_t locked=aster_os_cycle_us();
+    int stat_result=aster_os_stat(path,&st);
+    uint32_t stated=aster_os_cycle_us();
+    bool valid=!stat_result&&st.type==ASTER_OS_FILE&&st.size==size;
+    uint32_t checked=aster_os_cycle_us(),opened=checked;
+    bool ok=false;
+    if(valid){
+        ok=!aster_os_file_open(&pending.file,path,ASTER_OS_READ);
+        opened=aster_os_cycle_us();
+    }
     aster_service_files_unlock();
-    prism_fairy_latency_record(&counters.open,begin,aster_os_cycle_us());
+    uint32_t end=aster_os_cycle_us();
+    prism_fairy_open_record(&counters,begin,locked,stated,checked,opened,end,valid);
     if(!ok)return false;
     pending.open=true;pending.slot=k;pending.back=b;pending.state=s->clock.state;pending.frame=s->clock.frame;pending.size=size;
     return true;

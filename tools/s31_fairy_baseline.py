@@ -19,6 +19,8 @@ KEYS = {
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
 PHASES = ("mount", "background", "open", "read_lock", "read_io", "close")
+OPEN_PHASES = ("open_lock", "open_stat", "open_check", "open_io", "open_unlock")
+SCHEMA_PHASES = {1: PHASES, 2: PHASES + OPEN_PHASES}
 
 
 def fields(line):
@@ -45,7 +47,7 @@ class Parser:
                 if self.current is not None:
                     self.invalid += 1
                 header = fields(line)
-                if header.get("schema") != 1 or not isinstance(header.get("uptime_us"), int):
+                if header.get("schema") not in SCHEMA_PHASES or not isinstance(header.get("uptime_us"), int):
                     raise ValueError("Unknown schema or timestamp")
                 self.current = {"header": header, "ACTOR": {}, "LATENCY": {}}
                 return None
@@ -56,7 +58,7 @@ class Parser:
                 self.current = None
                 if fields(line).get("uptime_us") != cur["header"]["uptime_us"]:
                     raise ValueError("Snapshot timestamp mismatch")
-                if set(cur["ACTOR"]) != {"0", "1"} or set(cur["LATENCY"]) != set(PHASES):
+                if set(cur["ACTOR"]) != {"0", "1"} or set(cur["LATENCY"]) != set(SCHEMA_PHASES[cur["header"]["schema"]]):
                     raise ValueError("Incomplete actor/latency records")
                 if not set(KEYS).issubset(cur):
                     raise ValueError("Incomplete snapshot")
@@ -93,6 +95,15 @@ def delta32(a, b):
 def summarize(samples, invalid, args):
     findings = []
     intervals = []
+    schemas = {s["header"]["schema"] for s in samples}
+    split = schemas == {2}
+    if len(schemas)>1:
+        findings.append("snapshot schema changed; do not compare mixed firmware")
+    if getattr(args,"require_split",False) and not split:
+        findings.append("schema 2 split-open diagnostics required")
+    split_totals = {phase: {"count": 0, "total_us": 0} for phase in ("open",)+OPEN_PHASES}
+    split_seconds = 0.0
+    split_valid = split
     for i, s in enumerate(samples):
         th, bm, stream, player, pre = (s[k] for k in ("THEME", "BITMAP", "STREAM", "PLAYER", "PREFETCH"))
         prefix = f"sample {i+1}: "
@@ -120,6 +131,7 @@ def summarize(samples, invalid, args):
         elapsed = (b["header"]["uptime_us"] - a["header"]["uptime_us"]) / 1e6
         if elapsed <= 0:
             findings.append("device uptime reset or duplicate timestamp; interval skipped")
+            split_valid=False
             continue
         r = {"seconds": elapsed}
         for k in ("failures", "rollbacks"):
@@ -129,11 +141,32 @@ def summarize(samples, invalid, args):
             findings.append("Fairy errors increased")
         r["actor_present_fps"] = [delta32(a["ACTOR"][str(k)]["presented"], b["ACTOR"][str(k)]["presented"])/elapsed for k in range(2)]
         r["stream_bytes_per_s"] = delta32(a["STREAM"]["read_bytes"], b["STREAM"]["read_bytes"])/elapsed
-        for phase in PHASES:
+        if a["header"]["schema"] != b["header"]["schema"]:
+            findings.append("snapshot schema changed; interval skipped")
+            continue
+        phase_deltas = {}
+        for phase in SCHEMA_PHASES[a["header"]["schema"]]:
             x,y=a["LATENCY"][phase],b["LATENCY"][phase]
             n=delta32(x["count"],y["count"])
             total=y["total_us"]-x["total_us"]
+            phase_deltas[phase] = {"count": n, "total_us": total}
             r[phase+"_avg_us"]=total/n if n and total>=0 else None
+        if split:
+            overall=phase_deltas["open"]
+            sub={p: phase_deltas[p] for p in OPEN_PHASES}
+            counts_ok=all(v["count"]==overall["count"] for p,v in sub.items() if p!="open_io")
+            counts_ok=counts_ok and sub["open_io"]["count"]<=overall["count"]
+            sum_ok=(overall["total_us"]==sum(v["total_us"] for v in sub.values())
+                    and all(v["total_us"]>=0 and (v["count"] or not v["total_us"]) for v in (overall,*sub.values())))
+            r["open_split_us"]={p:v["total_us"] for p,v in sub.items()}
+            if not counts_ok or not sum_ok:
+                split_valid=False
+                findings.append("open split counters inconsistent; breakdown withheld")
+            else:
+                split_seconds+=elapsed
+                for p in split_totals:
+                    for key in ("count","total_us"):
+                        split_totals[p][key]+=phase_deltas[p][key]
         if a["UI"]["epoch_us"] == b["UI"]["epoch_us"]:
             x,y=a["UI"],b["UI"]
             frames=delta32(x["frames"],y["frames"])
@@ -146,7 +179,19 @@ def summarize(samples, invalid, args):
             findings.append("UI perf epoch changed; UI interval omitted")
         intervals.append(r)
     active = [s["PREFETCH"] for s in samples if s["PREFETCH"]["valid"] and s["PREFETCH"]["active"] and s["PREFETCH"]["capacity"] and not s["PREFETCH"]["eof"]]
-    return {"schema": 1, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+    breakdown=None
+    if split_valid and len(samples)>=2 and split_seconds>0:
+        total=split_totals["open"]["total_us"]
+        breakdown={"seconds": split_seconds,"attempts":split_totals["open"]["count"],
+                   "file_open_attempts":split_totals["open_io"]["count"],
+                   "total_us":total,
+                   "busy_percent":100*total/(split_seconds*1e6),
+                   "phases":{p:{**v,"avg_us":v["total_us"]/v["count"] if v["count"] else None,
+                               "share_percent":100*v["total_us"]/total if total else None}
+                             for p,v in split_totals.items() if p!="open"}}
+        if getattr(args,"require_split",False) and args.expect_theme=="fairy" and not breakdown["attempts"]:
+            findings.append("no frame-open attempts during Fairy capture")
+    return {"schema": 1, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -214,6 +259,7 @@ def main():
     expected=p.add_mutually_exclusive_group()
     expected.add_argument("--expect-rate",type=int)
     expected.add_argument("--expect-idle",action="store_true")
+    p.add_argument("--require-split",action="store_true",help="Require schema 2 and consistent open-phase data")
     p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed FLAC prefetch in every sample")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
