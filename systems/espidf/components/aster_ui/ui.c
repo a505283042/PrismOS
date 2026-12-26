@@ -25,6 +25,9 @@
 #include "render_workers.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
 #include "stage_c_bench.h"
+#if defined(CONFIG_ASTER_S31_MEMORY_PROFILER)
+#include "prism_memory_profiler.h"
+#endif
 #include "aster_player_service.h"
 /* Optional board-owned profiler. The generic UI component never touches
  * LCD registers or assumes an S31 driver on other IDF targets. */
@@ -176,6 +179,10 @@ static void perf_event(lv_event_t *event)
 
 int aster_idf_ui_command(int argc, char **argv)
 {
+#if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_MEMORY_PROFILER)
+    if (argc >= 3 && !strcmp(argv[2], "memory"))
+        return prism_memory_profiler_command(argc - 3, argv + 3);
+#endif
 #if defined(PRISM_S31_BASELINE)
     if (argc == 4 && !strcmp(argv[2], "fairy") && !strcmp(argv[3], "stats")) {
         bool empty = false;

@@ -57,3 +57,8 @@ if(CONFIG_IDF_TARGET_ESP32S31)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE PRISM_AUDIO_PRIORITY_LOAD=1)
     endif()
 endif()
+
+# Demand-driven diagnostics; independent of the Fairy experiment.
+if(CONFIG_IDF_TARGET_ESP32S31 AND CONFIG_ASTER_S31_MEMORY_PROFILER)
+    target_sources(${COMPONENT_LIB} PRIVATE "prism_memory_profiler.c")
+endif()

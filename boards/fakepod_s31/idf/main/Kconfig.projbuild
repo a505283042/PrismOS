@@ -62,3 +62,12 @@ config ASTER_P4_DUAL_CORE_RENDER
     help
         CPU1 owns LVGL and VM. CPU0 processes disjoint, cache-aligned rows
         of each ribbon. All jobs join before the next draw or cache release.
+
+config ASTER_S31_MEMORY_PROFILER
+    bool "Enable on-demand PrismOS memory profiler"
+    default y
+    select FREERTOS_USE_TRACE_FACILITY
+    help
+        Enable heap and task stack diagnostics from the existing console.
+        No periodic sampling or additional task is created. Task enumeration
+        is diagnostic-only; it can temporarily delay real-time scheduling.
