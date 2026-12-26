@@ -6,8 +6,8 @@
     {
       "id": "prism-sdk",
       "repository": "a505283042/prism-sdk",
-      "branch": "work/p1-3-3-0e-cross-repo-binding",
-      "revision": "7cccd186b7ee0f3ee6c201c6414ae43af8fcf39d",
+      "branch": "work/p1-4-2d11-unified-scene-runtime",
+      "revision": "ba6d0159096c73d5ed1970415229a4e4670ddcaf",
       "path": "../prism-sdk",
       "role": "SDK headers, ABI contract import, build, AOT and deployment tools"
     },
@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2d11-unified-scene-runtime",
-      "revision": "574e3f74464fc7b2c94163079de10ca3b7373673",
+      "revision": "b744769d56ddfa702b07ec0ec4f8262d169cda91",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -61,7 +61,7 @@
     "api_file": "contract/api.json",
     "api_sha256": "cdbba924f57f4dce748cc7b8831839109c0ef2855f3882c4e1702a76dc8e9a4d",
     "system_header_sha256": "64c4c3fd4b1362adb9c37793c097e0d80f5434365bc7cfa928ba13b45c838b16",
-    "sdk_lock_sha256": "7239268c700f5a15bda9075a068b86b93972e0c6a386f33f700b7e9a8bc82c94"
+    "sdk_lock_sha256": "fe278ebe6f558eace589fbfe3c84ea452211011a05495f213b3fed6f82e6c26b"
   },
   "policy": {
     "dependency_resolution": "exact-commit",
@@ -74,7 +74,7 @@
   "firmware_source": {
     "repository": "a505283042/PrismOS",
     "branch": "work/p1-4-2d11-unified-scene-runtime",
-    "revision": "d5a2104f61ed35490ece9d7895348cfbdd0c56e3",
+    "revision": "a9e0370d742b67256ed577e0f2b9f37907a09200",
     "policy": "source-exact-metadata-only-descendants"
   }
 }

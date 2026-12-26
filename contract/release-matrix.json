@@ -2,13 +2,13 @@
   "schema": 1,
   "sdk": {
     "repository": "a505283042/prism-sdk",
-    "branch": "work/p1-3-3-0e-cross-repo-binding",
-    "revision": "7cccd186b7ee0f3ee6c201c6414ae43af8fcf39d"
+    "branch": "work/p1-4-2d11-unified-scene-runtime",
+    "revision": "ba6d0159096c73d5ed1970415229a4e4670ddcaf"
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
     "branch": "work/p1-4-2d11-unified-scene-runtime",
-    "revision": "574e3f74464fc7b2c94163079de10ca3b7373673"
+    "revision": "b744769d56ddfa702b07ec0ec4f8262d169cda91"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
