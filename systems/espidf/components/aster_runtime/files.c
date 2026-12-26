@@ -8,6 +8,20 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+
+/* Directory paths and entries are CPU metadata, not SD DMA buffers. */
+#if defined(ESP_PLATFORM) && !defined(ASTER_IDF_HOST_TEST)
+#include "sdkconfig.h"
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && CONFIG_IDF_TARGET_ESP32S31 && \
+    defined(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+#include "esp_attr.h"
+#define ASTER_APP_DIR_RAM EXT_RAM_BSS_ATTR
+#endif
+#endif
+#ifndef ASTER_APP_DIR_RAM
+#define ASTER_APP_DIR_RAM
+#endif
+
 static char app_id[64];
 static uint32_t permissions, serial;
 
@@ -32,7 +46,8 @@ static struct {
     bool pending;
     struct fs_dir_t dir;
     struct fs_dirent entry;
-} dirs[4];
+} dirs[4] ASTER_APP_DIR_RAM;
+#undef ASTER_APP_DIR_RAM
 
 static void *guest(wasm_exec_env_t env, uint32_t off, uint32_t len)
 {

@@ -25,15 +25,27 @@
 /* The scanline nodes and tile coverage are CPU-only scratch. Put them in the
  * board's PSRAM BSS pool so DMA-capable internal DRAM stays available to the
  * display and audio paths. Keep the host preview on ordinary host BSS. */
-#if defined(__ZEPHYR__)
+#if defined(ESP_PLATFORM) && !defined(ASTER_IDF_HOST_TEST)
+#include "sdkconfig.h"
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && CONFIG_IDF_TARGET_ESP32S31 && \
+    defined(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+#include "esp_attr.h"
+#define PP_WORK_BUFFER_ATTR EXT_RAM_BSS_ATTR __attribute__((aligned(32)))
+#define PP_ARENA_BUFFER_ATTR EXT_RAM_BSS_ATTR __attribute__((aligned(8)))
+#endif
+#elif defined(__ZEPHYR__)
 #define PP_WORK_BUFFER_ATTR __attribute__((section(".ext_ram.bss.pp_gfx_work"), aligned(32)))
+#endif
+#ifndef PP_ARENA_BUFFER_ATTR
+#define PP_ARENA_BUFFER_ATTR __attribute__((aligned(8)))
 #endif
 
 /* ---------------- arena (must precede PP_IMPLEMENTATION) ---------------- */
 
 #define PP_ARENA_BYTES 2048u
 
-static uint8_t s_arena_buf[PP_ARENA_BYTES] __attribute__((aligned(8)));
+static uint8_t s_arena_buf[PP_ARENA_BYTES] PP_ARENA_BUFFER_ATTR;
+#undef PP_ARENA_BUFFER_ATTR
 static uint32_t s_arena_used;
 
 static void *pp_alloc_hook(size_t size)

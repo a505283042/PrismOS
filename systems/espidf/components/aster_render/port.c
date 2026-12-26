@@ -98,19 +98,32 @@ int fs_stat(const char *path, struct fs_dirent *entry)
     return 0;
 }
 
+/* Small metadata reads/writes should not reserve a full 4 KiB DMA bounce.
+ * Keep the original 4 KiB chunk for bulk I/O. Clamp before rounding, so
+ * even a SIZE_MAX request cannot overflow. */
+static size_t dma_bounce_capacity(size_t size)
+{
+    if (size >= 4096)
+        return 4096;
+    return (size + 511u) & ~(size_t)511u;
+}
+
 int aster_fs_read_safe(struct fs_file_t *f, void *dst, size_t size)
 {
     if (!f->file)
         return -EBADF;
+    if (!size)
+        return ferror(f->file) ? -EIO : 0;
     /* FAT/SD DMA never sees a PSRAM destination. */
-    uint8_t *bounce = heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    const size_t capacity = dma_bounce_capacity(size);
+    uint8_t *bounce = heap_caps_malloc(capacity, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (!bounce)
         return -ENOMEM;
     size_t done = 0;
     while (done < size) {
         size_t chunk = size - done;
-        if (chunk > 4096)
-            chunk = 4096;
+        if (chunk > capacity)
+            chunk = capacity;
         size_t n = fread(bounce, 1, chunk, f->file);
         memcpy((uint8_t *)dst + done, bounce, n);
         done += n;
@@ -188,15 +201,20 @@ int fs_sync(struct fs_file_t *f)
 
 int aster_fs_write_safe(struct fs_file_t *f, const void *data, size_t size)
 {
-    uint8_t *bounce = heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!size)
+        return 0;
+    if (!f->file)
+        return -EBADF;
+    const size_t capacity = dma_bounce_capacity(size);
+    uint8_t *bounce = heap_caps_malloc(capacity, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (!bounce)
         return -ENOMEM;
     size_t done = 0;
     int error = 0;
     while (done < size) {
         size_t n = size - done;
-        if (n > 4096)
-            n = 4096;
+        if (n > capacity)
+            n = capacity;
         memcpy(bounce, (const uint8_t *)data + done, n);
         int wrote = fs_write(f, bounce, n);
         if (wrote < 0) {
