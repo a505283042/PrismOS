@@ -8,6 +8,7 @@
  * join the producer before freeing buffers. No hard task deletion.
  */
 #include "aster_audio_prefetch.h"
+#include "prism_dma_planner.h"
 #include "aster_os.h"
 
 #include <errno.h>
@@ -133,14 +134,18 @@ aster_audio_prefetch_t *aster_audio_prefetch_start(const char *path,
     if (!path || !*path || start_offset > file_length || file_length > INT64_MAX ||
         atomic_exchange(&window_owned, true))
         return NULL;
+    PRISM_DMA_POINT("prefetch_begin", 0, 0);
     aster_audio_prefetch_t *p = aster_os_alloc_external(sizeof(*p));
     if (!p) {
+        PRISM_DMA_POINT("prefetch_alloc_failed", -ENOMEM, sizeof(*p));
         atomic_store(&window_owned, false);
         return NULL;
     }
     memset(p, 0, sizeof(*p));
     p->ring = aster_os_alloc_external(AUDIO_PREFETCH_RING_BYTES);
     p->scratch = aster_os_alloc_external(AUDIO_PREFETCH_READ_BYTES);
+    PRISM_DMA_POINT("prefetch_buffers_after", (!p->ring || !p->scratch) ? -ENOMEM : 0,
+                    AUDIO_PREFETCH_RING_BYTES + AUDIO_PREFETCH_READ_BYTES);
     p->offset = start_offset;
     p->file_length = file_length;
     if (!p->ring || !p->scratch || aster_os_mutex_create(&p->lock))
@@ -155,7 +160,10 @@ aster_audio_prefetch_t *aster_audio_prefetch_start(const char *path,
     atomic_store(&window_active, true);
     const aster_os_task_config_t config = {
         .name = "hifi_preload", .stack_bytes = 4096, .priority = 19, .core = -1};
-    if (aster_os_task_start(&p->worker, &config, producer, p))
+    PRISM_DMA_POINT("prefetch_task_before", 0, config.stack_bytes);
+    int rc = aster_os_task_start(&p->worker, &config, producer, p);
+    PRISM_DMA_POINT("prefetch_task_after", rc, config.stack_bytes);
+    if (rc)
         goto fail;
     return p;
 
@@ -169,6 +177,7 @@ fail:
     aster_os_free_external(p->ring);
     aster_os_free_external(p);
     atomic_store(&window_owned, false);
+    PRISM_DMA_POINT("prefetch_fail_cleaned", -EIO, 0);
     return NULL;
 }
 
@@ -229,12 +238,14 @@ void aster_audio_prefetch_stop(aster_audio_prefetch_t *p)
 {
     if (!p)
         return;
+    PRISM_DMA_POINT("prefetch_release_before", 0, 0);
     atomic_store(&p->stopping, true);
     if (p->worker.handle) {
         /* Never delete a task while it might own an SDMMC/FatFs handle.
          * If the OS unexpectedly cannot join, retain the buffers/handle
          * rather than freeing memory the producer might still reference. */
         int joined = aster_os_task_join(&p->worker, ASTER_OS_WAIT_FOREVER);
+        PRISM_DMA_POINT("prefetch_task_joined", joined, 0);
         if (joined) {
             atomic_store(&window_active, false);
             return; /* Fail closed: intentionally retain resources. */
@@ -248,6 +259,7 @@ void aster_audio_prefetch_stop(aster_audio_prefetch_t *p)
     aster_os_free_external(p->ring);
     aster_os_free_external(p);
     atomic_store(&window_owned, false);
+    PRISM_DMA_POINT("prefetch_release_after", 0, 0);
 }
 
 bool aster_audio_prefetch_window(aster_audio_prefetch_window_t *out)

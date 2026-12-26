@@ -15,6 +15,7 @@
 #include "aster_audio_output.h"
 #include "aster_audio_declick.h"
 #include "aster_s31_i2s_profile.h"
+#include "prism_dma_planner.h"
 #include "freertos/semphr.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -342,13 +343,17 @@ bool aster_idf_audio_available(void)
 
 static void shutdown(void)
 {
+    if (native_profile.rate) PRISM_DMA_POINT("i2s_shutdown_before", 0, native_profile.dma_bytes);
     if (tx_on)
         i2s_channel_disable(tx);
     if (rx_on)
         i2s_channel_disable(rx);
     tx_on = rx_on = false;
-    if (tx)
-        i2s_del_channel(tx);
+    if (tx) {
+        esp_err_t deleted = i2s_del_channel(tx);
+        if (native_profile.rate) PRISM_DMA_POINT("i2s_tx_deleted", deleted, native_profile.dma_bytes);
+        (void)deleted;
+    }
     if (rx)
         i2s_del_channel(rx);
     tx = rx = NULL;
@@ -357,6 +362,7 @@ static void shutdown(void)
     converted_capacity = 0;
     have_previous = false;
     native_preroll_frames = 0;
+    if (native_profile.rate) PRISM_DMA_POINT("i2s_shutdown_after", 0, native_profile.dma_bytes);
     native_profile = (aster_s31_i2s_profile_t){0};
 #ifdef ASTER_S31_HIRES_PROFILE
     atomic_store(&native_profile_rate, 0);
@@ -656,6 +662,7 @@ static int native_caps(void *ctx, aster_audio_output_caps_t *out)
 static int native_open(void *ctx, const aster_audio_format_t *format)
 {
     (void)ctx;
+    PRISM_DMA_POINT("i2s_open_before", 0, format->rate);
     if (!lock_hardware())
         return -ENODEV;
     int r = 0;
@@ -693,6 +700,7 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
             converted = heap_caps_malloc(converted_capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (!converted)
                 r = -ENOMEM;
+            PRISM_DMA_POINT("i2s_convert_after", r, converted_capacity);
         }
         if (!r) {
 #ifdef ASTER_S31_HIRES_PROFILE
@@ -706,7 +714,9 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
             channel.dma_desc_num = native_profile.dma_desc;
             channel.dma_frame_num = native_profile.dma_frames;
             channel.auto_clear_after_cb = true;
+            PRISM_DMA_POINT("i2s_channel_before", 0, native_profile.dma_bytes);
             esp_err_t status = i2s_new_channel(&channel, &tx, NULL);
+            PRISM_DMA_POINT("i2s_channel_after", status, native_profile.dma_bytes);
             i2s_std_config_t standard = {.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(format->rate),
                                          .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
                                              I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
@@ -725,8 +735,11 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
             if (format->rate >= 88200 && standard.clk_cfg.clk_src == I2S_CLK_SRC_DEFAULT)
                 standard.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_128;
 #endif
-            if (status == ESP_OK)
+            if (status == ESP_OK) {
+                PRISM_DMA_POINT("i2s_std_before", 0, native_profile.dma_bytes);
                 status = i2s_channel_init_std_mode(tx, &standard);
+                PRISM_DMA_POINT("i2s_std_after", status, native_profile.dma_bytes);
+            }
             r = error(status);
         }
         if (!r)
@@ -749,6 +762,7 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
         }
     }
     unlock_hardware();
+    PRISM_DMA_POINT("i2s_open_after", r, format->rate);
     return r;
 }
 

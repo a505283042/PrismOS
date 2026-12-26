@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "aster_media.h"
+#include "prism_dma_planner.h"
 #include "aster_audio_qos.h"
 #include "aster_audio_decoder.h"
 #include "aster_audio_output.h"
@@ -138,13 +139,18 @@ static void pcm_join(pcm_pipeline_t *p)
 {
     if (!p->enabled) return;
     atomic_store(&p->halt, true);
-    while (p->task.handle && aster_os_task_join(&p->task, ASTER_OS_WAIT_FOREVER))
-        aster_os_sleep_ms(1);
+    if (p->task.handle) {
+        PRISM_DMA_POINT("pcm_join_before", 0, 0);
+        while (p->task.handle && aster_os_task_join(&p->task, ASTER_OS_WAIT_FOREVER))
+            aster_os_sleep_ms(1);
+        PRISM_DMA_POINT("pcm_join_after", 0, 0);
+    }
     p->waiting = false;
 }
 
 static void pcm_release(pcm_pipeline_t *p)
 {
+    PRISM_DMA_POINT("pcm_release_before", 0, 0);
     pcm_join(p);
     aster_os_free_external(p->data);
     aster_os_free_external(p->scratch);
@@ -156,14 +162,17 @@ static void pcm_release(pcm_pipeline_t *p)
     take();
     status.pcm_active = status.pcm_live_bytes = status.pcm_buffered_frames = 0;
     give();
+    PRISM_DMA_POINT("pcm_release_after", 0, 0);
 }
 
 static void pcm_allocate(pcm_pipeline_t *p, aster_audio_decoder_t *decoder,
                          const aster_audio_decoder_info_t *info)
 {
     const uint32_t bytes = ASTER_S31_PCM_BUFFER_KIB * 1024u;
+    PRISM_DMA_POINT("pcm_ring_before", 0, bytes);
     p->data = aster_os_alloc_external(bytes);
     p->scratch = aster_os_alloc_external(512 * 2 * sizeof(int32_t));
+    PRISM_DMA_POINT("pcm_ring_after", (!p->data || !p->scratch) ? -ENOMEM : 0, bytes);
     if (!p->data || !p->scratch) {
         pcm_release(p);
         take(); status.pcm_fallback = 1; status.pcm_fallback_reason=1; give();
@@ -196,7 +205,10 @@ static int pcm_start(pcm_pipeline_t *p)
     /* Below the existing priority-18 output worker. */
     const aster_os_task_config_t cfg = {
         .name = "aster_pcm_decode", .stack_bytes = 12288, .priority = 17, .core = -1};
-    return aster_os_task_start(&p->task, &cfg, pcm_producer, p);
+    PRISM_DMA_POINT("pcm_task_before", 0, cfg.stack_bytes);
+    int rc = aster_os_task_start(&p->task, &cfg, pcm_producer, p);
+    PRISM_DMA_POINT("pcm_task_after", rc, cfg.stack_bytes);
+    return rc;
 }
 
 static void pcm_sample(pcm_pipeline_t *p, bool empty)
@@ -242,12 +254,16 @@ static void media_worker(void *ctx)
     /* The path is fixed for this decoder. Only this worker changes the
      * current endpoint or performs output I/O. */
     uint32_t endpoint = status.endpoint;
+    PRISM_DMA_POINT("decoder_open_before", 0, 0);
     int r = aster_audio_decoder_open(status.path, cancelled, NULL, &decoder);
+    PRISM_DMA_POINT("decoder_open_after", r, 0);
     unsigned error_stage = r ? ASTER_MEDIA_ERR_DECODER_OPEN : ASTER_MEDIA_ERR_NONE;
     if (!r) {
         aster_audio_decoder_info(decoder, &info);
         format.rate = info.rate;
+        PRISM_DMA_POINT("media_scratch_before", 0, 512 * 2 * sizeof(*pcm));
         pcm = aster_os_alloc_external(512 * 2 * sizeof(*pcm));
+        PRISM_DMA_POINT("media_scratch_after", pcm ? 0 : -ENOMEM, 512 * 2 * sizeof(*pcm));
         if (!pcm) { r = -ENOMEM; error_stage = ASTER_MEDIA_ERR_SCRATCH; }
     }
     if (!r) {
@@ -357,7 +373,9 @@ static void media_worker(void *ctx)
         }
 #endif
         if (!opened) {
+            PRISM_DMA_POINT("output_open_before", 0, format.rate);
             r = aster_audio_output_open(endpoint, &format);
+            PRISM_DMA_POINT("output_open_after", r, format.rate);
             if (r) { error_stage = ASTER_MEDIA_ERR_OUTPUT_OPEN; break; }
             opened = true;
         }
@@ -463,6 +481,7 @@ static void media_worker(void *ctx)
 #endif
         give();
     }
+    PRISM_DMA_POINT("media_cleanup_before", r, 0);
     if (opened) {
         if (ended && !r) {
             int drained = aster_audio_output_drain(endpoint);
@@ -476,9 +495,12 @@ static void media_worker(void *ctx)
 #endif
     /* Producer joined above: decoder info can now be sampled safely. */
     if (decoder) aster_audio_decoder_info(decoder,&info);
+    PRISM_DMA_POINT("decoder_close_before", 0, 0);
     int closed = aster_audio_decoder_close(decoder);
+    PRISM_DMA_POINT("decoder_close_after", closed, 0);
     if (!r && closed) { r = closed; error_stage=ASTER_MEDIA_ERR_CLOSE; }
     aster_os_free_external(pcm);
+    PRISM_DMA_POINT("media_cleanup_after", r, 0);
     take();
     if (atomic_load(&stopping) && (r == 0 || r == -ECANCELED || r == -ENOTCONN)) {
         status.state = ASTER_MEDIA_IDLE;
@@ -508,6 +530,7 @@ static int start_locked(const char *path, uint32_t endpoint, uint64_t initial_se
         r = aster_os_task_join(&worker, 0);
         if (r)
             return -EBUSY;
+        PRISM_DMA_POINT("media_task_joined", 0, 0);
     }
     follows_output = endpoint == ASTER_MEDIA_OUTPUT_SYSTEM;
     switch_pending = false;
@@ -516,6 +539,7 @@ static int start_locked(const char *path, uint32_t endpoint, uint64_t initial_se
     status = (aster_media_snapshot_t){
         .size = sizeof(status), .version = 1, .state = ASTER_MEDIA_OPENING, .endpoint = endpoint,
         .session = ++session_sequence};
+    PRISM_DMA_SESSION(status.session);
     memcpy(status.path, path, strlen(path) + 1);
     paused = false;
     seek_ms = initial_seek;
@@ -523,7 +547,9 @@ static int start_locked(const char *path, uint32_t endpoint, uint64_t initial_se
     active = true;
     const aster_os_task_config_t config = {
         .name = "aster_media", .stack_bytes = 12288, .priority = 18, .core = -1};
+    PRISM_DMA_POINT("media_task_before", 0, config.stack_bytes);
     r = aster_os_task_start(&worker, &config, media_worker, NULL);
+    PRISM_DMA_POINT("media_task_after", r, config.stack_bytes);
     if (r) {
         active = false;
         status.state = ASTER_MEDIA_ERROR;
@@ -569,8 +595,10 @@ int aster_media_snapshot(aster_media_snapshot_t *out)
     if (!lock.handle)
         return -ENOTSUP;
     take();
-    if (!active && worker.handle)
-        (void)aster_os_task_join(&worker, 0);
+    if (!active && worker.handle) {
+        if (!aster_os_task_join(&worker, 0))
+            PRISM_DMA_POINT("media_task_joined", 0, 0);
+    }
     *out = status;
     give();
     return 0;

@@ -19,6 +19,9 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "flux_draw.h"
+#if !defined(ASTER_IDF_HOST_TEST) && defined(ASTER_S31_DMA_PLANNER)
+#include "prism_dma_planner.h"
+#endif
 #ifndef ASTER_IDF_HOST_TEST
 #include "sdkconfig.h"
 #include "ppa_fill.h"
@@ -184,6 +187,10 @@ static void perf_event(lv_event_t *event)
 
 int aster_idf_ui_command(int argc, char **argv)
 {
+#if !defined(ASTER_IDF_HOST_TEST) && defined(ASTER_S31_DMA_PLANNER)
+    if (argc >= 3 && !strcmp(argv[2], "dma-plan"))
+        return prism_dma_planner_command(argc - 3, argv + 3);
+#endif
 #if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_MEMORY_PROFILER)
     if (argc >= 3 && !strcmp(argv[2], "memory"))
         return prism_memory_profiler_command(argc - 3, argv + 3);
