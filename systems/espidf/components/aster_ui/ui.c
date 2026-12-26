@@ -792,6 +792,12 @@ static void fairy_stats_poll(void)
            (unsigned long long)media.direct_us, (unsigned long)media.direct_max_us,
            (unsigned long)media.index_reads, (unsigned long long)media.index_us,
            (unsigned long)media.index_max_us);
+    printf("FAIRY PCM active=%lu capacity=%lu prime=%lu fill=%lu min=%lu empty=%lu empty_max_us=%lu fallback=%lu live_bytes=%lu\n",
+           (unsigned long)media.pcm_active, (unsigned long)media.pcm_capacity_frames,
+           (unsigned long)media.pcm_prime_frames, (unsigned long)media.pcm_buffered_frames,
+           (unsigned long)media.pcm_min_frames, (unsigned long)media.pcm_empty_events,
+           (unsigned long)media.pcm_empty_max_us, (unsigned long)media.pcm_fallback,
+           (unsigned long)media.pcm_live_bytes);
     printf("FAIRY PREFETCH valid=%u active=%u buffered=%lu capacity=%lu eof=%u waits=%lu wait_max_ms=%lu error=%ld generation=%lu read_count=%lu read_us=%lu read_max_us=%lu\n",
            (unsigned)prefetch_ok, (unsigned)prefetch.active, (unsigned long)prefetch.buffered_bytes,
            (unsigned long)prefetch.capacity_bytes, (unsigned)prefetch.eof,

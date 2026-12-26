@@ -42,6 +42,27 @@ def records(t=1000000, frames=10, theme="fairy", broken=False, schema=1):
 
 
 class Baseline(unittest.TestCase):
+    def test_pcm_optional_record_and_empty_gate(self):
+        def capture(t,frames,empty,session=7,active=1):
+            seq=records(t,frames)
+            seq=[l+" session="+str(session) if l.startswith("FAIRY MEDIA ") else l for l in seq]
+            seq.insert(-1,f"FAIRY PCM active={active} capacity=49152 prime=36864 fill={40000 if active else 0} min=32000 empty={empty} empty_max_us=0 fallback=0 live_bytes={397312 if active else 0}")
+            return seq
+        args=argparse.Namespace(label="pcm",expect_theme="fairy",expect_rate=96000,
+                                expect_pcm_buffer_kib=384,max_pcm_empty_events=0)
+        def report(seq):
+            p=baseline.Parser()
+            samples=[s for l in seq if (s:=p.feed(l)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=capture(1000000,10,3)
+        good=report(first+capture(3000000,30,3))
+        self.assertEqual(good["result"],"CAPTURED")
+        self.assertEqual(good["pcm_buffer"]["empty_events_delta"],0)
+        self.assertEqual(report(first+capture(3000000,30,4))["result"],"REVIEW")
+        self.assertEqual(report(first+capture(3000000,30,3,session=8))["result"],"REVIEW")
+        self.assertEqual(report(first+capture(3000000,30,3,active=0))["result"],"REVIEW")
+        self.assertEqual(report(first+records(3000000,30))["result"],"REVIEW")
+
     def test_parser_and_delta(self):
         p=baseline.Parser()
         samples=[]

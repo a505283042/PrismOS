@@ -7,6 +7,9 @@
 #include <string.h>
 #include <errno.h>
 #include <stdatomic.h>
+#ifdef ASTER_S31_PCM_BUFFER
+#include "aster_pcm_ring.h"
+#endif
 static aster_os_mutex_t lock;
 static aster_os_task_t worker;
 static aster_media_snapshot_t status;
@@ -71,6 +74,142 @@ static int switch_output(uint32_t *current, bool *opened, uint32_t target,
     return close_error;
 }
 
+#ifdef ASTER_S31_PCM_BUFFER
+#ifndef ASTER_S31_PCM_BUFFER_KIB
+#define ASTER_S31_PCM_BUFFER_KIB 384
+#endif
+typedef struct {
+    aster_pcm_ring_t ring;
+    aster_os_task_t task;
+    aster_audio_decoder_t *decoder;
+    int32_t *data, *scratch;
+    atomic_bool halt, pause;
+    atomic_int terminal;
+    bool enabled, waiting;
+    uint32_t channels, prime, wait_start;
+} pcm_pipeline_t;
+
+static void pcm_producer(void *arg)
+{
+    pcm_pipeline_t *p = arg;
+    while (!atomic_load(&p->halt) && !atomic_load(&stopping)) {
+        if (atomic_load(&p->pause) || aster_pcm_writable(&p->ring) < 512) {
+            aster_os_sleep_ms(1);
+            continue;
+        }
+        uint32_t begin = aster_os_cycle_us();
+        int n = aster_audio_decoder_read(p->decoder, p->scratch, 512);
+        uint32_t elapsed = aster_os_cycle_us() - begin;
+        aster_audio_decoder_info_t info = {0};
+        aster_audio_decoder_info(p->decoder, &info);
+        take();
+        status.decode_calls++;
+        status.decode_us += elapsed;
+        if (elapsed > status.decode_max_us) status.decode_max_us = elapsed;
+        status.decoder_bytes = info.allocated;
+        status.decoder_peak = info.peak_allocated;
+        status.direct_reads = info.direct_reads;
+        status.direct_us = info.direct_us;
+        status.direct_max_us = info.direct_max_us;
+        status.index_reads = info.index_reads;
+        status.index_us = info.index_us;
+        status.index_max_us = info.index_max_us;
+        give();
+        if (atomic_load(&p->halt) || atomic_load(&stopping)) break;
+        if (n <= 0) {
+            atomic_store(&p->terminal, n ? n : 1);
+            break;
+        }
+        if (p->channels == 1)
+            for (int i = n-1; i >= 0; --i)
+                p->scratch[2*i+1] = p->scratch[2*i] = p->scratch[i];
+        if (aster_pcm_push(&p->ring, p->scratch, (uint32_t)n) != (uint32_t)n) {
+            atomic_store(&p->terminal, -EIO);
+            break;
+        }
+    }
+}
+
+static void pcm_join(pcm_pipeline_t *p)
+{
+    if (!p->enabled) return;
+    atomic_store(&p->halt, true);
+    while (p->task.handle && aster_os_task_join(&p->task, ASTER_OS_WAIT_FOREVER))
+        aster_os_sleep_ms(1);
+    p->waiting = false;
+}
+
+static void pcm_release(pcm_pipeline_t *p)
+{
+    pcm_join(p);
+    aster_os_free_external(p->data);
+    aster_os_free_external(p->scratch);
+    p->data = p->scratch = NULL;
+    p->enabled = false;
+    take();
+    status.pcm_active = status.pcm_live_bytes = status.pcm_buffered_frames = 0;
+    give();
+}
+
+static void pcm_allocate(pcm_pipeline_t *p, aster_audio_decoder_t *decoder,
+                         const aster_audio_decoder_info_t *info)
+{
+    const uint32_t bytes = ASTER_S31_PCM_BUFFER_KIB * 1024u;
+    p->data = aster_os_alloc_external(bytes);
+    p->scratch = aster_os_alloc_external(512 * 2 * sizeof(int32_t));
+    if (!p->data || !p->scratch) {
+        pcm_release(p);
+        take(); status.pcm_fallback = 1; give();
+        return;
+    }
+    p->decoder = decoder;
+    p->channels = info->channels;
+    aster_pcm_ring_init(&p->ring, p->data, bytes/8);
+    /* Start at 75%: ~384 ms at 96 kHz for the default ring. */
+    p->prime = (bytes/8)*3/4;
+    atomic_init(&p->halt, false);
+    atomic_init(&p->pause, false);
+    atomic_init(&p->terminal, 0);
+    p->enabled = true;
+    take();
+    status.pcm_active = 1;
+    status.pcm_capacity_frames = status.pcm_min_frames = bytes/8;
+    status.pcm_prime_frames = p->prime;
+    status.pcm_live_bytes = bytes + 512*2*sizeof(int32_t);
+    give();
+}
+
+static int pcm_start(pcm_pipeline_t *p)
+{
+    if (p->task.handle) return 0;
+    atomic_store(&p->halt, false);
+    /* Below the existing priority-18 output worker. */
+    const aster_os_task_config_t cfg = {
+        .name = "aster_pcm_decode", .stack_bytes = 12288, .priority = 17, .core = -1};
+    return aster_os_task_start(&p->task, &cfg, pcm_producer, p);
+}
+
+static void pcm_sample(pcm_pipeline_t *p, bool empty)
+{
+    uint32_t fill = aster_pcm_readable(&p->ring);
+    uint32_t now = aster_os_cycle_us();
+    take();
+    status.pcm_buffered_frames = fill;
+    if (fill < status.pcm_min_frames) status.pcm_min_frames = fill;
+    if (empty && !p->waiting) {
+        p->waiting = true;
+        p->wait_start = now;
+        status.pcm_empty_events++;
+    }
+    if (p->waiting) {
+        uint32_t elapsed = now - p->wait_start;
+        if (elapsed > status.pcm_empty_max_us) status.pcm_empty_max_us = elapsed;
+        if (!empty) p->waiting = false;
+    }
+    give();
+}
+#endif
+
 static void media_worker(void *ctx)
 {
     (void)ctx;
@@ -84,6 +223,9 @@ static void media_worker(void *ctx)
                                    .flags = ASTER_AUDIO_OUTPUT_EXCLUSIVE};
     aster_audio_decoder_info_t info = {0};
     uint64_t position = 0;
+#ifdef ASTER_S31_PCM_BUFFER
+    pcm_pipeline_t pipe = {0};
+#endif
     /* The path is fixed for this decoder. Only this worker changes the
      * current endpoint or performs output I/O. */
     uint32_t endpoint = status.endpoint;
@@ -106,6 +248,10 @@ static void media_worker(void *ctx)
         status.decoder_peak = info.peak_allocated;
         give();
     }
+    #ifdef ASTER_S31_PCM_BUFFER
+    if (!r && info.rate >= 88200 && endpoint == ASTER_AUDIO_OUTPUT_WIRED)
+        pcm_allocate(&pipe, decoder, &info);
+    #endif
     bool ended = false;
     while (!r && !atomic_load(&stopping)) {
         take();
@@ -127,6 +273,14 @@ static void media_worker(void *ctx)
                 break;
         }
         if (seek != UINT64_MAX) {
+#ifdef ASTER_S31_PCM_BUFFER
+            if (pipe.enabled) {
+                pcm_join(&pipe);
+                aster_pcm_ring_init(&pipe.ring, pipe.data, pipe.ring.capacity);
+                atomic_store(&pipe.terminal, 0);
+                take(); status.pcm_buffered_frames = 0; give();
+            }
+#endif
             if (opened) {
                 r = aster_audio_output_close(endpoint);
                 opened = false;
@@ -146,6 +300,9 @@ static void media_worker(void *ctx)
             give();
         }
         if (pause) {
+#ifdef ASTER_S31_PCM_BUFFER
+            if (pipe.enabled) { atomic_store(&pipe.pause, true); pipe.waiting = false; }
+#endif
             if (opened) {
                 r = aster_audio_output_drain(endpoint);
                 int closed = aster_audio_output_close(endpoint);
@@ -162,6 +319,25 @@ static void media_worker(void *ctx)
             aster_os_sleep_ms(10);
             continue;
         }
+#ifdef ASTER_S31_PCM_BUFFER
+        if (pipe.enabled) {
+            atomic_store(&pipe.pause, false);
+            if (pcm_start(&pipe)) {
+                pcm_release(&pipe);
+                take(); status.pcm_fallback = 1; give();
+            }
+        }
+        if (pipe.enabled && !opened) {
+            int terminal = atomic_load(&pipe.terminal);
+            uint32_t fill = aster_pcm_readable(&pipe.ring);
+            take(); status.pcm_buffered_frames = fill; give();
+            if (!terminal && fill < pipe.prime) {
+                aster_os_sleep_ms(1);
+                continue;
+            }
+            if (terminal && !fill) { r = terminal < 0 ? terminal : 0; ended = terminal == 1; break; }
+        }
+#endif
         if (!opened) {
             r = aster_audio_output_open(endpoint, &format);
             if (r)
@@ -175,7 +351,25 @@ static void media_worker(void *ctx)
 #ifdef ASTER_S31_AUDIO_PREFETCH
         uint32_t decode_begin = aster_os_cycle_us();
 #endif
-        int n = aster_audio_decoder_read(decoder, pcm, 512);
+        bool buffered = false;
+        int n;
+#ifdef ASTER_S31_PCM_BUFFER
+        buffered = pipe.enabled;
+        if (buffered) {
+            n = (int)aster_pcm_pop(&pipe.ring, pcm, 512);
+            int terminal = atomic_load(&pipe.terminal);
+            if (!n && terminal) n = (int)aster_pcm_pop(&pipe.ring, pcm, 512);
+            if (!n && !terminal) {
+                pcm_sample(&pipe, true);
+                aster_os_sleep_ms(1);
+                continue;
+            }
+            if (!n && terminal < 0) n = terminal;
+            if (!terminal) pcm_sample(&pipe, false);
+            else { take(); status.pcm_buffered_frames = aster_pcm_readable(&pipe.ring); give(); }
+        } else
+#endif
+            n = aster_audio_decoder_read(decoder, pcm, 512);
 #ifdef ASTER_S31_AUDIO_PREFETCH
         uint32_t decode_elapsed = aster_os_cycle_us() - decode_begin;
         uint32_t write_calls = 0, write_max = 0, write_retries = 0;
@@ -189,7 +383,7 @@ static void media_worker(void *ctx)
             ended = true;
             break;
         }
-        if (info.channels == 1)
+        if (!buffered && info.channels == 1)
             for (int i = n - 1; i >= 0; i--) {
                 pcm[i * 2] = pcm[i];
                 pcm[i * 2 + 1] = pcm[i];
@@ -219,25 +413,29 @@ static void media_worker(void *ctx)
             sent += (unsigned)accepted;
         }
         position += sent;
-        aster_audio_decoder_info(decoder, &info);
+        if (!buffered) aster_audio_decoder_info(decoder, &info);
         take();
         status.frame = position;
+        if (!buffered) {
         status.decoder_bytes = info.allocated;
         status.decoder_peak = info.peak_allocated;
+        }
 #ifdef ASTER_S31_AUDIO_PREFETCH
+        if (!buffered) {
         status.decode_calls++;
         status.decode_us += decode_elapsed;
         if (decode_elapsed > status.decode_max_us) status.decode_max_us = decode_elapsed;
-        status.write_calls += write_calls;
-        status.write_us += write_us;
-        if (write_max > status.write_max_us) status.write_max_us = write_max;
-        status.write_eagain += write_retries;
         status.direct_reads = info.direct_reads;
         status.direct_us = info.direct_us;
         status.direct_max_us = info.direct_max_us;
         status.index_reads = info.index_reads;
         status.index_us = info.index_us;
         status.index_max_us = info.index_max_us;
+        }
+        status.write_calls += write_calls;
+        status.write_us += write_us;
+        if (write_max > status.write_max_us) status.write_max_us = write_max;
+        status.write_eagain += write_retries;
 #endif
         give();
     }
@@ -251,6 +449,9 @@ static void media_worker(void *ctx)
         if (!r)
             r = closed;
     }
+#ifdef ASTER_S31_PCM_BUFFER
+    if (pipe.enabled) pcm_release(&pipe);
+#endif
     int closed = aster_audio_decoder_close(decoder);
     if (!r)
         r = closed;

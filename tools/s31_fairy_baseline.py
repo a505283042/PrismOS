@@ -18,6 +18,7 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+PCM_KEYS = "active capacity prime fill min empty empty_max_us fallback live_bytes"
 I2S_KEYS = "rate desc frames apll mclk prime drain_ms dma_bytes"
 CODECS = {"wav":1, "flac":2, "mp3":3}
 AUDIO_FIELDS = ("codec","session","seeks","decode_calls","decode_us","decode_max_us",
@@ -73,14 +74,14 @@ class Parser:
                     raise ValueError("Incomplete snapshot")
                 return cur
             kind = line.split()[1]
-            if kind not in KEYS and kind != "I2S":
+            if kind not in KEYS and kind not in ("I2S", "PCM"):
                 return None
             record = fields(line)
-            required = I2S_KEYS if kind == "I2S" else KEYS[kind]
+            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else KEYS[kind]
             if not set(required.split()).issubset(record):
                 raise ValueError("Missing " + kind + " fields")
             for key in required.split():
-                if key not in ("active", "phase") or kind == "PREFETCH":
+                if key not in ("active", "phase") or kind in ("PREFETCH", "PCM"):
                     if not isinstance(record[key], int):
                         raise ValueError("Non-integer " + key)
             if kind in ("ACTOR", "LATENCY"):
@@ -150,6 +151,31 @@ def summarize(samples, invalid, args):
                 findings.append("expected I2S DMA frame count not observed")
     elif i2s_required:
         findings.append("native I2S profile diagnostics required")
+    pcm_expected = getattr(args, "expect_pcm_buffer_kib", None)
+    pcm_empty_limit = getattr(args, "max_pcm_empty_events", None)
+    pcm_records = [s.get("PCM") for s in samples]
+    pcm_summary = None
+    if pcm_records and all(p is not None for p in pcm_records):
+        pcm_same_session = len({s["MEDIA"].get("session") for s in samples}) == 1 and all("session" in s["MEDIA"] for s in samples)
+        pcm_summary = {"capacity_frames": pcm_records[-1]["capacity"],
+                       "sampled_min_fill_frames": min(p["fill"] for p in pcm_records),
+                       "session_min_frames": min(p["min"] for p in pcm_records),
+                       "empty_events_delta": delta32(pcm_records[0]["empty"], pcm_records[-1]["empty"]) if pcm_same_session else None,
+                       "empty_max_us": max(p["empty_max_us"] for p in pcm_records),
+                       "max_live_bytes": max(p["live_bytes"] for p in pcm_records)}
+        for p in pcm_records:
+            if p["active"] not in (0,1) or p["fallback"] not in (0,1) or not 0 <= p["fill"] <= p["capacity"] or not 0 <= p["min"] <= p["capacity"]:
+                findings.append("invalid PCM buffer counters")
+            if p["active"] and (p["prime"] != p["capacity"]*3//4 or p["live_bytes"] != p["capacity"]*8+4096):
+                findings.append("PCM buffer accounting mismatch")
+            if not p["active"] and (p["live_bytes"] or p["fill"]):
+                findings.append("inactive PCM buffer retains resources")
+            if pcm_expected is not None and (not p["active"] or p["fallback"] or p["capacity"] != pcm_expected*1024//8):
+                findings.append("expected PCM buffer not active")
+        if pcm_empty_limit is not None and (pcm_summary["empty_events_delta"] is None or pcm_summary["empty_events_delta"] > pcm_empty_limit):
+            findings.append("PCM empty event limit exceeded or session changed")
+    elif pcm_expected is not None or pcm_empty_limit is not None:
+        findings.append("PCM buffer diagnostics required")
     schemas = {s["header"]["schema"] for s in samples}
     split = schemas == {2}
     audio_diag = bool(samples) and all(all(type(s["MEDIA"].get(k)) is int for k in AUDIO_FIELDS) for s in samples)
@@ -371,7 +397,7 @@ def summarize(samples, invalid, args):
                 "max_abs_interval_progress_gap_ms":max((abs(r["pcm_progress_gap_ms"]) for r in intervals if "pcm_progress_gap_ms" in r),default=None),
                 "last_prepare_us":samples[-1]["THEME"].get("prepare_us") if samples else None,
                 "last_commit_us":samples[-1]["THEME"].get("commit_us") if samples else None},
-            "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+            "pcm_buffer": pcm_summary, "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -454,11 +480,14 @@ def main():
     p.add_argument("--expect-i2s-clock",choices=("apll","default"))
     p.add_argument("--expect-i2s-dma-desc",type=int,choices=(8,12,16,26))
     p.add_argument("--expect-i2s-dma-frames",type=int,choices=(128,256))
+    p.add_argument("--expect-pcm-buffer-kib",type=int,choices=(128,256,384,512))
+    p.add_argument("--max-pcm-empty-events",type=int,help="Maximum software PCM starvation events during one session; not DAC underruns")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.max_progress_gap_ms is not None and a.max_progress_gap_ms<0:p.error("Progress gap limit must be nonnegative")
     if a.max_interval_progress_gap_ms is not None and a.max_interval_progress_gap_ms<0:p.error("Interval progress gap limit must be nonnegative")
     if a.min_switches is not None and a.min_switches<1:p.error("Minimum switches must be positive")
+    if a.max_pcm_empty_events is not None and a.max_pcm_empty_events<0:p.error("PCM empty limit must be nonnegative")
     if a.interval<2 or a.seconds<a.interval or a.timeout<=0:
         p.error("Require seconds >= interval >= 2 and timeout > 0")
     a.output.parent.mkdir(parents=True,exist_ok=True)

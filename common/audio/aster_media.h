@@ -22,6 +22,8 @@ typedef struct {
  uint32_t session, seeks, decode_calls, decode_max_us, write_calls, write_max_us, write_eagain;
  uint32_t direct_reads, direct_max_us, index_reads, index_max_us;
  uint64_t decode_us, write_us, direct_us, index_us;
+ uint32_t pcm_active, pcm_capacity_frames, pcm_prime_frames, pcm_buffered_frames;
+ uint32_t pcm_min_frames, pcm_empty_events, pcm_empty_max_us, pcm_fallback, pcm_live_bytes;
 } aster_media_snapshot_t;
 /* Internal system-owned session: survives a VM/UI exit. Boot init is optional
  * and creates no task. Start/control never perform file I/O on the caller.

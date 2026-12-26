@@ -60,6 +60,16 @@ endif()
 
 # S31 native wired TX only. Independent clock and DMA knobs for controlled A/B.
 if(CONFIG_IDF_TARGET_ESP32S31 AND ASTER_BOARD_MEDIA_PLAYER)
+    option(PRISM_ENABLE_S31_PCM_BUFFER "Use asynchronous decoded PCM buffer for native high-rate playback" ON)
+    set(PRISM_S31_PCM_BUFFER_KIB "384" CACHE STRING "Decoded PCM PSRAM ring size (KiB)")
+    set_property(CACHE PRISM_S31_PCM_BUFFER_KIB PROPERTY STRINGS 128 256 384 512)
+    if(NOT PRISM_S31_PCM_BUFFER_KIB MATCHES "^(128|256|384|512)$")
+        message(FATAL_ERROR "PRISM_S31_PCM_BUFFER_KIB must be 128, 256, 384 or 512")
+    endif()
+    if(PRISM_ENABLE_S31_PCM_BUFFER)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE ASTER_S31_PCM_BUFFER=1
+            ASTER_S31_PCM_BUFFER_KIB=${PRISM_S31_PCM_BUFFER_KIB})
+    endif()
     option(PRISM_ENABLE_S31_HIRES_APLL "Use APLL and 256x MCLK for 88.2/96 kHz native TX" ON)
     set(PRISM_S31_HIRES_DMA_DESC "16" CACHE STRING "Native high-rate DMA tier: 8 (legacy 128 frames), 12/16/26 (256 frames)")
     set_property(CACHE PRISM_S31_HIRES_DMA_DESC PROPERTY STRINGS 8 12 16 26)
