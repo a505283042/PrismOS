@@ -39,7 +39,6 @@ typedef struct {
 } aster_ui_theme_t;
 
 extern const aster_ui_theme_t aster_ui_theme_flux;
-extern const aster_ui_theme_t aster_ui_theme_probe;
 #if defined(PRISM_FAIRY_EXPERIMENT)
 extern const aster_ui_theme_t aster_ui_theme_fairy;
 bool aster_ui_theme_fairy_available(void);

@@ -17,7 +17,7 @@
 #define THEME_KEY "theme"
 /* FLUX stays index zero and the default boot/recovery desktop. */
 static const aster_ui_theme_t *const themes[] = {
-    &aster_ui_theme_flux, &aster_ui_theme_probe,
+    &aster_ui_theme_flux,
 #if defined(PRISM_FAIRY_EXPERIMENT)
     &aster_ui_theme_fairy,
 #endif
@@ -157,6 +157,11 @@ static void restore_preference(void)
     size_t bytes = 0;
     if (!aster_service_kv_get(THEME_KV, THEME_KEY, id, sizeof(id), &bytes) &&
         bytes > 0 && bytes <= sizeof(id) && id[bytes - 1] == '\0' && strlen(id) + 1 == bytes) {
+        if (!strcmp(id, "probe")) {
+            /* Retire the old persisted test theme without a visual switch. */
+            persist_theme();
+            return;
+        }
         int index = find_theme(id);
 #if defined(PRISM_FAIRY_EXPERIMENT)
         if (index >= 0 && themes[index] == &aster_ui_theme_fairy)

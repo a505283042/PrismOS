@@ -9,6 +9,7 @@
 #include "ui_font.h"
 #include "font_sd.h"
 #include "ui_shell.h"
+#include "ui_theme.h"
 #include "qpanel.h"
 #include "wifi_settings.h"
 #include "aster_setup.h"
@@ -890,6 +891,15 @@ static void theme_stress_poll(bool blocked)
         return;
     }
     if (request > 0) {
+#if defined(PRISM_FAIRY_EXPERIMENT)
+        if (!aster_ui_theme_fairy_available()) {
+            puts("THEME STRESS refused: Fairy assets unavailable");
+            return;
+        }
+#else
+        puts("THEME STRESS refused: Fairy not compiled");
+        return;
+#endif
         if (blocked || !s.visible || s.fault || s.pending_id || strcmp(s.active_id, "flux")) {
             puts("THEME STRESS refused: require idle FLUX desktop");
             return;
@@ -923,7 +933,7 @@ static void theme_stress_poll(bool blocked)
 #endif
     if (stress_waiting) {
         if (s.switches == stress_start_switches + stress_done + 1 &&
-            !strcmp(s.active_id, stress_done % 2 ? "flux" : "probe")) {
+            !strcmp(s.active_id, stress_done % 2 ? "flux" : "fairy")) {
             stress_done++;
             stress_waiting = false;
             stress_next_us = now + 300000;
@@ -937,7 +947,7 @@ static void theme_stress_poll(bool blocked)
     }
     if (s.pending_id || now < stress_next_us)
         return;
-    if (!aster_ui_shell_theme_request_id(stress_done % 2 ? "flux" : "probe")) {
+    if (!aster_ui_shell_theme_request_id(stress_done % 2 ? "flux" : "fairy")) {
         stress_end("request_failed");
         return;
     }

@@ -59,7 +59,7 @@ endif()
 
 option(PRISM_ENABLE_FAIRY_EXPERIMENT "Enable the local Fairy theme experiment" OFF)
 if(CONFIG_ASTER_LAUNCHER_NATIVE)
-	target_sources(app PRIVATE launcher/ui_shell.c launcher/ui_shell_lifecycle.c launcher/ui_shell_input.c launcher/ui_shell_state.c launcher/ui_shell_settings.c launcher/theme_probe.c launcher/flux.c launcher/flux_font.c flux_draw.c)
+	target_sources(app PRIVATE launcher/ui_shell.c launcher/ui_shell_lifecycle.c launcher/ui_shell_input.c launcher/ui_shell_state.c launcher/ui_shell_settings.c launcher/flux.c launcher/flux_font.c flux_draw.c)
 	target_include_directories(app PRIVATE launcher)
     if(PRISM_ENABLE_FAIRY_EXPERIMENT)
         target_sources(app PRIVATE launcher/prism_actor_runtime.c launcher/prism_scene_resource.c launcher/prism_scene_view.c launcher/theme_fairy.c)
