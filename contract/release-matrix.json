@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2d10-studio-layer-tools",
-    "revision": "4f53d950e7e398a3a09aad57b4c8c7d740b72365"
+    "branch": "work/p1-4-2d11-unified-scene-runtime",
+    "revision": "574e3f74464fc7b2c94163079de10ca3b7373673"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
