@@ -2,6 +2,7 @@
 #include "aster_media.h"
 #include "prism_dma_planner.h"
 #include "prism_dma_policy.h"
+#include "prism_audio_task_policy.h"
 #include "aster_audio_qos.h"
 #include "aster_audio_decoder.h"
 #include "aster_audio_output.h"
@@ -91,6 +92,9 @@ typedef struct {
     atomic_int terminal;
     bool enabled, waiting;
     uint32_t channels, prime, wait_start;
+#ifdef ASTER_S31_AUDIO_TASK_PLACEMENT
+    bool stack_trial;
+#endif
 } pcm_pipeline_t;
 
 static void pcm_producer(void *arg)
@@ -146,6 +150,10 @@ static void pcm_join(pcm_pipeline_t *p)
         while (p->task.handle && aster_os_task_join(&p->task, ASTER_OS_WAIT_FOREVER))
             aster_os_sleep_ms(1);
         PRISM_DMA_POINT("pcm_join_after", 0, 0);
+#ifdef ASTER_S31_AUDIO_TASK_PLACEMENT
+        if (p->stack_trial && p->task.stack_min_bytes != UINT32_MAX)
+            PRISM_DMA_POINT("pcm_stack_min", 0, p->task.stack_min_bytes);
+#endif
     }
     p->waiting = false;
 }
@@ -182,6 +190,9 @@ static void pcm_allocate(pcm_pipeline_t *p, aster_audio_decoder_t *decoder,
     }
     p->decoder = decoder;
     p->channels = info->channels;
+#ifdef ASTER_S31_AUDIO_TASK_PLACEMENT
+    p->stack_trial = prism_pcm_stack_eligible(status.path, info->codec, info->rate);
+#endif
     aster_pcm_ring_init(&p->ring, p->data, bytes/8);
     /* Start at 75%: ~384 ms at 96 kHz for the default ring. */
     p->prime = (bytes/8)*3/4;
@@ -205,11 +216,30 @@ static int pcm_start(pcm_pipeline_t *p)
     if (p->task.handle) return 0;
     atomic_store(&p->halt, false);
     /* Below the existing priority-18 output worker. */
-    const aster_os_task_config_t cfg = {
+    aster_os_task_config_t cfg = {
         .name = "aster_pcm_decode", .stack_bytes = PCM_TASK_STACK_BYTES, .priority = 17, .core = -1};
+#ifdef ASTER_S31_AUDIO_TASK_PLACEMENT
+    if (p->stack_trial) {
+        cfg.measure_stack = true;
+#ifdef ASTER_S31_PCM_STACK_PSRAM
+        cfg.stack_preference = ASTER_OS_STACK_PSRAM;
+#else
+        cfg.stack_bytes = 8u * 1024u;
+#endif
+        PRISM_DMA_POINT("pcm_stack_requested", 0, cfg.stack_bytes);
+    }
+#endif
     PRISM_DMA_POINT("pcm_task_before", 0, cfg.stack_bytes);
     int rc = aster_os_task_start(&p->task, &cfg, pcm_producer, p);
     PRISM_DMA_POINT("pcm_task_after", rc, cfg.stack_bytes);
+#ifdef ASTER_S31_AUDIO_TASK_PLACEMENT
+    if (!rc && p->stack_trial) {
+        if (p->task.stack_actual == ASTER_OS_STACK_PSRAM)
+            PRISM_DMA_POINT("pcm_stack_psram", 0, cfg.stack_bytes);
+        else
+            PRISM_DMA_POINT("pcm_stack_internal", 0, cfg.stack_bytes);
+    }
+#endif
     return rc;
 }
 

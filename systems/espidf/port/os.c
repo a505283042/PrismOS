@@ -111,63 +111,7 @@ static int sem_destroy(aster_os_sem_t *s)
     return 0;
 }
 
-struct task_record {
-    SemaphoreHandle_t done;
-    aster_os_task_fn entry;
-    void *context;
-};
-
-static void task_run(void *arg)
-{
-    struct task_record *r = arg;
-    r->entry(r->context);
-    xSemaphoreGive(r->done);
-    vTaskDelete(NULL);
-}
-
-static int task_start(aster_os_task_t *out, const aster_os_task_config_t *config,
-                      aster_os_task_fn entry, void *context)
-{
-    if (!out || out->handle || !config || !entry || config->stack_bytes < 1024 ||
-        config->stack_bytes > 65536 || config->priority >= configMAX_PRIORITIES ||
-        config->core < -1 || config->core >= portNUM_PROCESSORS)
-        return -EINVAL;
-    struct task_record *r = calloc(1, sizeof(*r));
-    if (!r)
-        return -ENOMEM;
-    r->done = xSemaphoreCreateBinary();
-    if (!r->done) {
-        free(r);
-        return -ENOMEM;
-    }
-    r->entry = entry;
-    r->context = context;
-    TaskHandle_t task;
-    BaseType_t result =
-        xTaskCreatePinnedToCore(task_run, config->name ? config->name : "aster-port",
-                                config->stack_bytes, r, configMAX_PRIORITIES - 1 - config->priority,
-                                &task, config->core < 0 ? tskNO_AFFINITY : config->core);
-    if (result != pdPASS) {
-        vSemaphoreDelete(r->done);
-        free(r);
-        return -ENOMEM;
-    }
-    out->handle = r;
-    return 0;
-}
-
-static int task_join(aster_os_task_t *out, uint32_t ms)
-{
-    if (!out || !out->handle)
-        return -EINVAL;
-    struct task_record *r = out->handle;
-    if (xSemaphoreTake(r->done, timeout(ms)) != pdTRUE)
-        return -EAGAIN;
-    vSemaphoreDelete(r->done);
-    free(r);
-    out->handle = NULL;
-    return 0;
-}
+#include "task_memory.inc"
 
 const aster_os_ops_t aster_os_backend = {.size = sizeof(aster_os_ops_t),
                                          .version = ASTER_OS_API_VERSION,

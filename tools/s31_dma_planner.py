@@ -28,7 +28,7 @@ def fields(line, kind, required, strings=()):
     return result
 
 
-def parse(lines, label, expect_rate=None):
+def parse(lines, label, expect_rate=None, expect_stack=None):
     begin = end = None
     points = []
     for line in lines:
@@ -80,6 +80,19 @@ def parse(lines, label, expect_rate=None):
         reasons.append(f"expected only {expect_rate} Hz; observed {rates}")
     if any(p["result"] != 0 for p in points):
         reasons.append("one or more lifecycle operations reported an error")
+    placements = [{"session": p["session"], "placement": p["phase"].removeprefix("pcm_stack_"), "bytes": p["value"]}
+                  for p in points if p["phase"] in ("pcm_stack_psram", "pcm_stack_internal") and p["result"] == 0]
+    watermarks = [{"session": p["session"], "minimum_free_bytes": p["value"]}
+                  for p in points if p["phase"] == "pcm_stack_min" and p["result"] == 0]
+    if expect_stack is not None:
+        wanted = ("psram", 12288) if expect_stack == "psram" else ("internal", 8192)
+        for session in completed:
+            actual = [(p["placement"], p["bytes"]) for p in placements if p["session"] == session]
+            marks = [p["minimum_free_bytes"] for p in watermarks if p["session"] == session]
+            if not actual or any(p != wanted for p in actual):
+                reasons.append(f"session {session}: expected PCM stack {wanted}; observed {actual}")
+            if len(marks) != len(actual) or not marks or min(marks) < 1024 or max(marks)>wanted[1]:
+                reasons.append(f"session {session}: missing or unsafe PCM exit watermarks {marks}")
     worst = {}
     for k in ("internal_free", "internal_largest", "dma_free", "dma_largest"):
         negative = [d for d in deltas if not d["overlap"] and d[k] < 0]
@@ -103,6 +116,8 @@ def parse(lines, label, expect_rate=None):
     return {"schema": 1, "label": label, "result": "REVIEW" if reasons else "CAPTURED",
             "reasons": reasons, "capture": begin, "complete_sessions": completed,
             "observed_rates": rates, "expected_rate": expect_rate,
+            "expected_stack": expect_stack, "pcm_stack_placements": placements,
+            "pcm_stack_watermarks": watermarks,
             "early_open_sessions": sorted({p["session"] for p in points if p["phase"] == "dma_early_open_after" and p["result"] == 0}),
             "early_primed_sessions": sorted({p["session"] for p in points if p["phase"] == "dma_early_primed"}),
             "samples": points, "adjacent_deltas": deltas, "largest_observed_drops": worst,
@@ -220,6 +235,7 @@ def main():
     ap.add_argument("--seconds", type=int, default=45)
     ap.add_argument("--label", required=True)
     ap.add_argument("--expect-rate", type=int)
+    ap.add_argument("--expect-stack", choices=("psram", "internal-8k"), help="require actual placement and exit watermark")
     ap.add_argument("--auto-stop", action="store_true", help="explicitly stop local wired playback before/after capture")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
@@ -233,7 +249,7 @@ def main():
             raw_path = args.output.with_suffix(".serial.txt")
             with raw_path.open("w", encoding="utf-8") as raw:
                 lines = capture(args.port, args.baud, args.seconds, raw, args.auto_stop)
-        report = parse(lines, args.label, args.expect_rate)
+        report = parse(lines, args.label, args.expect_rate, args.expect_stack)
         if args.auto_stop:
             # A complete media cleanup is not enough: require successful join too.
             joined = {p["session"] for p in report["samples"] if p["phase"] == "media_task_joined" and p["result"] == 0}

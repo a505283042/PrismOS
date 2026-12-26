@@ -159,6 +159,8 @@ static int task_start(aster_os_task_t *out, const aster_os_task_config_t *config
 #endif
     if (config->name)
         (void)k_thread_name_set(&r->thread, config->name);
+    out->stack_actual = ASTER_OS_STACK_INTERNAL; /* legacy backend placement */
+    out->stack_min_bytes = UINT32_MAX;
     out->handle = r;
     k_thread_start(&r->thread);
     return 0;

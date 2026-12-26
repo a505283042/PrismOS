@@ -60,8 +60,13 @@ typedef struct {
     void *handle;
 } aster_os_sem_t;
 
+/* Firmware-port metadata only (not the guest ABI). Zero means legacy
+ * internal stack. A PSRAM preference may be declined by a backend. */
+enum { ASTER_OS_STACK_INTERNAL = 0, ASTER_OS_STACK_PSRAM = 1 };
 typedef struct {
     void *handle;
+    unsigned stack_actual;
+    uint32_t stack_min_bytes; /* valid after join; UINT32_MAX means unavailable */
 } aster_os_task_t;
 
 typedef void (*aster_os_task_fn)(void *context);
@@ -72,6 +77,8 @@ typedef struct {
     /* 0 is highest priority on all adapters; core=-1 means no affinity. */
     unsigned priority;
     int core;
+    unsigned stack_preference; /* ASTER_OS_STACK_*; preference, not requirement */
+    bool measure_stack; /* request exit watermark when supported */
 } aster_os_task_config_t;
 
 /* Negative errno results; sizes/counts are nonnegative. Implementations map

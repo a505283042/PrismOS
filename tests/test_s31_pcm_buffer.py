@@ -1,4 +1,5 @@
 """Host regression for the S31 decoded PCM ring and real decoder lifecycle."""
+import os
 import subprocess
 import shutil
 import tempfile
@@ -57,7 +58,15 @@ class PCMBuffer(unittest.TestCase):
     def test_dma_first_flac(self):
         self._lifecycle(True, 1)
 
-    def _lifecycle(self, flac, dma_mode=0):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required for FLAC case")
+    def test_pcm_psram_request(self):
+        self._lifecycle(True, 1, "psram")
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required for FLAC case")
+    def test_pcm_internal_8k_request(self):
+        self._lifecycle(True, 1, "internal-8k")
+
+    def _lifecycle(self, flac, dma_mode=0, stack_mode=None):
         # Real 24-bit WAV decoder exercises the same PCM producer used by FLAC.
         # 70000 frames exceeds the 49152-frame ring, including actual wrap.
         session='#include "aster_audio_qos.h"\n'+SESSION.replace('48000','96000').replace('4800','9600').replace('12000','70000')
@@ -108,6 +117,17 @@ struct task {''',1)
     aster_media_snapshot_t snap;assert(!aster_media_snapshot(&snap));
     assert(snap.pcm_active && snap.pcm_buffered_frames+512>=snap.pcm_prime_frames);
  } if(atomic_load(&fail_write))''',1)
+        if stack_mode:
+            common=common.replace('fopen(path,"rb")','fopen(!strcmp(path,"/SD:/music/test.flac") ? getenv("ASTER_TEST_FLAC") : path,"rb")')
+            session=session.replace('if (!strcmp(cfg->name,"aster_pcm_decode")) {', '''if (!strcmp(cfg->name,"aster_pcm_decode")) {
+    assert(cfg->measure_stack);
+#ifdef ASTER_S31_PCM_STACK_PSRAM
+    assert(cfg->stack_preference==ASTER_OS_STACK_PSRAM && cfg->stack_bytes==12288);
+#else
+    assert(cfg->stack_preference==ASTER_OS_STACK_INTERNAL && cfg->stack_bytes==8192);
+#endif
+    out->stack_actual=cfg->stack_preference;''',1)
+            session=session.replace('struct task *t=calloc(1,sizeof(*t));assert(t);','if(strcmp(cfg->name,"aster_pcm_decode")) assert(cfg->stack_preference==ASTER_OS_STACK_INTERNAL && !cfg->measure_stack);\n struct task *t=calloc(1,sizeof(*t));assert(t);',1)
         clock='\n#include <time.h>\nuint32_t aster_os_cycle_us(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)((uint64_t)t.tv_sec*1000000+t.tv_nsec/1000);}\n'
         if flac:
             # The compressed prefetch API requires a real blocking WAIT_FOREVER join.
@@ -130,12 +150,16 @@ struct task {''',1)
             cmd+=[str(p/'test.c')]+[str(ROOT/'common/audio'/n) for n in ('aster_audio_decoder.c','aster_audio_output.c','aster_media.c','aster_audio_qos.c')]
             if dma_mode:
                 cmd += ['-DASTER_S31_DMA_AWARE_ALLOC=1', f'-DDMA_TEST_MODE={dma_mode}']
+            if stack_mode:
+                cmd += ['-DASTER_S31_AUDIO_TASK_PLACEMENT=1']
+                if stack_mode == 'psram': cmd += ['-DASTER_S31_PCM_STACK_PSRAM=1']
             if flac:
                 cmd += ['-DASTER_S31_AUDIO_PREFETCH=1',str(ROOT/'common/audio/aster_audio_prefetch.c')]
             cmd += [str(ROOT/'common/port/aster_power.c'),'-pthread','-lm','-o',str(p/'test')]
             result=subprocess.run(cmd,capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
-            subprocess.run([str(p/'test'),str(audio)],check=True,timeout=25)
+            args=[str(p/'test'), '/SD:/music/test.flac' if stack_mode else str(audio)]
+            subprocess.run(args,check=True,timeout=25,env={**os.environ, 'ASTER_TEST_FLAC':str(audio)})
 
 if __name__=='__main__':
     unittest.main()
