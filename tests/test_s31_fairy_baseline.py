@@ -147,6 +147,24 @@ class Baseline(unittest.TestCase):
                        snapshot(3000000,30,288000,seek=1)):
             self.assertEqual(report(first+second)["result"],"REVIEW")
 
+    def test_animation_prefetch_required(self):
+        def lines(t, queued, hits, late):
+            return [l + f" anim_queued={queued} anim_hits={hits} anim_late={late}"
+                    if l.startswith("FAIRY STREAM ") else l
+                    for l in records(t, 10 if t==1000000 else 30)]
+        args=argparse.Namespace(label="animation",expect_theme="fairy",expect_rate=None,
+                                require_anim_prefetch=True)
+        def report(seq):
+            p=baseline.Parser()
+            samples=[s for l in seq if (s:=p.feed(l)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=lines(1000000,10,8,1)
+        good=report(first+lines(3000000,28,25,2))
+        self.assertEqual(good["result"],"CAPTURED")
+        self.assertEqual(good["animation_prefetch"],{"anim_queued":18,"anim_hits":17,"anim_late":1})
+        self.assertEqual(report(first+lines(3000000,28,8,2))["result"],"REVIEW")
+        self.assertEqual(report(records()+records(3000000,30))["result"],"REVIEW")
+
     def test_timing_wrap(self):
         cc=shutil.which("cc")
         if not cc:
