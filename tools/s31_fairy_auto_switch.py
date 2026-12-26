@@ -79,6 +79,7 @@ def baseline_args(a):
         max_pcm_empty_events=None if a.idle else 0,
         max_interval_progress_gap_ms=None if a.idle else a.max_gap_ms,
         min_switches=a.cycles*2,
+        require_adaptive_animation=getattr(a,"require_adaptive_animation",False),
     )
 
 
@@ -198,6 +199,7 @@ def main():
     parser.add_argument("--codec",choices=tuple(baseline.CODECS),default="flac")
     parser.add_argument("--pcm-kib",type=int,choices=(128,256,384,512),default=384)
     parser.add_argument("--max-gap-ms",type=float,default=150)
+    parser.add_argument("--require-adaptive-animation",action="store_true",help="Require enabled adaptive animation telemetry")
     parser.add_argument("--no-qos",action="store_true",help="A/B on firmware with QoS disabled, retains PCM checks")
     parser.add_argument("--idle",action="store_true",help="Test with playback stopped instead of high-rate PCM")
     parser.add_argument("--output",type=Path,default=Path("artifacts/fairy-baseline/qos-auto-switch.json"))

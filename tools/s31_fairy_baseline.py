@@ -18,6 +18,7 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+ADAPT_KEYS = "enabled active mode fps0 fps1 changes defers protect_ms hold_ms"
 QOS_KEYS = "active mode percent transitions protect warning critical load_waits anim_waits anim_defers timeouts"
 PCM_KEYS = "active capacity prime fill min empty empty_max_us fallback live_bytes"
 I2S_KEYS = "rate desc frames apll mclk prime drain_ms dma_bytes"
@@ -75,14 +76,14 @@ class Parser:
                     raise ValueError("Incomplete snapshot")
                 return cur
             kind = line.split()[1]
-            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS"):
+            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS", "ADAPT"):
                 return None
             record = fields(line)
-            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else KEYS[kind]
+            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else ADAPT_KEYS if kind == "ADAPT" else KEYS[kind]
             if not set(required.split()).issubset(record):
                 raise ValueError("Missing " + kind + " fields")
             for key in required.split():
-                if key not in ("active", "phase") or kind in ("PREFETCH", "PCM", "QOS"):
+                if key not in ("active", "phase") or kind in ("PREFETCH", "PCM", "QOS", "ADAPT"):
                     if not isinstance(record[key], int):
                         raise ValueError("Non-integer " + key)
             if kind in ("ACTOR", "LATENCY"):
@@ -195,6 +196,36 @@ def summarize(samples, invalid, args):
             findings.append("audio QoS resource wait timed out")
     elif getattr(args,"require_audio_qos",False):
         findings.append("audio QoS diagnostics required")
+    adapt = [s.get("ADAPT") for s in samples]
+    adaptive_summary = None
+    if adapt and all(p is not None for p in adapt):
+        adaptive_summary = {
+            "enabled": all(p["enabled"] == 1 for p in adapt),
+            "sampled_active_modes": sorted({p["mode"] for p in adapt if p["active"]}),
+            "sampled_active_fps": [sorted({p[f"fps{k}"] for p in adapt if p["active"]}) for k in range(2)],
+            "changes": delta32(adapt[0]["changes"],adapt[-1]["changes"]),
+            "defers": delta32(adapt[0]["defers"],adapt[-1]["defers"]),
+            "protect_ms": adapt[-1]["protect_ms"]-adapt[0]["protect_ms"],
+            "hold_ms": adapt[-1]["hold_ms"]-adapt[0]["hold_ms"],
+        }
+        for sample,p in zip(samples,adapt):
+            if (p["enabled"] not in (0,1) or p["active"] not in (0,1) or not 0<=p["mode"]<=3
+                    or any(not 0<=p[k]<=20 for k in ("fps0","fps1"))):
+                findings.append("invalid adaptive animation record")
+            if p["active"] and (not p["enabled"] or not sample["THEME"]["ready"]):
+                findings.append("adaptive controller active without mounted scene")
+            if not p["active"] and (p["mode"] or p["fps0"] or p["fps1"]):
+                findings.append("inactive adaptive controller retains pacing state")
+            if p["mode"]==1 and max(p["fps0"],p["fps1"])>6:
+                findings.append("adaptive protect cadence exceeds 6 fps")
+            if p["mode"]>=2 and (p["fps0"] or p["fps1"]):
+                findings.append("adaptive hold has nonzero target fps")
+        if adaptive_summary["protect_ms"]<0 or adaptive_summary["hold_ms"]<0:
+            findings.append("adaptive cumulative time reset")
+        if getattr(args,"require_adaptive_animation",False) and not adaptive_summary["enabled"]:
+            findings.append("adaptive animation not enabled")
+    elif getattr(args,"require_adaptive_animation",False):
+        findings.append("adaptive animation diagnostics required")
     media_errors = {}
     for sample in samples:
         m=sample["MEDIA"]
@@ -422,7 +453,7 @@ def summarize(samples, invalid, args):
                 "max_abs_interval_progress_gap_ms":max((abs(r["pcm_progress_gap_ms"]) for r in intervals if "pcm_progress_gap_ms" in r),default=None),
                 "last_prepare_us":samples[-1]["THEME"].get("prepare_us") if samples else None,
                 "last_commit_us":samples[-1]["THEME"].get("commit_us") if samples else None},
-            "pcm_buffer": pcm_summary, "audio_qos": qos_summary, "media_errors": list(media_errors.values()), "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+            "pcm_buffer": pcm_summary, "audio_qos": qos_summary, "adaptive_animation": adaptive_summary, "media_errors": list(media_errors.values()), "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -505,6 +536,7 @@ def main():
     p.add_argument("--expect-i2s-clock",choices=("apll","default"))
     p.add_argument("--expect-i2s-dma-desc",type=int,choices=(8,12,16,26))
     p.add_argument("--expect-i2s-dma-frames",type=int,choices=(128,256))
+    p.add_argument("--require-adaptive-animation",action="store_true",help="Require enabled adaptive animation telemetry; does not force audio pressure")
     p.add_argument("--require-audio-qos",action="store_true",help="Require active PCM QoS telemetry and no resource timeout during capture")
     p.add_argument("--expect-pcm-buffer-kib",type=int,choices=(128,256,384,512))
     p.add_argument("--max-pcm-empty-events",type=int,help="Maximum software PCM starvation events during one session; not DAC underruns")

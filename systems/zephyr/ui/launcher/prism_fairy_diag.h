@@ -36,6 +36,10 @@ typedef struct {
     bool pack_sequential;
     uint32_t prefetch_queued,prefetch_hits,prefetch_late;
     prism_fairy_latency_t pack_seek;
+    /* Optional adaptive controller: boot lifetime counts, mounted time only. */
+    bool adaptive_enabled,adaptive_active;
+    uint32_t adaptive_mode,adaptive_fps[PRISM_ACTORS],adaptive_changes,adaptive_defers;
+    uint64_t adaptive_protect_ms,adaptive_hold_ms;
 
 } prism_fairy_diag_t;
 /* Call after unlocking; no counter updates inside the file critical section.

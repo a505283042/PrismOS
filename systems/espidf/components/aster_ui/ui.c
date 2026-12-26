@@ -752,6 +752,11 @@ static void fairy_stats_poll(void)
            (unsigned long)d.prefetch_queued, (unsigned long)d.prefetch_hits, (unsigned long)d.prefetch_late,
            (unsigned long)d.pack_skips, (unsigned long)d.pack_cursor_invalidations,
            (unsigned)d.pack_sequential, (unsigned long)d.pack_chunk_bytes);
+    printf("FAIRY ADAPT enabled=%u active=%u mode=%lu fps0=%lu fps1=%lu changes=%lu defers=%lu protect_ms=%llu hold_ms=%llu\n",
+           (unsigned)d.adaptive_enabled,(unsigned)d.adaptive_active,(unsigned long)d.adaptive_mode,
+           (unsigned long)d.adaptive_fps[0],(unsigned long)d.adaptive_fps[1],
+           (unsigned long)d.adaptive_changes,(unsigned long)d.adaptive_defers,
+           (unsigned long long)d.adaptive_protect_ms,(unsigned long long)d.adaptive_hold_ms);
     for (unsigned k=0; k<PRISM_ACTORS; k++)
         printf("FAIRY ACTOR slot=%u presented=%lu state=%d frame=%d shown_state=%d shown_frame=%d paused=%u\n",
                k, (unsigned long)d.presented[k], d.state[k], d.frame[k], d.shown_state[k],

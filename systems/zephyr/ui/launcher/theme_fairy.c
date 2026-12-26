@@ -22,6 +22,10 @@
 #ifdef ASTER_S31_AUDIO_QOS
 #include "aster_audio_qos.h"
 #endif
+#if defined(PRISM_ADAPTIVE_ANIMATION) && defined(ASTER_S31_AUDIO_QOS)
+#define FAIRY_ADAPTIVE 1
+#include "prism_anim_governor.h"
+#endif
 #ifdef PRISM_AUDIO_PRIORITY_LOAD
 #include "aster_audio_io_qos.h"
 #endif
@@ -52,6 +56,9 @@ typedef struct {
     prism_pack_cursor_t pack_cursor;
     bool packed;
     int shown_state,shown_frame;
+#ifdef FAIRY_ADAPTIVE
+    prism_anim_pacer_t pacer;
+#endif
 } fairy_slot_t;
 static prism_scene_t scene;
 static fairy_slot_t slots[PRISM_ACTORS];
@@ -94,6 +101,25 @@ static uint64_t poll_after,day_after;
 static unsigned next_slot;
 static uint32_t cached_bytes;
 static prism_fairy_diag_t counters;
+#ifdef FAIRY_ADAPTIVE
+static prism_anim_governor_t adaptive;
+static uint32_t adaptive_defers;
+static unsigned adaptive_pressure(void){
+    aster_audio_qos_snapshot_t q;aster_audio_qos_snapshot(&q);
+    if(!q.active)return PR_ANIM_NORMAL;
+    switch(q.mode){
+    case ASTER_QOS_NORMAL:return PR_ANIM_NORMAL;
+    case ASTER_QOS_PROTECT:return PR_ANIM_PROTECT;
+    case ASTER_QOS_WARNING:return PR_ANIM_WARNING;
+    default:return PR_ANIM_CRITICAL;
+    }
+}
+static bool adaptive_request(unsigned k,uint64_t now){
+    fairy_slot_t *s=&slots[k];
+    if(prism_anim_can_request(&s->pacer,adaptive.mode,s->clock.def->fps,now))return true;
+    adaptive_defers++;return false;
+}
+#endif
 #ifdef PRISM_AUDIO_PRIORITY_LOAD
 /* While this worker exists it exclusively owns scene/layout/slots/scenery
  * and the bitmap counters. UI diagnostics use the last immutable snapshot.
@@ -133,6 +159,21 @@ void prism_fairy_diag(prism_fairy_diag_t *out){
 #endif
     out->bytes=cached_bytes+scenery.bytes;
     out->live=b.live;out->peak=b.peak;out->allocs=b.allocs;out->frees=b.frees;
+#ifdef FAIRY_ADAPTIVE
+    out->adaptive_enabled=true;out->adaptive_active=adaptive.active&&ready;
+    out->adaptive_mode=adaptive.mode;out->adaptive_changes=adaptive.changes;
+    out->adaptive_defers=adaptive_defers;
+    out->adaptive_protect_ms=adaptive.protect_ms;out->adaptive_hold_ms=adaptive.hold_ms;
+    /* Account the tail without mutating policy from a diagnostic read. */
+    uint64_t now=aster_os_uptime_ms();
+    if(out->adaptive_active&&now>=adaptive.last_ms){
+        if(prism_anim_hold(adaptive.mode))out->adaptive_hold_ms+=now-adaptive.last_ms;
+        else if(adaptive.mode==PR_ANIM_PROTECT)out->adaptive_protect_ms+=now-adaptive.last_ms;
+    }
+    for(unsigned k=0;k<PRISM_ACTORS;k++)
+        out->adaptive_fps[k]=out->adaptive_active&&slots[k].clock.def&&!slots[k].clock.paused?
+            prism_anim_target_fps(adaptive.mode,slots[k].clock.def->fps):0;
+#endif
     for(unsigned k=0;k<PRISM_ACTORS;k++){
         out->state[k]=ready?(int)slots[k].clock.state:-1;
         out->frame[k]=ready?(int)slots[k].clock.frame:-1;
@@ -163,6 +204,9 @@ static void present_actor(unsigned k,unsigned b,prism_state_t state,uint16_t fra
     const prism_layer_t *l=prism_layout_actor(&layout,k);
     lv_obj_set_pos(s->image,l->x-c->ax,l->y-c->ay);
     s->front=b;s->shown_state=state;s->shown_frame=frame;counters.presented[k]++;
+#ifdef FAIRY_ADAPTIVE
+    prism_anim_presented(&s->pacer,aster_os_uptime_ms());
+#endif
 }
 /* Open only during mount. Missing packs support legacy assets; malformed
  * packs fail closed. Holding a handle never holds the shared files lock. */
@@ -330,7 +374,14 @@ static bool pump_frame(void){
             unsigned k=(next_slot+i)%PRISM_ACTORS;fairy_slot_t *s=&slots[k];
             if(prism_layer_visible(prism_layout_actor(&layout,k),night)&&
                (s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame)){
+                #ifdef FAIRY_ADAPTIVE
+                uint64_t now=aster_os_uptime_ms();
+                if(!adaptive_request(k,now))continue;
+                #endif
                 if(!start_frame(k))return false;
+                #ifdef FAIRY_ADAPTIVE
+                prism_anim_requested(&s->pacer,now);
+                #endif
                 break;
             }
         }
@@ -548,6 +599,11 @@ static bool pump_frame(void){
             if(prism_frame_cancelled(&j->mailbox))retire_preload(j);
             else if(!j->ok){retire_preload(j);return false;}
             else if(due){
+#ifdef FAIRY_ADAPTIVE
+                if(!prism_anim_can_present(&s->pacer,adaptive.mode,s->clock.def->fps,aster_os_uptime_ms())){
+                    adaptive_defers++;continue;
+                }
+#endif
                 /* If the wall-clock skipped a frame, show the completed
                  * same-generation frame rather than blocking or starving. */
                 const prism_clip_t *c=&s->clock.def->clips[j->state];
@@ -563,12 +619,24 @@ static bool pump_frame(void){
         if(visible_now&&prism_frame_phase(&j->mailbox)==PRISM_FRAME_FREE){
             const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
             due=s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame;
-            if(due||c->count>1){
+            bool lookahead=c->count>1;
+#ifdef FAIRY_ADAPTIVE
+            /* No speculative reads at reduced cadence. */
+            lookahead=lookahead&&adaptive.mode==PR_ANIM_NORMAL;
+#endif
+            if(due||lookahead){
 #ifdef ASTER_S31_AUDIO_QOS
                 if(!aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)){aster_audio_qos_note_defer();continue;}
 #endif
+#ifdef FAIRY_ADAPTIVE
+                uint64_t now=aster_os_uptime_ms();
+                if(!adaptive_request(k,now))continue;
+#endif
                 uint16_t frame=due?s->clock.frame:(uint16_t)((s->clock.frame+1u)%c->count);
                 if(!queue_preload(k,frame))return false;
+#ifdef FAIRY_ADAPTIVE
+                prism_anim_requested(&s->pacer,now);
+#endif
             }
         }
     }
@@ -823,6 +891,9 @@ static bool fairy_mount(void){
     if(!start_preload_worker())return false;
 #endif
     ready=true;counters.mounts++;want_show=false;poll_after=day_after=0;next_slot=0;
+#ifdef FAIRY_ADAPTIVE
+    prism_anim_begin(&adaptive,adaptive_pressure(),aster_os_uptime_ms());
+#endif
     aster_ui_shell_catalog_ack();aster_ui_shell_settings_on_show();aster_ui_shell_volume_discard_pending();return true;
 }
 static bool fairy_show(void){
@@ -848,6 +919,9 @@ static bool fairy_show(void){
 static void fairy_hide(aster_ui_hide_reason_t why){
     (void)why;
     if(ready)counters.unmounts++;
+#ifdef FAIRY_ADAPTIVE
+    if(adaptive.active)prism_anim_end(&adaptive,aster_os_uptime_ms());
+#endif
 #ifdef PRISM_FAIRY_ASYNC_PREFETCH
     bool stopped=stop_preload_worker();
 #else
@@ -889,13 +963,23 @@ static void fairy_tick(void){
     aster_ui_shell_input_poll(fairy_touch,reset_drag);
     uint64_t now=aster_os_uptime_ms();
     aster_launcher_power_tick();
+    bool pressure_hold=false;
+#ifdef FAIRY_ADAPTIVE
+    unsigned prior=adaptive.mode;
+    if(prism_anim_update(&adaptive,adaptive_pressure(),now)&&adaptive.mode>prior){
+        /* Do not retain speculative work at higher audio pressure. A running
+         * worker owns its back buffer until mailbox completion. */
+        cancel_frame();
+    }
+    pressure_hold=prism_anim_hold(adaptive.mode);
+#endif
     if(aster_ui_shell_power_is_off()){
         cancel_frame();
         for(unsigned k=0;k<2;k++)prism_actor_pause(&slots[k].clock,now);
         return;
     }
     bool covered=aster_qpanel_is_open()||aster_ui_shell_settings_pages_open();
-    for(unsigned k=0;k<2;k++){if(covered||!prism_layer_visible(prism_layout_actor(&layout,k),night))prism_actor_pause(&slots[k].clock,now);else prism_actor_resume(&slots[k].clock,now);}
+    for(unsigned k=0;k<2;k++){if(covered||pressure_hold||!prism_layer_visible(prism_layout_actor(&layout,k),night))prism_actor_pause(&slots[k].clock,now);else prism_actor_resume(&slots[k].clock,now);}
     if(aster_ui_fonts_poll())lv_obj_invalidate(aster_ui_lvgl_screen());
     if(now>=poll_after){poll_media();poll_after=now+500;}
     if(now>=day_after){
@@ -915,7 +999,7 @@ static void fairy_tick(void){
         prism_actor_environment(&slots[k].clock,playing,night,now);
         prism_actor_tick(&slots[k].clock,now);
     }
-    if(covered)cancel_frame();
+    if(covered||pressure_hold)cancel_frame();
     else if(!pump_frame()){report_failure();return;}
     aster_ui_shell_catalog_ack();aster_ui_shell_settings_flush_brightness();aster_ui_shell_volume_flush();
     aster_ui_shell_settings_tick();if(!aster_ui_shell_power_is_off())aster_ui_lvgl_pump();
