@@ -12,7 +12,6 @@
 #include "hifi_cover_accel.h"
 #include "imgdec_internal.h"
 #include "aster_storage.h"
-
 #include "driver/jpeg_decode.h"
 #include "driver/ppa.h"
 #include "esp_heap_caps.h"
@@ -27,6 +26,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+#include "prism_dma_policy.h"
+static bool optional_dma_available(void)
+{
+    multi_heap_info_t h;
+    heap_caps_get_info(&h, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    return prism_dma_optional_budget(h.total_free_bytes,h.largest_free_block);
+}
+#endif
+
 
 /* A full 1400px square cover is 3.9MB of JPEG output. Refuse larger
  * operations instead of stealing all 16MB PSRAM from audio and WASM. */
@@ -192,6 +202,9 @@ int aster_hifi_cover_render_controlled(const char *path, uint32_t src_offset, ui
     if (!path || !guest_original || !guest_dim || !cap_w || !cap_h ||
         cap_w > 480 || cap_h > 480 || !out_w || !out_h || !result_flags)
         return ASTER_EINVAL;
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+    if (!optional_dma_available()) return ASTER_ENOTSUP;
+#endif
     if (!decoder_lock)
         decoder_lock = xSemaphoreCreateMutex();
     if (!decoder_lock)
@@ -263,6 +276,9 @@ int aster_hifi_cover_render_controlled(const char *path, uint32_t src_offset, ui
             result = ASTER_ENOTSUP;
             break;
         }
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+        if (!optional_dma_available()) { result = ASTER_ENOTSUP; break; }
+#endif
         if (!init_jpeg()) { result = ASTER_ENOTSUP; break; }
         uint32_t mcux = 8, mcuy = 8;
         if (info.sample_method == JPEG_DOWN_SAMPLING_YUV420) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "aster_media.h"
 #include "prism_dma_planner.h"
+#include "prism_dma_policy.h"
 #include "aster_audio_qos.h"
 #include "aster_audio_decoder.h"
 #include "aster_audio_output.h"
@@ -80,6 +81,7 @@ static int switch_output(uint32_t *current, bool *opened, uint32_t target,
 #ifndef ASTER_S31_PCM_BUFFER_KIB
 #define ASTER_S31_PCM_BUFFER_KIB 384
 #endif
+#define PCM_TASK_STACK_BYTES 12288u
 typedef struct {
     aster_pcm_ring_t ring;
     aster_os_task_t task;
@@ -204,7 +206,7 @@ static int pcm_start(pcm_pipeline_t *p)
     atomic_store(&p->halt, false);
     /* Below the existing priority-18 output worker. */
     const aster_os_task_config_t cfg = {
-        .name = "aster_pcm_decode", .stack_bytes = 12288, .priority = 17, .core = -1};
+        .name = "aster_pcm_decode", .stack_bytes = PCM_TASK_STACK_BYTES, .priority = 17, .core = -1};
     PRISM_DMA_POINT("pcm_task_before", 0, cfg.stack_bytes);
     int rc = aster_os_task_start(&p->task, &cfg, pcm_producer, p);
     PRISM_DMA_POINT("pcm_task_after", rc, cfg.stack_bytes);
@@ -250,6 +252,11 @@ static void media_worker(void *ctx)
     uint64_t position = 0;
 #ifdef ASTER_S31_PCM_BUFFER
     pcm_pipeline_t pipe = {0};
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+    /* Open can reserve DMA before the producer exists, but never bypass
+     * the PCM watermark. Native TX starts only after first-write preload. */
+    bool dma_early_open = false;
+#endif
 #endif
     /* The path is fixed for this decoder. Only this worker changes the
      * current endpoint or performs output I/O. */
@@ -301,6 +308,9 @@ static void media_worker(void *ctx)
             if (r) { error_stage = ASTER_MEDIA_ERR_ROUTE; break; }
         }
         if (seek != UINT64_MAX) {
+#if defined(ASTER_S31_PCM_BUFFER) && defined(ASTER_S31_DMA_AWARE_ALLOC)
+            dma_early_open = false;
+#endif
 #ifdef ASTER_S31_PCM_BUFFER
             if (pipe.enabled) {
                 #ifdef ASTER_S31_AUDIO_QOS
@@ -329,6 +339,9 @@ static void media_worker(void *ctx)
             give();
         }
         if (pause) {
+#if defined(ASTER_S31_PCM_BUFFER) && defined(ASTER_S31_DMA_AWARE_ALLOC)
+            dma_early_open = false;
+#endif
 #ifdef ASTER_S31_PCM_BUFFER
             if (pipe.enabled) { atomic_store(&pipe.pause, true); pipe.waiting = false; }
 #ifdef ASTER_S31_AUDIO_QOS
@@ -353,12 +366,40 @@ static void media_worker(void *ctx)
 #ifdef ASTER_S31_PCM_BUFFER
         if (pipe.enabled) {
             atomic_store(&pipe.pause, false);
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+            /* Attempt once per new producer, only for S31 native wired high
+             * rate. A rejected budget or early open error uses legacy order. */
+            if (!opened && !pipe.task.handle && endpoint == ASTER_AUDIO_OUTPUT_WIRED &&
+                !atomic_load(&stopping) && prism_dma_early_admit(format.rate, PCM_TASK_STACK_BYTES)) {
+                PRISM_DMA_POINT("dma_early_open_before", 0, format.rate);
+                PRISM_DMA_POINT("output_open_before", 0, format.rate);
+                int early = aster_audio_output_open(endpoint, &format);
+                PRISM_DMA_POINT("output_open_after", early, format.rate);
+                PRISM_DMA_POINT("dma_early_open_after", early, format.rate);
+                if (!early) { opened = true; dma_early_open = true; }
+            }
+#endif
             if (pcm_start(&pipe)) {
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+                /* An early DMA reservation must not turn a working buffered
+                 * path into synchronous fallback. Release and retry once. */
+                if (dma_early_open) {
+                    int closed = aster_audio_output_close(endpoint);
+                    if (closed) { r = closed; error_stage = ASTER_MEDIA_ERR_CLOSE; break; }
+                    opened = dma_early_open = false;
+                    PRISM_DMA_POINT("dma_early_retry", 0, format.rate);
+                    if (!pcm_start(&pipe)) continue;
+                }
+#endif
                 pcm_release(&pipe);
                 take(); status.pcm_fallback = 1; status.pcm_fallback_reason=2; give();
             }
         }
-        if (pipe.enabled && !opened) {
+        if (pipe.enabled && (!opened
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+                             || dma_early_open
+#endif
+                             )) {
             int terminal = atomic_load(&pipe.terminal);
             uint32_t fill = aster_pcm_readable(&pipe.ring);
 #ifdef ASTER_S31_AUDIO_QOS
@@ -370,6 +411,12 @@ static void media_worker(void *ctx)
                 continue;
             }
             if (terminal && !fill) { r = terminal < 0 ? terminal : 0; if(r) error_stage=ASTER_MEDIA_ERR_DECODE; ended = terminal == 1; break; }
+#ifdef ASTER_S31_DMA_AWARE_ALLOC
+            if (dma_early_open) {
+                PRISM_DMA_POINT("dma_early_primed", 0, fill);
+                dma_early_open = false;
+            }
+#endif
         }
 #endif
         if (!opened) {
@@ -500,7 +547,8 @@ static void media_worker(void *ctx)
     PRISM_DMA_POINT("decoder_close_after", closed, 0);
     if (!r && closed) { r = closed; error_stage=ASTER_MEDIA_ERR_CLOSE; }
     aster_os_free_external(pcm);
-    PRISM_DMA_POINT("media_cleanup_after", r, 0);
+    PRISM_DMA_POINT("media_cleanup_after",
+                    atomic_load(&stopping) && (r == -ECANCELED || r == -ENOTCONN) ? 0 : r, 0);
     take();
     if (atomic_load(&stopping) && (r == 0 || r == -ECANCELED || r == -ENOTCONN)) {
         status.state = ASTER_MEDIA_IDLE;

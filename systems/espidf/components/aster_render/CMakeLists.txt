@@ -38,3 +38,12 @@ option(PRISM_ENABLE_FAIRY_EXPERIMENT "Enable the local Fairy theme experiment" O
 if(PRISM_ENABLE_FAIRY_EXPERIMENT)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC PRISM_FAIRY_EXPERIMENT=1)
 endif()
+
+# Shared opt-in DMA allocation policy; no dependency on the audio component.
+if(CONFIG_IDF_TARGET_ESP32S31)
+    option(PRISM_ENABLE_S31_DMA_AWARE_ALLOC "Experimental high-rate DMA-first allocation policy" OFF)
+    if(PRISM_ENABLE_S31_DMA_AWARE_ALLOC)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE ASTER_S31_DMA_AWARE_ALLOC=1)
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${ROOT}/common/audio")
+    endif()
+endif()

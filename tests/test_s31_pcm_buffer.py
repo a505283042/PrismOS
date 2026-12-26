@@ -47,7 +47,17 @@ class PCMBuffer(unittest.TestCase):
     def test_native_hires_flac_dual_prefetch(self):
         self._lifecycle(True)
 
-    def _lifecycle(self, flac):
+    def test_dma_first_lifecycle(self):
+        self._lifecycle(False, 1)
+
+    def test_dma_first_task_failure_retry(self):
+        self._lifecycle(False, 2)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg required for FLAC case')
+    def test_dma_first_flac(self):
+        self._lifecycle(True, 1)
+
+    def _lifecycle(self, flac, dma_mode=0):
         # Real 24-bit WAV decoder exercises the same PCM producer used by FLAC.
         # 70000 frames exceeds the 49152-frame ring, including actual wrap.
         session='#include "aster_audio_qos.h"\n'+SESSION.replace('48000','96000').replace('4800','9600').replace('12000','70000')
@@ -82,6 +92,22 @@ class PCMBuffer(unittest.TestCase):
  assert(!allocations && !s.pcm_live_bytes);aster_audio_qos_snapshot(&q);assert(!q.active);
  return 0;
 }''')
+        if dma_mode:
+            session=session.replace('struct task {', '''static unsigned test_opens, test_closes, test_pcm_starts, test_writes;
+bool prism_dma_early_admit(uint32_t rate, size_t stack) {assert(rate==96000 && stack==12288);return true;}
+struct task {''',1)
+            session=session.replace('(void)cfg;struct task *t=calloc', '''if (!strcmp(cfg->name,"aster_pcm_decode")) {
+    ++test_pcm_starts;
+    if (test_pcm_starts==1) {assert(test_opens==1 && test_closes==0);if (DMA_TEST_MODE==2) return -ENOMEM;}
+    if (DMA_TEST_MODE==2 && test_pcm_starts==2) assert(test_closes==1);
+ }
+ struct task *t=calloc''',1)
+            session=session.replace('opened=true;return 0;', 'opened=true;test_opens++;return 0;',1)
+            session=session.replace('assert(opened);opened=false;return 0;', 'assert(opened);opened=false;test_closes++;return 0;',1)
+            session=session.replace('assert(opened);if(atomic_load(&fail_write))', '''assert(opened);if (++test_writes==1) {
+    aster_media_snapshot_t snap;assert(!aster_media_snapshot(&snap));
+    assert(snap.pcm_active && snap.pcm_buffered_frames+512>=snap.pcm_prime_frames);
+ } if(atomic_load(&fail_write))''',1)
         clock='\n#include <time.h>\nuint32_t aster_os_cycle_us(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)((uint64_t)t.tv_sec*1000000+t.tv_nsec/1000);}\n'
         if flac:
             # The compressed prefetch API requires a real blocking WAIT_FOREVER join.
@@ -102,6 +128,8 @@ class PCMBuffer(unittest.TestCase):
                  '-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-misleading-indentation']
             cmd+=['-I'+str(ROOT/path) for path in ('common/audio','common/port','contract/include','third_party/dr_libs')]
             cmd+=[str(p/'test.c')]+[str(ROOT/'common/audio'/n) for n in ('aster_audio_decoder.c','aster_audio_output.c','aster_media.c','aster_audio_qos.c')]
+            if dma_mode:
+                cmd += ['-DASTER_S31_DMA_AWARE_ALLOC=1', f'-DDMA_TEST_MODE={dma_mode}']
             if flac:
                 cmd += ['-DASTER_S31_AUDIO_PREFETCH=1',str(ROOT/'common/audio/aster_audio_prefetch.c')]
             cmd += [str(ROOT/'common/port/aster_power.c'),'-pthread','-lm','-o',str(p/'test')]

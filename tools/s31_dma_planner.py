@@ -103,6 +103,8 @@ def parse(lines, label, expect_rate=None):
     return {"schema": 1, "label": label, "result": "REVIEW" if reasons else "CAPTURED",
             "reasons": reasons, "capture": begin, "complete_sessions": completed,
             "observed_rates": rates, "expected_rate": expect_rate,
+            "early_open_sessions": sorted({p["session"] for p in points if p["phase"] == "dma_early_open_after" and p["result"] == 0}),
+            "early_primed_sessions": sorted({p["session"] for p in points if p["phase"] == "dma_early_primed"}),
             "samples": points, "adjacent_deltas": deltas, "largest_observed_drops": worst,
             "phase_intervals": intervals,
             "capture_net_delta": {k: last[k] - first[k] for k in METRICS} if first and last else None,
@@ -110,7 +112,7 @@ def parse(lines, label, expect_rate=None):
             "note": "Bytes; pools overlap; snapshots are not atomic across pools. Deltas include concurrent tasks and are not allocation attribution. value is phase-specific (requested bytes or rate). Configured DMA payload is not actual allocation. CAPTURED is not audio QoS PASS."}
 
 
-def capture(port, baud, seconds, raw):
+def capture(port, baud, seconds, raw, auto_stop=False):
     import serial
     with serial.Serial(port=None, baudrate=baud, timeout=0.2) as ser:
         ser.port = port
@@ -150,16 +152,47 @@ def capture(port, baud, seconds, raw):
                             raise RuntimeError(line)
                 i = len(lines)
             raise TimeoutError(f"no response: {marker}")
+        def stop_player():
+            command("player-stop")
+            response = await_line("DMA PLAN PLAYER stop_result=")
+            if not response.endswith("stop_result=0"):
+                raise RuntimeError(response)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                command("player-state")
+                line = await_line("DMA PLAN PLAYER state=", 3)
+                state = int(line.rsplit("state=", 1)[1])
+                if state in (0, 4, 5):
+                    if state == 5: raise RuntimeError("player entered ERROR")
+                    return
+                time.sleep(0.25)
+            raise TimeoutError("player did not stop")
         owned = False
         stopped = False
         try:
+            if auto_stop:
+                stop_player()
+                time.sleep(2)
             command("start")
             await_line("DMA PLAN CONTROL state=recording")
             owned = True
-            print(f"Recording {seconds}s. Start playback now; stop music at least 5s before capture ends.", flush=True)
+            print(f"Recording {seconds}s. Start playback now; " +
+                  ("the tool will stop local playback automatically." if auto_stop else
+                   "stop music at least 5s before capture ends."), flush=True)
             deadline = time.monotonic() + seconds
-            while time.monotonic() < deadline:
+            while time.monotonic() < deadline - (5 if auto_stop else 0):
                 read()
+            if auto_stop:
+                stop_player()
+                # Let the FreeRTOS idle task reclaim dynamic stacks after join.
+                settle = time.monotonic() + 5
+                while time.monotonic() < settle:
+                    read()
+                # Poll again after the idle grace; info reaps a finished worker.
+                command("player-state")
+                line = await_line("DMA PLAN PLAYER state=", 3)
+                if int(line.rsplit("state=", 1)[1]) not in (0, 4):
+                    raise RuntimeError("local playback restarted or failed during settle")
             command("stop")
             await_line("DMA PLAN CONTROL state=stopped")
             stopped = True
@@ -187,6 +220,7 @@ def main():
     ap.add_argument("--seconds", type=int, default=45)
     ap.add_argument("--label", required=True)
     ap.add_argument("--expect-rate", type=int)
+    ap.add_argument("--auto-stop", action="store_true", help="explicitly stop local wired playback before/after capture")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
     if args.seconds < 10:
@@ -198,8 +232,14 @@ def main():
         else:
             raw_path = args.output.with_suffix(".serial.txt")
             with raw_path.open("w", encoding="utf-8") as raw:
-                lines = capture(args.port, args.baud, args.seconds, raw)
+                lines = capture(args.port, args.baud, args.seconds, raw, args.auto_stop)
         report = parse(lines, args.label, args.expect_rate)
+        if args.auto_stop:
+            # A complete media cleanup is not enough: require successful join too.
+            joined = {p["session"] for p in report["samples"] if p["phase"] == "media_task_joined" and p["result"] == 0}
+            if not set(report["complete_sessions"]) & joined:
+                report["reasons"].append("no completed session with observed task join")
+                report["result"] = "REVIEW"
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"{report['result']}: {args.output}")
         return 0 if report["result"] == "CAPTURED" else 2

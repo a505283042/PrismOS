@@ -188,8 +188,26 @@ static void perf_event(lv_event_t *event)
 int aster_idf_ui_command(int argc, char **argv)
 {
 #if !defined(ASTER_IDF_HOST_TEST) && defined(ASTER_S31_DMA_PLANNER)
-    if (argc >= 3 && !strcmp(argv[2], "dma-plan"))
+    if (argc >= 3 && !strcmp(argv[2], "dma-plan")) {
+        /* Explicit local-player controls for an automated full lifecycle test.
+         * Use the service rather than raw media_stop to cancel autoplay intent. */
+        if (argc == 4 && (!strcmp(argv[3], "player-stop") || !strcmp(argv[3], "player-state"))) {
+            aster_player_info_t info = {0};
+            int result = aster_player_service_info(&info);
+            if (result) return result;
+            if (info.mode != ASTER_PLAYER_LOCAL || (info.flags & ASTER_PLAYER_F_BT_OUTPUT))
+                return ASTER_ESTATE;
+            if (!strcmp(argv[3], "player-stop")) {
+                const aster_player_request_t req = {.size=sizeof(req), .version=1, .command=ASTER_PLAYER_STOP};
+                result = aster_player_service_control(&req);
+                printf("DMA PLAN PLAYER stop_result=%d\n", result);
+            } else {
+                printf("DMA PLAN PLAYER state=%lu\n", (unsigned long)info.state);
+            }
+            return result;
+        }
         return prism_dma_planner_command(argc - 3, argv + 3);
+    }
 #endif
 #if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_MEMORY_PROFILER)
     if (argc >= 3 && !strcmp(argv[2], "memory"))
