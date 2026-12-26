@@ -31,6 +31,7 @@ typedef struct {
      * count every preparation attempt, including failed stat/validation. */
     prism_fairy_latency_t open_lock,open_stat,open_check,open_io,open_unlock;
     uint32_t pack_live,pack_opens,pack_closes;
+    uint32_t prefetch_queued,prefetch_hits,prefetch_late;
     prism_fairy_latency_t pack_seek;
 
 } prism_fairy_diag_t;

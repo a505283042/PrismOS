@@ -23,6 +23,7 @@ AUDIO_FIELDS = ("codec","session","seeks","decode_calls","decode_us","decode_max
                 "write_calls","write_us","write_max_us","write_eagain","direct_reads","direct_us",
                 "direct_max_us","index_reads","index_us","index_max_us")
 PREFETCH_FIELDS = ("generation","read_count","read_us","read_max_us")
+ANIM_FIELDS = ("anim_queued", "anim_hits", "anim_late")
 PHASES = ("mount", "background", "open", "read_lock", "read_io", "close")
 PACK_FIELDS = ("pack_live", "pack_opens", "pack_closes", "pack_seeks", "pack_seek_us", "pack_seek_max_us")
 OPEN_PHASES = ("open_lock", "open_stat", "open_check", "open_io", "open_unlock")
@@ -229,6 +230,13 @@ def summarize(samples, invalid, args):
         if getattr(args,"require_pack",False) and (not seeks or pack_breakdown["opens"] or pack_breakdown["closes"] or
             not breakdown or breakdown["attempts"]):
             findings.append("packed steady-state requires seeks without file opens/closes or legacy preparations")
+    animation_prefetch = None
+    if len(samples)>=2 and all(all(type(s["STREAM"].get(k)) is int for k in ANIM_FIELDS) for s in samples):
+        first,last=samples[0]["STREAM"],samples[-1]["STREAM"]
+        animation_prefetch={k:delta32(first[k],last[k]) for k in ANIM_FIELDS}
+    if getattr(args,"require_anim_prefetch",False) and (not animation_prefetch or
+            not animation_prefetch["anim_queued"] or not animation_prefetch["anim_hits"]):
+        findings.append("active animation prefetch with on-time presents required")
     audio_breakdown=None
     if audio_diag and len(samples)>=2:
         a,b=samples[0],samples[-1]
@@ -268,7 +276,7 @@ def summarize(samples, invalid, args):
                 findings.append("prefetch generation changed or diagnostics unavailable")
         elif steady_required:
             findings.append("media session, seek, endpoint, or playback state changed; progress not comparable")
-    return {"schema": 1, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+    return {"schema": 1, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -337,6 +345,7 @@ def main():
     expected.add_argument("--expect-rate",type=int)
     expected.add_argument("--expect-idle",action="store_true")
     p.add_argument("--require-pack",action="store_true",help="Require two persistent PRAP handles and no legacy frame opens")
+    p.add_argument("--require-anim-prefetch",action="store_true",help="Require queued async actor requests and on-time presents in the interval")
     p.add_argument("--require-split",action="store_true",help="Require schema 2 and consistent open-phase data")
     p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed audio prefetch in every sample")
     p.add_argument("--expect-codec",choices=tuple(CODECS))

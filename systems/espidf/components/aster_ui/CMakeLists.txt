@@ -28,4 +28,8 @@ option(PRISM_ENABLE_FAIRY_EXPERIMENT "Enable the local Fairy theme experiment" O
 if(PRISM_ENABLE_FAIRY_EXPERIMENT)
     target_sources(${COMPONENT_LIB} PRIVATE "${UI}/launcher/prism_actor_runtime.c" "${UI}/launcher/prism_scene_resource.c" "${UI}/launcher/prism_scene_view.c" "${UI}/launcher/theme_fairy.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE PRISM_FAIRY_EXPERIMENT=1)
+    option(PRISM_ENABLE_FAIRY_ASYNC_PREFETCH "S31 asynchronous Fairy actor frame streaming" ON)
+    if(CONFIG_IDF_TARGET_ESP32S31 AND PRISM_ENABLE_FAIRY_ASYNC_PREFETCH)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE PRISM_FAIRY_ASYNC_PREFETCH=1)
+    endif()
 endif()

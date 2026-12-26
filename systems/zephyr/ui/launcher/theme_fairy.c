@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* P1.3.3.2: UI owner only, no APP ABI changes. Cooperative frame reads:
- * one bounded SD read per tick, no background worker/decoder. Mount and
- * day/night background reads remain synchronous; hardware QoS is not certified. */
+/* UI owner only for LVGL. S31 optional async frame prefetch; mount and
+ * day/night background reads remain synchronous. Other targets retain
+ * cooperative reads. No APP ABI changes; hardware QoS requires testing. */
 #include "ui_theme.h"
 #include "ui_shell.h"
 #include "ui_shell_input.h"
@@ -22,6 +22,9 @@
 #include <src/misc/cache/instance/lv_image_cache.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+#include "prism_frame_mailbox.h"
+#endif
 
 #define FAIRY_ROOT "/SD:/prism/themes/fairy/"
 #define FRAME_CHUNK (32u*1024u)
@@ -41,6 +44,7 @@ static prism_layout_t layout;
 static prism_scene_view_t scenery;
 static lv_obj_t *root,*clock_label,*date_label,*card,*track_label,*artist_label,*progress,*elapsed_label,*duration_label;
 static lv_obj_t *controls[3],*glyphs[3][2];
+#ifndef PRISM_FAIRY_ASYNC_PREFETCH
 typedef struct {
     aster_os_file_t file;
     size_t offset,size;
@@ -50,6 +54,25 @@ typedef struct {
     bool open,packed;
 } frame_read_t;
 static frame_read_t pending;
+#else
+typedef struct {
+    prism_frame_mailbox_t mailbox;
+    unsigned back;
+    prism_state_t state;
+    uint16_t frame;
+    uint64_t epoch;
+    size_t size;
+    uint32_t pack_offset;
+    char path[PRISM_RESOURCE_PATH_MAX];
+    bool ok;
+    prism_fairy_diag_t io;
+} fairy_prefetch_t;
+static fairy_prefetch_t preload[PRISM_ACTORS];
+static aster_os_task_t preload_worker;
+static aster_os_sem_t preload_wake;
+static atomic_bool preload_stop;
+static bool preload_quarantined;
+#endif
 static bool ready,want_show,night,playing,player_known;
 static uint32_t playback_state;
 static uint64_t poll_after,day_after;
@@ -63,7 +86,13 @@ void prism_fairy_diag(prism_fairy_diag_t *out){
     out->ready=ready;out->night=ready&&night;out->playing=ready&&playing;
     out->pack_live=0;
     for(unsigned k=0;k<PRISM_ACTORS;k++)if(slots[k].packed)out->pack_live++;
-    out->pending=pending.open;out->bytes=cached_bytes+scenery.bytes;
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+    out->pending=false;
+    for(unsigned k=0;k<PRISM_ACTORS;k++)if(prism_frame_phase(&preload[k].mailbox)==PRISM_FRAME_QUEUED)out->pending=true;
+#else
+    out->pending=pending.open;
+#endif
+    out->bytes=cached_bytes+scenery.bytes;
     out->live=b.live;out->peak=b.peak;out->allocs=b.allocs;out->frees=b.frees;
     for(unsigned k=0;k<PRISM_ACTORS;k++){
         out->state[k]=ready?(int)slots[k].clock.state:-1;
@@ -127,14 +156,15 @@ static void close_pack(fairy_slot_t *s){
     s->packed=false;counters.pack_closes++;
     if(r)counters.errors++;
 }
-static bool seek_pack(fairy_slot_t *s,uint32_t offset){
+static bool seek_pack_counted(fairy_slot_t *s,uint32_t offset,prism_fairy_diag_t *diag){
     uint32_t begin=aster_os_cycle_us();
     aster_service_files_lock();
     int r=aster_os_file_seek(&s->pack,offset,ASTER_OS_SEEK_SET);
     aster_service_files_unlock();
-    prism_fairy_latency_record(&counters.pack_seek,begin,aster_os_cycle_us());
+    prism_fairy_latency_record(&diag->pack_seek,begin,aster_os_cycle_us());
     return !r;
 }
+static bool seek_pack(fairy_slot_t *s,uint32_t offset){return seek_pack_counted(s,offset,&counters);}
 static bool initial_pack_frame(fairy_slot_t *s,prism_bitmap_t *buf,const prism_clip_t *c){
     uint32_t offset,size;
     if(!prism_pack_frame(&s->pack_index,s->clock.state,s->clock.frame,&offset,&size)||
@@ -159,6 +189,7 @@ static bool load_actor(unsigned k){
        !prism_bitmap_load(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8))return false;
     present_actor(k,b,s->clock.state,s->clock.frame);return true;
 }
+#ifndef PRISM_FAIRY_ASYNC_PREFETCH
 /* Only one in-flight file and never write the displayed buffer. Close on
  * state change, overlay, screen off, or hide before freeing any pixels. */
 static int close_frame_file(void){
@@ -244,6 +275,183 @@ static bool pump_frame(void){
     next_slot=(pending.slot+1)%PRISM_ACTORS;
     cancel_frame();aster_ui_lvgl_request_frame();return true;
 }
+
+#else
+/* Exactly one worker, one look-ahead buffer per actor, no new bitmap
+ * allocations. Only the worker touches pack handles during steady state.
+ * The UI accesses completed payloads after acquire and owns all LVGL calls. */
+static bool read_preload(unsigned k,fairy_prefetch_t *j){
+    fairy_slot_t *s=&slots[k];prism_fairy_diag_t *d=&j->io;
+    aster_os_file_t file={0};
+    if(prism_frame_cancelled(&j->mailbox))return false;
+    if(s->packed){
+        if(!seek_pack_counted(s,j->pack_offset,d))return false;
+    }else{
+        aster_os_entry_t st={0};
+        uint32_t begin=aster_os_cycle_us();
+        aster_service_files_lock();
+        uint32_t locked=aster_os_cycle_us();
+        int r=aster_os_stat(j->path,&st);
+        uint32_t stated=aster_os_cycle_us();
+        bool valid=!r&&st.type==ASTER_OS_FILE&&st.size==j->size;
+        uint32_t checked=aster_os_cycle_us(),opened=checked;
+        bool ok=false;
+        if(valid){ok=!aster_os_file_open(&file,j->path,ASTER_OS_READ);opened=aster_os_cycle_us();}
+        aster_service_files_unlock();
+        prism_fairy_open_record(d,begin,locked,stated,checked,opened,aster_os_cycle_us(),valid);
+        if(!ok)return false;
+    }
+    size_t done=0;
+    while(done<j->size&&!prism_frame_cancelled(&j->mailbox)){
+        size_t n=j->size-done;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
+        uint32_t lock_begin=aster_os_cycle_us();
+        aster_service_files_lock();
+        uint32_t io_begin=aster_os_cycle_us();
+        int got=aster_os_file_read(s->packed?&s->pack:&file,s->buf[j->back].pixels+done,n);
+        uint32_t io_end=aster_os_cycle_us();
+        aster_service_files_unlock();
+        prism_fairy_latency_record(&d->read_lock,lock_begin,io_begin);
+        prism_fairy_latency_record(&d->read_io,io_begin,io_end);
+        if(got<=0||(size_t)got>n)break;
+        done+=(size_t)got;d->reads++;d->read_bytes+=(uint32_t)got;
+        if((uint32_t)got>d->max_read)d->max_read=(uint32_t)got;
+        /* Give other storage users a scheduling opportunity between chunks. */
+        if(done<j->size)aster_os_sleep_ms(1);
+    }
+    int closed=0;
+    if(!s->packed){
+        uint32_t begin=aster_os_cycle_us();
+        aster_service_files_lock();closed=aster_os_file_close(&file);aster_service_files_unlock();
+        prism_fairy_latency_record(&d->close,begin,aster_os_cycle_us());
+    }
+    return !closed&&done==j->size&&!prism_frame_cancelled(&j->mailbox);
+}
+static void preload_main(void *unused){
+    (void)unused;
+    while(!atomic_load(&preload_stop)){
+        bool worked=false;
+        for(unsigned k=0;k<PRISM_ACTORS&&!atomic_load(&preload_stop);k++){
+            fairy_prefetch_t *j=&preload[k];
+            if(prism_frame_phase(&j->mailbox)!=PRISM_FRAME_QUEUED)continue;
+            j->ok=read_preload(k,j);
+            prism_frame_complete(&j->mailbox);
+            worked=true;
+        }
+        if(!worked)(void)aster_os_sem_take(&preload_wake,ASTER_OS_WAIT_FOREVER);
+    }
+}
+static void merge_latency(prism_fairy_latency_t *to,const prism_fairy_latency_t *from){
+    to->count+=from->count;to->total_us+=from->total_us;
+    if(from->max_us>to->max_us)to->max_us=from->max_us;
+}
+static void retire_preload(fairy_prefetch_t *j){
+    const prism_fairy_diag_t *d=&j->io;
+    counters.reads+=d->reads;counters.read_bytes+=d->read_bytes;
+    if(d->max_read>counters.max_read)counters.max_read=d->max_read;
+#define MERGE_LATENCY(field) merge_latency(&counters.field,&d->field)
+    MERGE_LATENCY(pack_seek);MERGE_LATENCY(open);MERGE_LATENCY(open_lock);
+    MERGE_LATENCY(open_stat);MERGE_LATENCY(open_check);MERGE_LATENCY(open_io);
+    MERGE_LATENCY(open_unlock);MERGE_LATENCY(read_lock);MERGE_LATENCY(read_io);
+    MERGE_LATENCY(close);
+#undef MERGE_LATENCY
+    prism_frame_retire(&j->mailbox);
+}
+static void cancel_frame(void){
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        fairy_prefetch_t *j=&preload[k];
+        if(prism_frame_phase(&j->mailbox)==PRISM_FRAME_FREE)continue;
+        if(prism_frame_cancel(&j->mailbox))counters.cancels++;
+        if(prism_frame_phase(&j->mailbox)==PRISM_FRAME_DONE)retire_preload(j);
+    }
+}
+static bool start_preload_worker(void){
+    if(preload_worker.handle||preload_quarantined)return false;
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        atomic_init(&preload[k].mailbox.phase,PRISM_FRAME_FREE);
+        atomic_init(&preload[k].mailbox.cancelled,false);
+    }
+    atomic_store(&preload_stop,false);
+    if(aster_os_sem_create(&preload_wake,0,1))return false;
+    const aster_os_task_config_t cfg={.name="prism_frames",.stack_bytes=4096,.priority=22,.core=-1};
+    if(aster_os_task_start(&preload_worker,&cfg,preload_main,NULL)){
+        (void)aster_os_sem_destroy(&preload_wake);return false;
+    }
+    return true;
+}
+static bool stop_preload_worker(void){
+    cancel_frame();
+    if(!preload_worker.handle)return !preload_quarantined;
+    atomic_store(&preload_stop,true);
+    (void)aster_os_sem_give(&preload_wake);
+    if(aster_os_task_join(&preload_worker,ASTER_OS_WAIT_FOREVER)){
+        /* Never close files or free a possibly running worker's buffers. */
+        preload_quarantined=true;return false;
+    }
+    (void)aster_os_sem_destroy(&preload_wake);
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        fairy_prefetch_t *j=&preload[k];
+        if(prism_frame_phase(&j->mailbox)==PRISM_FRAME_DONE)retire_preload(j);
+        else prism_frame_retire(&j->mailbox); /* worker exited before dequeuing */
+    }
+    preload_quarantined=false;
+    return true;
+}
+static bool queue_preload(unsigned k,uint16_t frame){
+    fairy_slot_t *s=&slots[k];fairy_prefetch_t *j=&preload[k];
+    const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
+    unsigned b=s->front^1u;prism_bitmap_t *buf=&s->buf[b];
+    size_t size=ASTER_ICON_HDR_SIZE+aster_icon_payload_size(ASTER_ICON_CF_RGB565A8,c->w,c->h);
+    if(!buf->pixels||size>buf->capacity)return false;
+    if(s->packed){
+        uint32_t n;
+        if(!prism_pack_frame(&s->pack_index,s->clock.state,frame,&j->pack_offset,&n)||n!=size)return false;
+    }else if(!actor_path(j->path,sizeof(j->path),k,s->clock.state,frame))return false;
+    if(buf->dsc.data)lv_image_cache_drop(&buf->dsc);
+    memset(&j->io,0,sizeof(j->io));j->back=b;j->state=s->clock.state;
+    j->frame=frame;j->epoch=s->clock.epoch;j->size=size;j->ok=false;
+    prism_frame_publish(&j->mailbox);
+    counters.prefetch_queued++;
+    (void)aster_os_sem_give(&preload_wake);
+    return true;
+}
+static bool pump_frame(void){
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        fairy_slot_t *s=&slots[k];fairy_prefetch_t *j=&preload[k];
+        bool visible_now=!s->clock.paused&&prism_layer_visible(prism_layout_actor(&layout,k),night);
+        unsigned phase=prism_frame_phase(&j->mailbox);
+        if(phase!=PRISM_FRAME_FREE&&(!visible_now||j->state!=s->clock.state||j->epoch!=s->clock.epoch)){
+            if(prism_frame_cancel(&j->mailbox))counters.cancels++;
+        }
+        bool due=s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame;
+        if(phase==PRISM_FRAME_DONE){
+            if(prism_frame_cancelled(&j->mailbox))retire_preload(j);
+            else if(!j->ok){retire_preload(j);return false;}
+            else if(due){
+                /* If the wall-clock skipped a frame, show the completed
+                 * same-generation frame rather than blocking or starving. */
+                const prism_clip_t *c=&s->clock.def->clips[j->state];
+                if(j->back==s->front||!prism_bitmap_finish(&s->buf[j->back],j->size,c->w,c->h,ASTER_ICON_CF_RGB565A8)){
+                    retire_preload(j);return false;
+                }
+                if(j->frame==s->clock.frame)counters.prefetch_hits++;
+                else counters.prefetch_late++;
+                present_actor(k,j->back,j->state,j->frame);
+                retire_preload(j);aster_ui_lvgl_request_frame();
+            }
+        }
+        if(visible_now&&prism_frame_phase(&j->mailbox)==PRISM_FRAME_FREE){
+            const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
+            due=s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame;
+            if(due||c->count>1){
+                uint16_t frame=due?s->clock.frame:(uint16_t)((s->clock.frame+1u)%c->count);
+                if(!queue_preload(k,frame))return false;
+            }
+        }
+    }
+    return true;
+}
+#endif
+
 static lv_obj_t *lab(lv_obj_t *parent,const char *text,int x,int y,int w,unsigned px,uint32_t color){
     lv_obj_t *o=lv_label_create(parent);if(!o)return NULL;
     lv_obj_set_pos(o,x,y);lv_obj_set_width(o,w);lv_obj_set_style_text_font(o,aster_ui_font(px),0);
@@ -345,6 +553,9 @@ static void poll_media(void){
 }
 static bool fairy_mount(void){
     if(ready)return true;
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+    if(preload_worker.handle||preload_quarantined)return false;
+#endif
     if(!aster_ui_shell_storage_mounted()||!prism_scene_read(FAIRY_ROOT,&scene,&layout))return false;
     aster_ui_shell_input_prepare_show();
     if(aster_ui_lvgl_width()!=460||aster_ui_lvgl_height()!=460||
@@ -388,6 +599,9 @@ static bool fairy_mount(void){
     lv_obj_set_style_text_align(duration_label,LV_TEXT_ALIGN_RIGHT,0);
     if(!button(0,14,on_prev)||!button(1,83,on_play)||!button(2,152,on_next))return false;
     color_ui();song[0]=artist[0]=0;poll_media();
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+    if(!start_preload_worker())return false;
+#endif
     ready=true;counters.mounts++;want_show=false;poll_after=day_after=0;next_slot=0;
     aster_ui_shell_catalog_ack();aster_ui_shell_settings_on_show();aster_ui_shell_volume_discard_pending();return true;
 }
@@ -402,11 +616,17 @@ static bool fairy_show(void){
 static void fairy_hide(aster_ui_hide_reason_t why){
     (void)why;
     if(ready)counters.unmounts++;
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+    bool stopped=stop_preload_worker();
+#else
     cancel_frame();
-    for(unsigned k=0;k<PRISM_ACTORS;k++)close_pack(&slots[k]);
+    bool stopped=true;
+#endif
+    if(stopped)for(unsigned k=0;k<PRISM_ACTORS;k++)close_pack(&slots[k]);
     if(root){aster_ui_shell_input_prepare_hide();aster_ui_shell_clear_for_hide();}
     root=clock_label=date_label=card=track_label=artist_label=progress=elapsed_label=duration_label=NULL;
     memset(controls,0,sizeof(controls));memset(glyphs,0,sizeof(glyphs));ready=want_show=false;
+    if(!stopped){counters.errors++;return;}
     for(unsigned k=0;k<PRISM_ACTORS;k++){prism_bitmap_drop(&slots[k].buf[0],&cached_bytes);prism_bitmap_drop(&slots[k].buf[1],&cached_bytes);memset(&slots[k],0,sizeof(slots[k]));}
     prism_scene_view_release(&scenery);playing=player_known=false;playback_state=0;cached_bytes=0;
 }
@@ -426,7 +646,14 @@ static void fairy_tick(void){
         if(!fairy_show()){fairy_hide(ASTER_UI_HIDE_REFRESH);aster_ui_shell_theme_report_mount_failure();return;}
     }
     if(!ready)return;
-    if(!aster_ui_shell_storage_mounted()){cancel_frame();for(unsigned k=0;k<PRISM_ACTORS;k++)close_pack(&slots[k]);report_failure();return;}
+    if(!aster_ui_shell_storage_mounted()){
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+        if(stop_preload_worker())for(unsigned k=0;k<PRISM_ACTORS;k++)close_pack(&slots[k]);
+#else
+        cancel_frame();for(unsigned k=0;k<PRISM_ACTORS;k++)close_pack(&slots[k]);
+#endif
+        report_failure();return;
+    }
     aster_ui_shell_input_poll(fairy_touch,reset_drag);
     uint64_t now=aster_os_uptime_ms();
     aster_launcher_power_tick();
