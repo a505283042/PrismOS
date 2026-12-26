@@ -76,11 +76,17 @@ static void *decoder_alloc(size_t bytes, void *ctx)
     aster_audio_decoder_t *d = ctx;
     if (bytes > DECODER_BUDGET - d->info.allocated ||
         bytes > SIZE_MAX - sizeof(allocation_header)) {
+        d->info.alloc_fail_bytes = bytes;
+        d->info.alloc_fail_live = d->info.allocated;
+        d->info.alloc_fail_reason = 1;
         d->io_error = -ENOMEM;
         return NULL;
     }
     allocation_header *h = aster_os_alloc_external(bytes + sizeof(*h));
     if (!h) {
+        d->info.alloc_fail_bytes = bytes;
+        d->info.alloc_fail_live = d->info.allocated;
+        d->info.alloc_fail_reason = 2;
         d->io_error = -ENOMEM;
         return NULL;
     }

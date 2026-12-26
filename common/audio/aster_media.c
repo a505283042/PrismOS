@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "aster_media.h"
+#include "aster_audio_qos.h"
 #include "aster_audio_decoder.h"
 #include "aster_audio_output.h"
 #include "aster_os.h"
@@ -108,6 +109,9 @@ static void pcm_producer(void *arg)
         if (elapsed > status.decode_max_us) status.decode_max_us = elapsed;
         status.decoder_bytes = info.allocated;
         status.decoder_peak = info.peak_allocated;
+        status.decoder_alloc_fail_reason = info.alloc_fail_reason;
+        status.decoder_alloc_fail_bytes = info.alloc_fail_bytes;
+        status.decoder_alloc_fail_live = info.alloc_fail_live;
         status.direct_reads = info.direct_reads;
         status.direct_us = info.direct_us;
         status.direct_max_us = info.direct_max_us;
@@ -146,6 +150,9 @@ static void pcm_release(pcm_pipeline_t *p)
     aster_os_free_external(p->scratch);
     p->data = p->scratch = NULL;
     p->enabled = false;
+#ifdef ASTER_S31_AUDIO_QOS
+    aster_audio_qos_publish(false,0,0);
+#endif
     take();
     status.pcm_active = status.pcm_live_bytes = status.pcm_buffered_frames = 0;
     give();
@@ -159,7 +166,7 @@ static void pcm_allocate(pcm_pipeline_t *p, aster_audio_decoder_t *decoder,
     p->scratch = aster_os_alloc_external(512 * 2 * sizeof(int32_t));
     if (!p->data || !p->scratch) {
         pcm_release(p);
-        take(); status.pcm_fallback = 1; give();
+        take(); status.pcm_fallback = 1; status.pcm_fallback_reason=1; give();
         return;
     }
     p->decoder = decoder;
@@ -171,6 +178,9 @@ static void pcm_allocate(pcm_pipeline_t *p, aster_audio_decoder_t *decoder,
     atomic_init(&p->pause, false);
     atomic_init(&p->terminal, 0);
     p->enabled = true;
+#ifdef ASTER_S31_AUDIO_QOS
+    aster_audio_qos_publish(true,0,p->ring.capacity);
+#endif
     take();
     status.pcm_active = 1;
     status.pcm_capacity_frames = status.pcm_min_frames = bytes/8;
@@ -192,6 +202,9 @@ static int pcm_start(pcm_pipeline_t *p)
 static void pcm_sample(pcm_pipeline_t *p, bool empty)
 {
     uint32_t fill = aster_pcm_readable(&p->ring);
+#ifdef ASTER_S31_AUDIO_QOS
+    aster_audio_qos_publish(true,fill,p->ring.capacity);
+#endif
     uint32_t now = aster_os_cycle_us();
     take();
     status.pcm_buffered_frames = fill;
@@ -230,12 +243,12 @@ static void media_worker(void *ctx)
      * current endpoint or performs output I/O. */
     uint32_t endpoint = status.endpoint;
     int r = aster_audio_decoder_open(status.path, cancelled, NULL, &decoder);
+    unsigned error_stage = r ? ASTER_MEDIA_ERR_DECODER_OPEN : ASTER_MEDIA_ERR_NONE;
     if (!r) {
         aster_audio_decoder_info(decoder, &info);
         format.rate = info.rate;
         pcm = aster_os_alloc_external(512 * 2 * sizeof(*pcm));
-        if (!pcm)
-            r = -ENOMEM;
+        if (!pcm) { r = -ENOMEM; error_stage = ASTER_MEDIA_ERR_SCRATCH; }
     }
     if (!r) {
         take();
@@ -269,12 +282,14 @@ static void media_worker(void *ctx)
         give();
         if (target != endpoint) {
             r = switch_output(&endpoint, &opened, target, &format);
-            if (r)
-                break;
+            if (r) { error_stage = ASTER_MEDIA_ERR_ROUTE; break; }
         }
         if (seek != UINT64_MAX) {
 #ifdef ASTER_S31_PCM_BUFFER
             if (pipe.enabled) {
+                #ifdef ASTER_S31_AUDIO_QOS
+                aster_audio_qos_publish(true,0,pipe.ring.capacity);
+                #endif
                 pcm_join(&pipe);
                 aster_pcm_ring_init(&pipe.ring, pipe.data, pipe.ring.capacity);
                 atomic_store(&pipe.terminal, 0);
@@ -284,15 +299,13 @@ static void media_worker(void *ctx)
             if (opened) {
                 r = aster_audio_output_close(endpoint);
                 opened = false;
-                if (r)
-                    break;
+                if (r) { error_stage = ASTER_MEDIA_ERR_CLOSE; break; }
             }
             uint64_t frame = seek * info.rate / 1000;
             if (info.frames && frame > info.frames)
                 frame = info.frames;
             r = aster_audio_decoder_seek(decoder, frame);
-            if (r)
-                break;
+            if (r) { error_stage = ASTER_MEDIA_ERR_SEEK; break; }
             position = frame;
             take();
             status.frame = position;
@@ -302,15 +315,17 @@ static void media_worker(void *ctx)
         if (pause) {
 #ifdef ASTER_S31_PCM_BUFFER
             if (pipe.enabled) { atomic_store(&pipe.pause, true); pipe.waiting = false; }
+#ifdef ASTER_S31_AUDIO_QOS
+            aster_audio_qos_publish(false,0,0);
+#endif
 #endif
             if (opened) {
                 r = aster_audio_output_drain(endpoint);
                 int closed = aster_audio_output_close(endpoint);
                 opened = false;
-                if (!r)
-                    r = closed;
-                if (r)
-                    break;
+                if (r) error_stage = ASTER_MEDIA_ERR_DRAIN;
+                else if (closed) { r = closed; error_stage = ASTER_MEDIA_ERR_CLOSE; }
+                if (r) break;
             }
             take();
             if (status.state != ASTER_MEDIA_STOPPING)
@@ -324,24 +339,26 @@ static void media_worker(void *ctx)
             atomic_store(&pipe.pause, false);
             if (pcm_start(&pipe)) {
                 pcm_release(&pipe);
-                take(); status.pcm_fallback = 1; give();
+                take(); status.pcm_fallback = 1; status.pcm_fallback_reason=2; give();
             }
         }
         if (pipe.enabled && !opened) {
             int terminal = atomic_load(&pipe.terminal);
             uint32_t fill = aster_pcm_readable(&pipe.ring);
+#ifdef ASTER_S31_AUDIO_QOS
+            aster_audio_qos_publish(!terminal,fill,pipe.ring.capacity);
+#endif
             take(); status.pcm_buffered_frames = fill; give();
             if (!terminal && fill < pipe.prime) {
                 aster_os_sleep_ms(1);
                 continue;
             }
-            if (terminal && !fill) { r = terminal < 0 ? terminal : 0; ended = terminal == 1; break; }
+            if (terminal && !fill) { r = terminal < 0 ? terminal : 0; if(r) error_stage=ASTER_MEDIA_ERR_DECODE; ended = terminal == 1; break; }
         }
 #endif
         if (!opened) {
             r = aster_audio_output_open(endpoint, &format);
-            if (r)
-                break;
+            if (r) { error_stage = ASTER_MEDIA_ERR_OUTPUT_OPEN; break; }
             opened = true;
         }
         take();
@@ -366,7 +383,12 @@ static void media_worker(void *ctx)
             }
             if (!n && terminal < 0) n = terminal;
             if (!terminal) pcm_sample(&pipe, false);
-            else { take(); status.pcm_buffered_frames = aster_pcm_readable(&pipe.ring); give(); }
+            else {
+#ifdef ASTER_S31_AUDIO_QOS
+                aster_audio_qos_publish(false,0,0);
+#endif
+                take(); status.pcm_buffered_frames = aster_pcm_readable(&pipe.ring); give();
+            }
         } else
 #endif
             n = aster_audio_decoder_read(decoder, pcm, 512);
@@ -377,6 +399,7 @@ static void media_worker(void *ctx)
 #endif
         if (n < 0) {
             r = n;
+            error_stage = ASTER_MEDIA_ERR_DECODE;
             break;
         }
         if (!n) {
@@ -408,6 +431,7 @@ static void media_worker(void *ctx)
             }
             if (accepted < 0) {
                 r = accepted;
+                error_stage = ASTER_MEDIA_ERR_WRITE;
                 break;
             }
             sent += (unsigned)accepted;
@@ -442,19 +466,18 @@ static void media_worker(void *ctx)
     if (opened) {
         if (ended && !r) {
             int drained = aster_audio_output_drain(endpoint);
-            if (drained)
-                r = drained;
+            if (drained) { r = drained; error_stage=ASTER_MEDIA_ERR_DRAIN; }
         }
         int closed = aster_audio_output_close(endpoint);
-        if (!r)
-            r = closed;
+        if (!r && closed) { r = closed; error_stage=ASTER_MEDIA_ERR_CLOSE; }
     }
 #ifdef ASTER_S31_PCM_BUFFER
     if (pipe.enabled) pcm_release(&pipe);
 #endif
+    /* Producer joined above: decoder info can now be sampled safely. */
+    if (decoder) aster_audio_decoder_info(decoder,&info);
     int closed = aster_audio_decoder_close(decoder);
-    if (!r)
-        r = closed;
+    if (!r && closed) { r = closed; error_stage=ASTER_MEDIA_ERR_CLOSE; }
     aster_os_free_external(pcm);
     take();
     if (atomic_load(&stopping) && (r == 0 || r == -ECANCELED || r == -ENOTCONN)) {
@@ -463,6 +486,12 @@ static void media_worker(void *ctx)
     } else {
         status.state = r ? ASTER_MEDIA_ERROR : ASTER_MEDIA_ENDED;
         status.error = r;
+        status.error_stage = r ? error_stage : ASTER_MEDIA_ERR_NONE;
+    }
+    if (info.alloc_fail_reason) {
+        status.decoder_alloc_fail_reason=info.alloc_fail_reason;
+        status.decoder_alloc_fail_bytes=info.alloc_fail_bytes;
+        status.decoder_alloc_fail_live=info.alloc_fail_live;
     }
     status.decoder_bytes = 0;
     active = false;
@@ -499,6 +528,7 @@ static int start_locked(const char *path, uint32_t endpoint, uint64_t initial_se
         active = false;
         status.state = ASTER_MEDIA_ERROR;
         status.error = r;
+        status.error_stage=ASTER_MEDIA_ERR_TASK;
     }
     return r;
 }

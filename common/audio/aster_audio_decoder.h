@@ -15,6 +15,9 @@ typedef struct {
  /* S31 per-decoder counters, including open/seek probes. */
  uint32_t direct_reads,direct_max_us,index_reads,index_max_us;
  uint64_t direct_us,index_us;
+ /* Last failed decoder allocation: reason 1=budget/overflow, 2=external heap. */
+ size_t alloc_fail_bytes,alloc_fail_live;
+ uint32_t alloc_fail_reason;
 } aster_audio_decoder_info_t;
 #define ASTER_AUDIO_CODEC_WAV 1u
 #define ASTER_AUDIO_CODEC_FLAC 2u

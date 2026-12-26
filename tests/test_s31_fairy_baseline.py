@@ -63,6 +63,22 @@ class Baseline(unittest.TestCase):
         self.assertEqual(report(first+capture(3000000,30,3,active=0))["result"],"REVIEW")
         self.assertEqual(report(first+records(3000000,30))["result"],"REVIEW")
 
+    def test_qos_capture(self):
+        def snap(t,frames,active=1,timeouts=0):
+            seq=records(t,frames)
+            seq.insert(-1,f"FAIRY QOS active={active} mode=0 percent={90 if active else 0} transitions=3 protect=1 warning=1 critical=1 load_waits=0 anim_waits=2 anim_defers=4 timeouts={timeouts}")
+            return seq
+        args=argparse.Namespace(label="qos",expect_theme="fairy",expect_rate=96000,require_audio_qos=True)
+        def report(seq):
+            p=baseline.Parser()
+            samples=[s for l in seq if (s:=p.feed(l)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=snap(1000000,10)
+        self.assertEqual(report(first+snap(3000000,30))["result"],"CAPTURED")
+        self.assertEqual(report(first+snap(3000000,30,timeouts=1))["result"],"REVIEW")
+        self.assertEqual(report(first+snap(3000000,30,active=0))["result"],"REVIEW")
+        self.assertEqual(report(first+records(3000000,30))["result"],"REVIEW")
+
     def test_parser_and_delta(self):
         p=baseline.Parser()
         samples=[]

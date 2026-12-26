@@ -43,6 +43,9 @@ extern void aster_idf_lcd_pipe_status(bool *requested, bool *enabled, bool *faul
 #include "aster_audio_prefetch.h"
 #include "aster_s31_i2s_profile.h"
 #include "aster_media.h"
+#ifdef ASTER_S31_AUDIO_QOS
+#include "aster_audio_qos.h"
+#endif
 #endif
 #include <stdatomic.h>
 #include <stdio.h>
@@ -780,7 +783,7 @@ static void fairy_stats_poll(void)
            player_result, (unsigned long)player.state, (unsigned long)player.mode,
            (unsigned long)player.rate, (unsigned long)player.bits,
            (unsigned long)player.position_ms, (unsigned long)player.duration_ms);
-    printf("FAIRY MEDIA result=%d state=%lu rate=%lu endpoint=%lu error=%ld frame=%llu decoder_bytes=%zu decoder_peak=%zu codec=%lu session=%lu seeks=%lu decode_calls=%lu decode_us=%llu decode_max_us=%lu write_calls=%lu write_us=%llu write_max_us=%lu write_eagain=%lu direct_reads=%lu direct_us=%llu direct_max_us=%lu index_reads=%lu index_us=%llu index_max_us=%lu\n",
+    printf("FAIRY MEDIA result=%d state=%lu rate=%lu endpoint=%lu error=%ld frame=%llu decoder_bytes=%zu decoder_peak=%zu codec=%lu session=%lu seeks=%lu decode_calls=%lu decode_us=%llu decode_max_us=%lu write_calls=%lu write_us=%llu write_max_us=%lu write_eagain=%lu direct_reads=%lu direct_us=%llu direct_max_us=%lu index_reads=%lu index_us=%llu index_max_us=%lu error_stage=%lu alloc_fail_reason=%lu alloc_fail_bytes=%zu alloc_fail_live=%zu pcm_fallback_reason=%lu\n",
            media_result, (unsigned long)media.state, (unsigned long)media.rate,
            (unsigned long)media.endpoint, (long)media.error, (unsigned long long)media.frame,
            media.decoder_bytes, media.decoder_peak,
@@ -791,13 +794,25 @@ static void fairy_stats_poll(void)
            (unsigned long)media.write_eagain, (unsigned long)media.direct_reads,
            (unsigned long long)media.direct_us, (unsigned long)media.direct_max_us,
            (unsigned long)media.index_reads, (unsigned long long)media.index_us,
-           (unsigned long)media.index_max_us);
+           (unsigned long)media.index_max_us, (unsigned long)media.error_stage,
+           (unsigned long)media.decoder_alloc_fail_reason, media.decoder_alloc_fail_bytes,
+           media.decoder_alloc_fail_live, (unsigned long)media.pcm_fallback_reason);
     printf("FAIRY PCM active=%lu capacity=%lu prime=%lu fill=%lu min=%lu empty=%lu empty_max_us=%lu fallback=%lu live_bytes=%lu\n",
            (unsigned long)media.pcm_active, (unsigned long)media.pcm_capacity_frames,
            (unsigned long)media.pcm_prime_frames, (unsigned long)media.pcm_buffered_frames,
            (unsigned long)media.pcm_min_frames, (unsigned long)media.pcm_empty_events,
            (unsigned long)media.pcm_empty_max_us, (unsigned long)media.pcm_fallback,
            (unsigned long)media.pcm_live_bytes);
+#ifdef ASTER_S31_AUDIO_QOS
+    aster_audio_qos_snapshot_t qos;
+    aster_audio_qos_snapshot(&qos);
+    printf("FAIRY QOS active=%lu mode=%lu percent=%lu transitions=%lu protect=%lu warning=%lu critical=%lu load_waits=%lu anim_waits=%lu anim_defers=%lu timeouts=%lu\n",
+           (unsigned long)qos.active, (unsigned long)qos.mode, (unsigned long)qos.percent,
+           (unsigned long)qos.transitions, (unsigned long)qos.protect_entries,
+           (unsigned long)qos.warning_entries, (unsigned long)qos.critical_entries,
+           (unsigned long)qos.load_waits, (unsigned long)qos.anim_waits,
+           (unsigned long)qos.anim_defers, (unsigned long)qos.wait_timeouts);
+#endif
     printf("FAIRY PREFETCH valid=%u active=%u buffered=%lu capacity=%lu eof=%u waits=%lu wait_max_ms=%lu error=%ld generation=%lu read_count=%lu read_us=%lu read_max_us=%lu\n",
            (unsigned)prefetch_ok, (unsigned)prefetch.active, (unsigned long)prefetch.buffered_bytes,
            (unsigned long)prefetch.capacity_bytes, (unsigned)prefetch.eof,

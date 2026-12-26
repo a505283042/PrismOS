@@ -50,27 +50,36 @@ class PCMBuffer(unittest.TestCase):
     def _lifecycle(self, flac):
         # Real 24-bit WAV decoder exercises the same PCM producer used by FLAC.
         # 70000 frames exceeds the 49152-frame ring, including actual wrap.
-        session=SESSION.replace('48000','96000').replace('4800','9600').replace('12000','70000')
+        session='#include "aster_audio_qos.h"\n'+SESSION.replace('48000','96000').replace('4800','9600').replace('12000','70000')
         session=session.replace('delay_ms(10);return (int)n;', 'delay_ms(2);return (int)n;')
         session=session.replace('delay_ms(5);atomic_fetch_add(&speaker_frames','delay_ms(2);atomic_fetch_add(&speaker_frames')
         session=session.replace('i<300;', 'i<1500;')
         session=session.replace('wait_state(ASTER_MEDIA_PLAYING);assert(!aster_media_pause());',
-            's=wait_state(ASTER_MEDIA_PLAYING);assert(s.pcm_active && s.pcm_capacity_frames==49152 && s.pcm_live_bytes==397312);assert(!aster_media_pause());',1)
+            's=wait_state(ASTER_MEDIA_PLAYING);assert(s.pcm_active && s.pcm_capacity_frames==49152 && s.pcm_live_bytes==397312);aster_audio_qos_snapshot_t q;aster_audio_qos_snapshot(&q);assert(q.active);assert(!aster_media_pause());',1)
         session=session.replace('aster_media_snapshot_t paused=wait_state(ASTER_MEDIA_PAUSED),s;',
             'aster_media_snapshot_t paused=wait_state(ASTER_MEDIA_PAUSED);')
         session=session.replace('int main(int argc,char **argv){','int main(int argc,char **argv){\n aster_media_snapshot_t s;')
+        session=session.replace('delay_ms(25);assert(!aster_media_snapshot(&s));assert(s.frame==paused.frame && !opened);','delay_ms(25);assert(!aster_media_snapshot(&s));assert(s.frame==paused.frame && !opened);aster_audio_qos_snapshot(&q);assert(!q.active);')
         session=session.replace('!s.decoder_bytes);','!s.decoder_bytes && !s.pcm_live_bytes && !s.pcm_active);')
+        session=session.replace('static bool opened;', 'static bool opened;static atomic_bool fail_write;')
+        session=session.replace('assert(opened);delay_ms(2);return (int)n;', 'assert(opened);if(atomic_load(&fail_write))return -ENOMEM;delay_ms(2);return (int)n;')
         session=session.replace('c->rates=ASTER_AUDIO_RATE_96000;', 'c->rates=ASTER_AUDIO_RATE_96000;')
         # A controllable allocator failure must fall back before any PCM is read.
         common=COMMON.replace('static size_t allocations;', '#include <stdatomic.h>\nstatic atomic_size_t allocations;\nstatic bool fail_ring;').replace('static uint64_t file_bytes_read;', 'static atomic_uint_fast64_t file_bytes_read;')
         common=common.replace('(void)region;void *p=malloc(n);','(void)region;if(fail_ring && n==384*1024)return NULL;void *p=malloc(n);')
         session=session.replace(' return 0;\n}', '''
+ fail_write=true;
+ assert(!aster_media_play(argv[1],ASTER_AUDIO_OUTPUT_WIRED));
+ s=wait_state(ASTER_MEDIA_ERROR);
+ assert(s.error==-ENOMEM && s.error_stage==ASTER_MEDIA_ERR_WRITE && !s.pcm_live_bytes);
+ aster_audio_qos_snapshot(&q);assert(!q.active);
+ fail_write=false;
  fail_ring=true;
  assert(!aster_media_play(argv[1],ASTER_AUDIO_OUTPUT_WIRED));
  s=wait_state(ASTER_MEDIA_PLAYING);
- assert(s.pcm_fallback && !s.pcm_active && !s.pcm_live_bytes);
+ assert(s.pcm_fallback && s.pcm_fallback_reason==1 && !s.pcm_active && !s.pcm_live_bytes);aster_audio_qos_snapshot(&q);assert(!q.active);
  assert(!aster_media_stop());s=wait_state(ASTER_MEDIA_IDLE);
- assert(!allocations && !s.pcm_live_bytes);
+ assert(!allocations && !s.pcm_live_bytes);aster_audio_qos_snapshot(&q);assert(!q.active);
  return 0;
 }''')
         clock='\n#include <time.h>\nuint32_t aster_os_cycle_us(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)((uint64_t)t.tv_sec*1000000+t.tv_nsec/1000);}\n'
@@ -89,10 +98,10 @@ class PCMBuffer(unittest.TestCase):
             if flac:
                 audio=p/'test.flac'
                 subprocess.run(['ffmpeg','-v','error','-i',str(wav),'-c:a','flac',str(audio)],check=True,timeout=20)
-            cmd=['cc','-std=c11','-D_POSIX_C_SOURCE=200809L','-DASTER_S31_PCM_BUFFER=1',
+            cmd=['cc','-std=c11','-D_POSIX_C_SOURCE=200809L','-DASTER_S31_PCM_BUFFER=1','-DASTER_S31_AUDIO_QOS=1',
                  '-O1','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-misleading-indentation']
             cmd+=['-I'+str(ROOT/path) for path in ('common/audio','common/port','contract/include','third_party/dr_libs')]
-            cmd+=[str(p/'test.c')]+[str(ROOT/'common/audio'/n) for n in ('aster_audio_decoder.c','aster_audio_output.c','aster_media.c')]
+            cmd+=[str(p/'test.c')]+[str(ROOT/'common/audio'/n) for n in ('aster_audio_decoder.c','aster_audio_output.c','aster_media.c','aster_audio_qos.c')]
             if flac:
                 cmd += ['-DASTER_S31_AUDIO_PREFETCH=1',str(ROOT/'common/audio/aster_audio_prefetch.c')]
             cmd += [str(ROOT/'common/port/aster_power.c'),'-pthread','-lm','-o',str(p/'test')]

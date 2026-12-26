@@ -12,6 +12,11 @@
 #define ASTER_MEDIA_ERROR 5u
 #define ASTER_MEDIA_STOPPING 6u
 #define ASTER_MEDIA_PATH_MAX 256u
+/* Internal terminal error origin; zero = none. */
+enum { ASTER_MEDIA_ERR_NONE, ASTER_MEDIA_ERR_DECODER_OPEN, ASTER_MEDIA_ERR_SCRATCH,
+ ASTER_MEDIA_ERR_SEEK, ASTER_MEDIA_ERR_OUTPUT_OPEN, ASTER_MEDIA_ERR_DECODE,
+ ASTER_MEDIA_ERR_WRITE, ASTER_MEDIA_ERR_DRAIN, ASTER_MEDIA_ERR_CLOSE, ASTER_MEDIA_ERR_ROUTE,
+ ASTER_MEDIA_ERR_TASK };
 typedef struct {
  uint32_t size,version,state,rate,channels,bits,codec,endpoint;
  int32_t error;
@@ -24,6 +29,8 @@ typedef struct {
  uint64_t decode_us, write_us, direct_us, index_us;
  uint32_t pcm_active, pcm_capacity_frames, pcm_prime_frames, pcm_buffered_frames;
  uint32_t pcm_min_frames, pcm_empty_events, pcm_empty_max_us, pcm_fallback, pcm_live_bytes;
+ uint32_t error_stage, pcm_fallback_reason, decoder_alloc_fail_reason;
+ size_t decoder_alloc_fail_bytes, decoder_alloc_fail_live;
 } aster_media_snapshot_t;
 /* Internal system-owned session: survives a VM/UI exit. Boot init is optional
  * and creates no task. Start/control never perform file I/O on the caller.

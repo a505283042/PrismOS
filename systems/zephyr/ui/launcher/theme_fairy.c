@@ -19,6 +19,9 @@
 #include "prism_fairy_diag.h"
 #include "prism_animation_pack.h"
 #include "prism_pack_cursor.h"
+#ifdef ASTER_S31_AUDIO_QOS
+#include "aster_audio_qos.h"
+#endif
 #ifdef PRISM_AUDIO_PRIORITY_LOAD
 #include "aster_audio_io_qos.h"
 #endif
@@ -318,6 +321,9 @@ static bool start_frame(unsigned k){
     return true;
 }
 static bool pump_frame(void){
+#ifdef ASTER_S31_AUDIO_QOS
+    if(!aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)){aster_audio_qos_note_defer();return true;}
+#endif
     if(pending.open&&slots[pending.slot].clock.state!=pending.state)cancel_frame();
     if(!pending.open){
         for(unsigned i=0;i<PRISM_ACTORS;i++){
@@ -332,6 +338,9 @@ static bool pump_frame(void){
     if(!pending.open)return true;
     fairy_slot_t *s=&slots[pending.slot];prism_bitmap_t *b=&s->buf[pending.back];
     size_t n=pending.size-pending.offset;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
+#ifdef ASTER_S31_AUDIO_QOS
+    n=aster_audio_qos_chunk((uint32_t)n);
+#endif
     uint32_t lock_begin=aster_os_cycle_us();
     aster_service_files_lock();
     uint32_t io_begin=aster_os_cycle_us();
@@ -359,10 +368,26 @@ static bool pump_frame(void){
 /* Exactly one worker, one look-ahead buffer per actor, no new bitmap
  * allocations. Only the worker touches pack handles during steady state.
  * The UI accesses completed payloads after acquire and owns all LVGL calls. */
+#ifdef ASTER_S31_AUDIO_QOS
+/* No timeout/fault on a deliberately deferred frame. The UI can cancel the
+ * mailbox on state change, hide or SD removal; never wait under file locks. */
+static bool frame_qos_wait(fairy_prefetch_t *j){
+    bool noted=false;
+    while(!prism_frame_cancelled(&j->mailbox)&&!atomic_load(&preload_stop)){
+        if(aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION))return true;
+        if(!noted){aster_audio_qos_note_wait(ASTER_QOS_ANIMATION);noted=true;}
+        aster_os_sleep_ms(5);
+    }
+    return false;
+}
+#endif
 static bool read_preload(unsigned k,fairy_prefetch_t *j){
     fairy_slot_t *s=&slots[k];prism_fairy_diag_t *d=&j->io;
     aster_os_file_t file={0};
     if(prism_frame_cancelled(&j->mailbox))return false;
+#ifdef ASTER_S31_AUDIO_QOS
+    if(!frame_qos_wait(j))return false;
+#endif
     if(s->packed){
         if(!seek_pack_counted(s,j->pack_offset,d))return false;
     }else{
@@ -383,6 +408,10 @@ static bool read_preload(unsigned k,fairy_prefetch_t *j){
     size_t done=0;
     while(done<j->size&&!prism_frame_cancelled(&j->mailbox)){
         size_t n=j->size-done;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
+#ifdef ASTER_S31_AUDIO_QOS
+        if(!frame_qos_wait(j))break;
+        n=aster_audio_qos_chunk((uint32_t)n);
+#endif
         uint32_t lock_begin=aster_os_cycle_us();
         aster_service_files_lock();
         uint32_t io_begin=aster_os_cycle_us();
@@ -458,7 +487,13 @@ static bool start_preload_worker(void){
     }
     atomic_store(&preload_stop,false);
     if(aster_os_sem_create(&preload_wake,0,1))return false;
-    const aster_os_task_config_t cfg={.name="prism_frames",.stack_bytes=4096,.priority=22,.core=-1};
+    const aster_os_task_config_t cfg={.name="prism_frames",.stack_bytes=4096,
+#ifdef ASTER_S31_AUDIO_QOS
+        .priority=15,
+#else
+        .priority=22,
+#endif
+        .core=-1};
     if(aster_os_task_start(&preload_worker,&cfg,preload_main,NULL)){
         (void)aster_os_sem_destroy(&preload_wake);return false;
     }
@@ -529,6 +564,9 @@ static bool pump_frame(void){
             const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
             due=s->shown_state!=(int)s->clock.state||s->shown_frame!=(int)s->clock.frame;
             if(due||c->count>1){
+#ifdef ASTER_S31_AUDIO_QOS
+                if(!aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)){aster_audio_qos_note_defer();continue;}
+#endif
                 uint16_t frame=due?s->clock.frame:(uint16_t)((s->clock.frame+1u)%c->count);
                 if(!queue_preload(k,frame))return false;
             }
@@ -710,7 +748,13 @@ static int fairy_prepare(void){
     prism_fairy_diag(&mount_snapshot);
     atomic_store(&mount_cancel,false);
     mount_ok=false;mount_started=aster_os_cycle_us();
-    const aster_os_task_config_t cfg={.name="prism_mount",.stack_bytes=6144,.priority=23,.core=-1};
+    const aster_os_task_config_t cfg={.name="prism_mount",.stack_bytes=6144,
+#ifdef ASTER_S31_AUDIO_QOS
+        .priority=14,
+#else
+        .priority=23,
+#endif
+        .core=-1};
     if(aster_os_task_start(&mount_worker,&cfg,mount_main,NULL))return -1;
     return 0;
 }

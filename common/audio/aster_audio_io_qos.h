@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include "aster_audio_prefetch.h"
+#include "aster_audio_qos.h"
 /* An advisory compressed-byte watermark, not a DMA/PCM guarantee. */
 enum { ASTER_AUDIO_QOS_CHUNK = 8192, ASTER_AUDIO_QOS_TIMEOUT_MS = 10000 };
 static inline bool aster_audio_io_qos_permit(const aster_audio_prefetch_window_t *w)
@@ -19,11 +20,25 @@ static inline bool aster_audio_io_qos_permit(const aster_audio_prefetch_window_t
 static inline bool aster_audio_io_qos_wait(const atomic_bool *cancel)
 {
     uint32_t start = aster_os_uptime32();
+#ifdef ASTER_S31_AUDIO_QOS
+    bool noted=false;
+#endif
     for (;;) {
         if (cancel && atomic_load(cancel)) return false;
         aster_audio_prefetch_window_t w = {0};
-        if (!aster_audio_prefetch_window(&w) || aster_audio_io_qos_permit(&w)) return true;
-        if (aster_os_uptime32() - start >= ASTER_AUDIO_QOS_TIMEOUT_MS) return false;
+        bool compressed_ok = !aster_audio_prefetch_window(&w) || aster_audio_io_qos_permit(&w);
+#ifdef ASTER_S31_AUDIO_QOS
+        if (compressed_ok && aster_audio_qos_permit_kind(ASTER_QOS_LOAD)) return true;
+        if (!noted) { aster_audio_qos_note_wait(ASTER_QOS_LOAD); noted=true; }
+#else
+        if (compressed_ok) return true;
+#endif
+        if (aster_os_uptime32() - start >= ASTER_AUDIO_QOS_TIMEOUT_MS) {
+#ifdef ASTER_S31_AUDIO_QOS
+            aster_audio_qos_note_timeout();
+#endif
+            return false;
+        }
         aster_os_sleep_ms(5);
     }
 }

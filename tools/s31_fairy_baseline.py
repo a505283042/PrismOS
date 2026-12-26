@@ -18,6 +18,7 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+QOS_KEYS = "active mode percent transitions protect warning critical load_waits anim_waits anim_defers timeouts"
 PCM_KEYS = "active capacity prime fill min empty empty_max_us fallback live_bytes"
 I2S_KEYS = "rate desc frames apll mclk prime drain_ms dma_bytes"
 CODECS = {"wav":1, "flac":2, "mp3":3}
@@ -74,14 +75,14 @@ class Parser:
                     raise ValueError("Incomplete snapshot")
                 return cur
             kind = line.split()[1]
-            if kind not in KEYS and kind not in ("I2S", "PCM"):
+            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS"):
                 return None
             record = fields(line)
-            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else KEYS[kind]
+            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else KEYS[kind]
             if not set(required.split()).issubset(record):
                 raise ValueError("Missing " + kind + " fields")
             for key in required.split():
-                if key not in ("active", "phase") or kind in ("PREFETCH", "PCM"):
+                if key not in ("active", "phase") or kind in ("PREFETCH", "PCM", "QOS"):
                     if not isinstance(record[key], int):
                         raise ValueError("Non-integer " + key)
             if kind in ("ACTOR", "LATENCY"):
@@ -176,6 +177,30 @@ def summarize(samples, invalid, args):
             findings.append("PCM empty event limit exceeded or session changed")
     elif pcm_expected is not None or pcm_empty_limit is not None:
         findings.append("PCM buffer diagnostics required")
+    qos = [s.get("QOS") for s in samples]
+    qos_summary = None
+    if qos and all(p is not None for p in qos):
+        counts = ("transitions","protect","warning","critical","load_waits","anim_waits","anim_defers","timeouts")
+        qos_summary = {k: delta32(qos[0][k], qos[-1][k]) for k in counts}
+        qos_summary["sampled_min_percent"] = min((p["percent"] for p in qos if p["active"]),default=None)
+        qos_summary["sampled_modes"] = sorted({p["mode"] for p in qos})
+        for p in qos:
+            if p["active"] not in (0,1) or not 0 <= p["mode"] <= 3 or not 0 <= p["percent"] <= 100:
+                findings.append("invalid audio QoS watermarks")
+            if not p["active"] and (p["mode"] or p["percent"]):
+                findings.append("inactive PCM QoS not released")
+        if getattr(args,"require_audio_qos",False) and not all(p["active"] for p in qos):
+            findings.append("expected active PCM QoS not observed")
+        if getattr(args,"require_audio_qos",False) and qos_summary["timeouts"]:
+            findings.append("audio QoS resource wait timed out")
+    elif getattr(args,"require_audio_qos",False):
+        findings.append("audio QoS diagnostics required")
+    media_errors = {}
+    for sample in samples:
+        m=sample["MEDIA"]
+        if m["error"]:
+            key=(m.get("session"),m["error"],m.get("error_stage"))
+            media_errors[key]={k:m.get(k) for k in ("session","error","error_stage","alloc_fail_reason","alloc_fail_bytes","alloc_fail_live")}
     schemas = {s["header"]["schema"] for s in samples}
     split = schemas == {2}
     audio_diag = bool(samples) and all(all(type(s["MEDIA"].get(k)) is int for k in AUDIO_FIELDS) for s in samples)
@@ -397,7 +422,7 @@ def summarize(samples, invalid, args):
                 "max_abs_interval_progress_gap_ms":max((abs(r["pcm_progress_gap_ms"]) for r in intervals if "pcm_progress_gap_ms" in r),default=None),
                 "last_prepare_us":samples[-1]["THEME"].get("prepare_us") if samples else None,
                 "last_commit_us":samples[-1]["THEME"].get("commit_us") if samples else None},
-            "pcm_buffer": pcm_summary, "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+            "pcm_buffer": pcm_summary, "audio_qos": qos_summary, "media_errors": list(media_errors.values()), "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -480,6 +505,7 @@ def main():
     p.add_argument("--expect-i2s-clock",choices=("apll","default"))
     p.add_argument("--expect-i2s-dma-desc",type=int,choices=(8,12,16,26))
     p.add_argument("--expect-i2s-dma-frames",type=int,choices=(128,256))
+    p.add_argument("--require-audio-qos",action="store_true",help="Require active PCM QoS telemetry and no resource timeout during capture")
     p.add_argument("--expect-pcm-buffer-kib",type=int,choices=(128,256,384,512))
     p.add_argument("--max-pcm-empty-events",type=int,help="Maximum software PCM starvation events during one session; not DAC underruns")
     p.add_argument("--output",type=Path,required=True)
