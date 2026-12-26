@@ -186,6 +186,33 @@ int main(void) {
     (void)live;
     assert(prism_memory_profiler_command(1,tasks)<0 && scans==0 && allocated==0);
 #endif
+    /* Trace off by default: no lifecycle heap calls or output. */
+    prism_app_memory_begin();
+    prism_app_memory_trace("before_ui_before_app");
+    prism_app_memory_trace("after_ui_after_app_request");
+    prism_app_memory_remounted();
+    char *on[]={"lifecycle","on"}, *off[]={"lifecycle","off"};
+    assert(!prism_memory_profiler_command(2,on));
+    prism_app_memory_begin();
+    prism_app_memory_trace("before_ui_before_app");
+    prism_app_memory_trace("after_ui_before_app");
+    prism_app_memory_result(0);
+    prism_app_memory_trace("before_ui_after_app");
+    prism_app_memory_trace("after_ui_after_app_request");
+    /* An immediate handoff must close the old cycle as skipped, then
+     * start the successor. Toggling off mid-cycle still completes it. */
+    prism_app_memory_begin();
+    prism_app_memory_trace("before_ui_before_app");
+    prism_app_memory_trace("after_ui_before_app");
+    assert(!prism_memory_profiler_command(2,off));
+    prism_app_memory_result(0);
+    prism_app_memory_trace("before_ui_after_app");
+    prism_app_memory_trace("after_ui_after_app_request");
+    prism_app_memory_remounted();
+    prism_app_memory_remounted();
+    prism_app_memory_begin();
+    prism_app_memory_trace("before_ui_before_app");
+    assert(allocated==0);
     return 0;
 }
 """)
@@ -199,6 +226,12 @@ int main(void) {
                 parser, rows = parse(log.splitlines())
                 self.assertEqual(parser.invalid, 0)
                 self.assertTrue(rows)
+                phases = [line for line in log.splitlines() if line.startswith("APP MEM phase=")]
+                self.assertEqual(len(phases), 10)
+                self.assertIn("phase=remount_skipped cycle=2", phases[4])
+                self.assertIn("phase=after_first_idle_pump cycle=3", phases[-1])
+                self.assertNotIn("cycle=1 ", "\n".join(phases))
+                self.assertNotIn("cycle=4 ", "\n".join(phases))
                 if trace:
                     self.assertEqual([r["end"]["status"] for r in rows],
                                      ["ok", "audio_busy", "ok", "ok", "no_psram",

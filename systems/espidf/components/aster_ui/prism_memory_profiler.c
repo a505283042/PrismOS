@@ -15,6 +15,11 @@
 #define PROF_MAX_TASKS 128u
 #define PROF_TASK_SLACK 8u
 static atomic_bool busy;
+static atomic_bool lifecycle_enabled;
+/* Only the APP/UI owner accesses these fields. No heap storage is retained. */
+static uint32_t lifecycle_cycle;
+static bool lifecycle_capture, lifecycle_pending;
+
 
 static const struct {
     const char *name;
@@ -38,6 +43,58 @@ static void print_heap(const char *name, const multi_heap_info_t *h)
            h->total_blocks, ratio);
 }
 
+/* One structured line per existing lifecycle phase. Disabled by default;
+ * it replaces the old unconditional APP heap trace only on S31. The first
+ * idle pump does not guarantee an asynchronous Fairy mount has completed. */
+static void lifecycle_emit(const char *phase)
+{
+    if (!lifecycle_capture) return;
+    multi_heap_info_t in = {0}, dma = {0}, ext = {0};
+    uint64_t now = (uint64_t)esp_timer_get_time();
+    heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    heap_caps_get_info(&dma, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    printf("APP MEM phase=%s cycle=%lu uptime_us=%llu internal_free=%zu "
+           "internal_largest=%zu internal_blocks=%zu dma_free=%zu dma_largest=%zu "
+           "psram_free=%zu psram_largest=%zu psram_blocks=%zu\n",
+           phase, (unsigned long)lifecycle_cycle, (unsigned long long)now,
+           in.total_free_bytes, in.largest_free_block, in.allocated_blocks,
+           dma.total_free_bytes, dma.largest_free_block,
+           ext.total_free_bytes, ext.largest_free_block, ext.allocated_blocks);
+}
+
+void prism_app_memory_begin(void)
+{
+    /* Immediate APP handoff may skip launcher idle entirely. Do not
+     * accidentally attribute the next APP's remount to the previous one. */
+    if (lifecycle_pending) lifecycle_emit("remount_skipped");
+    lifecycle_pending = false;
+    if (++lifecycle_cycle == 0) ++lifecycle_cycle;
+    lifecycle_capture = atomic_load(&lifecycle_enabled);
+}
+
+void prism_app_memory_trace(const char *phase)
+{
+    lifecycle_emit(phase);
+    if (lifecycle_capture && !strcmp(phase, "after_ui_after_app_request"))
+        lifecycle_pending = true;
+}
+
+void prism_app_memory_result(int result)
+{
+    if (lifecycle_capture)
+        printf("APP MEM RESULT cycle=%lu result=%d\n",
+               (unsigned long)lifecycle_cycle, result);
+}
+
+void prism_app_memory_remounted(void)
+{
+    if (!lifecycle_pending) return;
+    lifecycle_emit("after_first_idle_pump");
+    lifecycle_pending = false;
+    lifecycle_capture = false;
+}
+
 #if configUSE_TRACE_FACILITY == 1
 /* TaskStatus_t.pcTaskName points into a TCB that may be deleted on the
  * other core after enumeration. Never dereference it. Resolve a bounded
@@ -48,7 +105,7 @@ static void print_heap(const char *name, const multi_heap_info_t *h)
 static const char *const known_names[] = {
     "aster_vm", "aster_vm_guard", "aster_media", "aster_pcm_decode",
     "hifi_preload", "hifi_autoplay", "prism_frames", "prism_mount",
-    "aster_pixels0", "main", "IDLE0", "IDLE1", "Tmr Svc",
+    "aster_pixels0", "prism_cover", "aster_wifi", "main", "IDLE0", "IDLE1", "Tmr Svc",
     "esp_timer", "ipc0", "ipc1", "wifi", "tiT", "BTC_TASK", "BTU_TASK",
 };
 #define PROF_NAMES (sizeof(known_names) / sizeof(known_names[0]))
@@ -175,6 +232,13 @@ static const char *print_tasks(bool live, const char *extra, unsigned *count,
 
 int prism_memory_profiler_command(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[0], "lifecycle")) {
+        if (strcmp(argv[1], "on") && strcmp(argv[1], "off")) return ASTER_EINVAL;
+        bool enabled = !strcmp(argv[1], "on");
+        atomic_store(&lifecycle_enabled, enabled);
+        printf("APP MEM TRACE enabled=%u\n", (unsigned)enabled);
+        return 0;
+    }
     bool heap_only = argc == 1 && !strcmp(argv[0], "heap");
     bool tasks = argc >= 1 && argc <= 2 && !strcmp(argv[0], "tasks");
     bool live = argc >= 1 && argc <= 2 && !strcmp(argv[0], "tasks-live");

@@ -141,7 +141,13 @@ int main(void)
                 track = music_dir / song
                 track.parent.mkdir(parents=True, exist_ok=True)
                 track.write_bytes(b"audio")
-            (catalog_dir / "hifi_catalog_a.bin").write_bytes(catalog_bytes(ROWS, 12))
+            # Multi-block payload, including missing entries that are skipped
+            # by normal queue traversal. Newest slot has a bad payload CRC.
+            paths = ROWS[:3] + [f"missing_{i}.mp3" for i in range(30)] + ROWS[3:]
+            (catalog_dir / "hifi_catalog_a.bin").write_bytes(catalog_bytes(paths, 12))
+            corrupt = bytearray(catalog_bytes(paths, 13))
+            corrupt[-1] ^= 1
+            (catalog_dir / "hifi_catalog_b.bin").write_bytes(corrupt)
 
             (root / "aster_os.h").write_text(r'''
 #ifndef TEST_ASTER_OS_H
@@ -156,12 +162,19 @@ int aster_os_file_close(aster_os_file_t *);
 int aster_os_file_read(aster_os_file_t *, void *, size_t);
 int aster_os_file_seek(aster_os_file_t *, int64_t, unsigned);
 int aster_os_stat(const char *, aster_os_entry_t *);
+void *aster_os_alloc_external(size_t);
+void aster_os_free_external(void *);
 #endif
 ''', encoding="utf-8")
             (root / "aster_power.h").write_text(r'''
 int aster_power_activity_begin(void);
 void aster_power_activity_end(void);
 ''', encoding="utf-8")
+            (root / "sdkconfig.h").write_text(
+                "#define CONFIG_IDF_TARGET_ESP32S31 1\n"
+                "#define CONFIG_ASTER_S31_TASK_STACK_BUDGET 1\n", encoding="utf-8")
+            (root / "esp_attr.h").write_text("#define EXT_RAM_BSS_ATTR\n", encoding="utf-8")
+            (root / "esp_log.h").write_text("#define ESP_LOGW(...) ((void)0)\n", encoding="utf-8")
             (root / "mock_native.c").write_text(r'''
 #include "aster_os.h"
 #include "aster_power.h"
@@ -170,6 +183,36 @@ void aster_power_activity_end(void);
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <assert.h>
+static unsigned live, attempts, frees, biggest_request;
+void *aster_os_alloc_external(size_t bytes) {
+    attempts++;
+    assert(bytes == 4096);
+    if (getenv("HIFI_TEST_NO_PSRAM")) return NULL;
+    void *p = malloc(bytes);
+    assert(p);
+    live++;
+    return p;
+}
+void aster_os_free_external(void *p) {
+    assert(p && live == 1);
+    live--;
+    frees++;
+    free(p);
+}
+void check_crc_scratch(void) {
+    assert(live == 0);
+#ifdef ESP_PLATFORM
+    assert(attempts > 0);
+    if (getenv("HIFI_TEST_NO_PSRAM")) {
+        assert(frees == 0 && biggest_request <= 512);
+    } else {
+        assert(frees == attempts && biggest_request == 4096);
+    }
+#else
+    assert(attempts == 0 && frees == 0 && biggest_request == 4096);
+#endif
+}
 static int resolve(const char *path, char out[1024]) {
     const char *root = getenv("HIFI_TEST_SD");
     if (!root || strncmp(path, "/SD:", 4)) return -EINVAL;
@@ -188,6 +231,7 @@ int aster_os_file_close(aster_os_file_t *f) {
     return rc ? -EIO : 0;
 }
 int aster_os_file_read(aster_os_file_t *f, void *buf, size_t bytes) {
+    if (bytes > biggest_request) biggest_request = (unsigned)bytes;
     return (int)fread(buf, 1, bytes, (FILE *)f->handle);
 }
 int aster_os_file_seek(aster_os_file_t *f, int64_t offset, unsigned whence) {
@@ -210,6 +254,7 @@ void aster_power_activity_end(void) { }
 #include "hifi_playlist.h"
 #include <assert.h>
 #include <string.h>
+void check_crc_scratch(void);
 int main(void) {
     char next[ASTER_MEDIA_PATH_MAX] = {0};
     assert(hifi_playlist_choose("/SD:/music/a.mp3",
@@ -221,21 +266,29 @@ int main(void) {
     assert(hifi_playlist_choose("/SD:/music/sub/b.flac",
             HIFI_QUEUE_REPEAT_ONE, 1, true, next));
     assert(!strcmp(next, "/SD:/music/sub/b.flac"));
+    check_crc_scratch();
     return 0;
 }
 ''', encoding="utf-8")
-            binary = root / "test_native"
-            subprocess.run(
-                ["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L",
-                 "-Wall", "-Wextra", "-Werror", "-I" + str(root),
-                 "-I" + str(QUEUE_INCLUDE), "-I" + str(MEDIA_INCLUDE),
-                 str(root / "test_native.c"), str(root / "mock_native.c"),
-                 str(C_SOURCE), "-o", str(binary)],
-                check=True, capture_output=True, text=True)
             env = os.environ.copy()
             env["HIFI_TEST_SD"] = str(root)
-            subprocess.run([str(binary)], check=True, capture_output=True,
-                           text=True, timeout=10, env=env)
+            env.pop("HIFI_TEST_NO_PSRAM", None)
+            for target in ("native", "s31"):
+                binary = root / f"test_{target}"
+                subprocess.run(
+                    ["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L",
+                     *(["-DESP_PLATFORM"] if target == "s31" else []),
+                     "-Wall", "-Wextra", "-Werror", "-I" + str(root),
+                     "-I" + str(QUEUE_INCLUDE), "-I" + str(MEDIA_INCLUDE),
+                     str(root / "test_native.c"), str(root / "mock_native.c"),
+                     str(C_SOURCE), "-o", str(binary)],
+                    check=True, capture_output=True, text=True)
+                subprocess.run([str(binary)], check=True, capture_output=True,
+                               text=True, timeout=10, env=env)
+                if target == "s31":
+                    subprocess.run([str(binary)], check=True, capture_output=True,
+                                   text=True, timeout=10,
+                                   env=dict(env, HIFI_TEST_NO_PSRAM="1"))
 
 
 if __name__ == "__main__":

@@ -16,6 +16,11 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_TASK_STACK_BUDGET)
+#define HIFI_AUTOPLAY_STACK_BYTES 10240u
+#else
+#define HIFI_AUTOPLAY_STACK_BYTES 12288u
+#endif
 bool aster_idf_bt_audio_info(aster_player_info_t *info);
 const char *aster_idf_bt_device_name(void);
 int aster_idf_bt_audio_control(uint32_t command);
@@ -323,7 +328,7 @@ int aster_idf_player_register(void)
     if (registered)
         return registered;
     if (!atomic_load(&auto_next_running) &&
-        xTaskCreate(local_auto_next_task, "hifi_autoplay", 12288, NULL, 4, NULL) == pdPASS) {
+        xTaskCreate(local_auto_next_task, "hifi_autoplay", HIFI_AUTOPLAY_STACK_BYTES, NULL, 4, NULL) == pdPASS) {
         atomic_store(&auto_next_running, true);
         ESP_LOGI("hifi_autoplay", "global HIF2 queue enabled mode=%u",
                  (unsigned)atomic_load(&global_mode));

@@ -95,7 +95,12 @@ static uint64_t bench_warm, bench_end, bench_step;
 /* Temporary lifecycle diagnostic: sample after the launcher remounts. */
 static void ui_heap_trace(const char *phase)
 {
-#ifndef ASTER_IDF_HOST_TEST
+#if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_MEMORY_PROFILER)
+    (void)phase;
+    prism_app_memory_remounted();
+#elif !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31)
+    (void)phase;
+#elif !defined(ASTER_IDF_HOST_TEST)
     multi_heap_info_t in = {0}, ext = {0};
     heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

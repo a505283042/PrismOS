@@ -22,6 +22,18 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#if defined(ESP_PLATFORM) && !defined(ASTER_IDF_HOST_TEST)
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_MEMORY_PROFILER) && !defined(ASTER_IDF_HOST_TEST)
+#include "prism_memory_profiler.h"
+#define PRISM_APP_MEM_TRACE 1
+#endif
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_TASK_STACK_BUDGET) && !defined(ASTER_IDF_HOST_TEST)
+#define ASTER_VM_NATIVE_STACK_BYTES 20480u
+#else
+#define ASTER_VM_NATIVE_STACK_BYTES 24576u
+#endif
 static QueueHandle_t queue;
 static SemaphoreHandle_t state_lock;
 static bool busy;
@@ -29,7 +41,12 @@ static bool busy;
 /* Temporary lifecycle diagnostic: locate the stage retaining internal heap. */
 static void app_heap_trace(const char *phase)
 {
-#ifndef ASTER_IDF_HOST_TEST
+#if defined(PRISM_APP_MEM_TRACE)
+    prism_app_memory_trace(phase);
+#elif defined(CONFIG_IDF_TARGET_ESP32S31) && !defined(ASTER_IDF_HOST_TEST)
+    /* On S31 lifecycle tracing is opt-in, including profiler-off builds. */
+    (void)phase;
+#elif !defined(ASTER_IDF_HOST_TEST)
     multi_heap_info_t in = {0}, ext = {0};
     heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -68,6 +85,9 @@ static void worker(void *unused)
             aster_idf_ui_idle();
             continue;
         }
+#if defined(PRISM_APP_MEM_TRACE)
+        prism_app_memory_begin();
+#endif
         app_heap_trace("before_ui_before_app");
         aster_idf_ui_before_app();
         app_heap_trace("after_ui_before_app");
@@ -129,6 +149,9 @@ static void worker(void *unused)
                 aster_app_mgr_files_unlock();
             }
         }
+#if defined(PRISM_APP_MEM_TRACE)
+        prism_app_memory_result(result);
+#endif
         ESP_LOGI("aster_apps", "APP %s finished, result=%d", job.diagnostic ? "diagnostic" : job.id,
                  result);
         bool installed = aster_app_mgr_finish_install_progress(
@@ -224,9 +247,9 @@ int aster_idf_apps_start(void)
         return ASTER_ENOMEM;
     }
 #if CONFIG_ASTER_P4_DUAL_CORE_RENDER
-    if (xTaskCreatePinnedToCore(worker, "aster_vm", 24576, NULL, 4, NULL, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(worker, "aster_vm", ASTER_VM_NATIVE_STACK_BYTES, NULL, 4, NULL, 1) != pdPASS) {
 #else
-    if (xTaskCreate(worker, "aster_vm", 24576, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(worker, "aster_vm", ASTER_VM_NATIVE_STACK_BYTES, NULL, 4, NULL) != pdPASS) {
 #endif
         vTaskDelete(monitor);
         vQueueDelete(queue);

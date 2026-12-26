@@ -71,3 +71,20 @@ config ASTER_S31_MEMORY_PROFILER
         Enable heap and task stack diagnostics from the existing console.
         No periodic sampling or additional task is created. Task enumeration
         is diagnostic-only; it can temporarily delay real-time scheduling.
+
+config ASTER_S31_TASK_STACK_BUDGET
+    bool "Use measured conservative native stack budgets"
+    default y
+    help
+        Reduce the APP/UI owner from 24 to 20 KiB and automatic-next from
+        12 to 10 KiB. The latter uses temporary PSRAM for HIF2 CRC scratch
+        with a small stack fallback. Disable to restore the prior budgets.
+        PCM decoder, media, I2S, rendering and watchdog stacks remain intact.
+
+config ASTER_S31_CONSOLE_HISTORY_LEN
+    int "Maximum in-memory console history entries"
+    range 4 64
+    default 8
+    help
+        Bound interactive REPL history retention. Does not alter max command
+        length, REPL stack size or command dispatch. No flash history file.

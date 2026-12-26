@@ -6,6 +6,9 @@
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "esp_console.h"
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -106,6 +109,11 @@ void aster_idf_network_start(void)
     esp_console_repl_config_t config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     /* Package parsing/install paths exceed the default 4 KiB REPL stack. */
     config.task_stack_size = 16384;
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && defined(CONFIG_ASTER_S31_CONSOLE_HISTORY_LEN)
+    /* Bound optional console retention. This is a diagnostic hypothesis,
+     * not proof that REPL history caused the measured +2 blocks/sample. */
+    config.max_history_len = CONFIG_ASTER_S31_CONSOLE_HISTORY_LEN;
+#endif
     config.prompt = "aster:~$ ";
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();

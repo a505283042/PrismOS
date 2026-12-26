@@ -167,16 +167,33 @@ static bool read_header(hifi_file_t *file,const char *path,hif_header_t *head)
 static bool verify_payload(hifi_file_t *file,const hif_header_t *head)
 {
     if(!hfile_seek(file,sizeof(*head)))return false;
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S31) && \
+    defined(CONFIG_ASTER_S31_TASK_STACK_BUDGET) && !defined(HIFI_PLAYLIST_HOST_TEST)
+    /* Preserve 4 KiB sequential reads normally. The shared filesystem
+     * adapter bounces PSRAM reads through DMA-capable internal memory.
+     * A failed external allocation must not prevent automatic-next. */
+    uint8_t fallback[512];
+    uint8_t *scratch = aster_os_alloc_external(4096);
+    uint8_t *block = scratch ? scratch : fallback;
+    const size_t capacity = scratch ? 4096u : sizeof(fallback);
+#else
     uint8_t block[4096];
+    const size_t capacity = sizeof(block);
+#endif
     uint32_t remaining=head->count*(uint32_t)sizeof(hif_row_t);
     uint32_t crc=0xffffffffu;
+    bool ok=true;
     while(remaining) {
-        size_t n=remaining<sizeof(block)?remaining:sizeof(block);
-        if(!hfile_read(file,block,n))return false;
+        size_t n=remaining<capacity?remaining:capacity;
+        if(!hfile_read(file,block,n)) { ok=false; break; }
         crc=crc_update(crc,block,n);
         remaining-=(uint32_t)n;
     }
-    return (~crc)==head->payload_crc;
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S31) && \
+    defined(CONFIG_ASTER_S31_TASK_STACK_BUDGET) && !defined(HIFI_PLAYLIST_HOST_TEST)
+    if (scratch) aster_os_free_external(scratch);
+#endif
+    return ok && (~crc)==head->payload_crc;
 }
 static bool open_current(hif_header_t *head,hifi_file_t *opened)
 {
