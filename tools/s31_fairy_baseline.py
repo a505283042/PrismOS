@@ -19,6 +19,7 @@ KEYS = {
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
 PHASES = ("mount", "background", "open", "read_lock", "read_io", "close")
+PACK_FIELDS = ("pack_live", "pack_opens", "pack_closes", "pack_seeks", "pack_seek_us", "pack_seek_max_us")
 OPEN_PHASES = ("open_lock", "open_stat", "open_check", "open_io", "open_unlock")
 SCHEMA_PHASES = {1: PHASES, 2: PHASES + OPEN_PHASES}
 
@@ -97,6 +98,9 @@ def summarize(samples, invalid, args):
     intervals = []
     schemas = {s["header"]["schema"] for s in samples}
     split = schemas == {2}
+    pack = bool(samples) and all(all(type(s["STREAM"].get(k)) is int for k in PACK_FIELDS) for s in samples)
+    if getattr(args,"require_pack",False) and not pack:
+        findings.append("PRAP diagnostics required")
     if len(schemas)>1:
         findings.append("snapshot schema changed; do not compare mixed firmware")
     if getattr(args,"require_split",False) and not split:
@@ -107,6 +111,13 @@ def summarize(samples, invalid, args):
     for i, s in enumerate(samples):
         th, bm, stream, player, pre = (s[k] for k in ("THEME", "BITMAP", "STREAM", "PLAYER", "PREFETCH"))
         prefix = f"sample {i+1}: "
+        if pack:
+            if delta32(stream["pack_closes"],stream["pack_opens"])!=stream["pack_live"] or stream["pack_live"] not in (0,2):
+                findings.append(prefix+"pack handle accounting mismatch")
+            if not th["ready"] and stream["pack_live"]:
+                findings.append(prefix+"unmounted Fairy still holds pack handles")
+            if getattr(args,"require_pack",False) and stream["pack_live"]!=2:
+                findings.append(prefix+"expected two mounted animation packs")
         if bm["live"] != bm["owner_bytes"]:
             findings.append(prefix + "bitmap accounting mismatch")
         if not th["ready"] and (bm["live"] or th["pending"] or bm["allocs"] != bm["frees"]):
@@ -189,9 +200,22 @@ def summarize(samples, invalid, args):
                    "phases":{p:{**v,"avg_us":v["total_us"]/v["count"] if v["count"] else None,
                                "share_percent":100*v["total_us"]/total if total else None}
                              for p,v in split_totals.items() if p!="open"}}
-        if getattr(args,"require_split",False) and args.expect_theme=="fairy" and not breakdown["attempts"]:
+        if getattr(args,"require_split",False) and args.expect_theme=="fairy" and not breakdown["attempts"] and not getattr(args,"require_pack",False):
             findings.append("no frame-open attempts during Fairy capture")
-    return {"schema": 1, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+    pack_breakdown=None
+    if pack and len(samples)>=2:
+        a,b=samples[0]["STREAM"],samples[-1]["STREAM"]
+        seeks=delta32(a["pack_seeks"],b["pack_seeks"])
+        us=b["pack_seek_us"]-a["pack_seek_us"]
+        pack_breakdown={"handles":b["pack_live"],"opens":delta32(a["pack_opens"],b["pack_opens"]),
+                        "closes":delta32(a["pack_closes"],b["pack_closes"]),
+                        "seeks":seeks,"seek_us":us,"seek_avg_us":us/seeks if seeks and us>=0 else None}
+        if us<0 or (not seeks and us):
+            findings.append("pack seek counter reset or inconsistent")
+        if getattr(args,"require_pack",False) and (not seeks or pack_breakdown["opens"] or pack_breakdown["closes"] or
+            not breakdown or breakdown["attempts"]):
+            findings.append("packed steady-state requires seeks without file opens/closes or legacy preparations")
+    return {"schema": 1, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -259,6 +283,7 @@ def main():
     expected=p.add_mutually_exclusive_group()
     expected.add_argument("--expect-rate",type=int)
     expected.add_argument("--expect-idle",action="store_true")
+    p.add_argument("--require-pack",action="store_true",help="Require two persistent PRAP handles and no legacy frame opens")
     p.add_argument("--require-split",action="store_true",help="Require schema 2 and consistent open-phase data")
     p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed FLAC prefetch in every sample")
     p.add_argument("--output",type=Path,required=True)

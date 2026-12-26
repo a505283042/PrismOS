@@ -97,6 +97,28 @@ class Baseline(unittest.TestCase):
             self.assertEqual(r["result"],"REVIEW")
             self.assertIsNone(r["open_breakdown"])
 
+    def test_pack_steady_state(self):
+        args=argparse.Namespace(label="pack",expect_theme="fairy",expect_rate=96000,require_split=True,require_pack=True)
+        def packed(t,frames,legacy=0):
+            lines=records(t,frames,schema=2)
+            for i,line in enumerate(lines):
+                if line.startswith("FAIRY STREAM "):
+                    lines[i]=line+f" pack_live=2 pack_opens=2 pack_closes=0 pack_seeks={frames} pack_seek_us={frames*40} pack_seek_max_us=50"
+                if any(line.startswith("FAIRY LATENCY phase="+p+" ") for p in ("open",)+baseline.OPEN_PHASES):
+                    phase=line.split()[2].split("=")[1]
+                    lines[i]=f"FAIRY LATENCY phase={phase} count={legacy} total_us=0 max_us=0"
+            return lines
+        def report(lines):
+            p=baseline.Parser();samples=[s for line in lines if (s:=p.feed(line)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=packed(1000000,10)
+        r=report(first+packed(3000000,30))
+        self.assertEqual(r["result"],"CAPTURED")
+        self.assertEqual(r["pack_breakdown"]["seek_avg_us"],40)
+        self.assertEqual(r["open_breakdown"]["attempts"],0)
+        self.assertEqual(report(first+packed(3000000,30,legacy=1))["result"],"REVIEW")
+        self.assertEqual(report(first+records(3000000,30,schema=2))["result"],"REVIEW")
+
     def test_timing_wrap(self):
         cc=shutil.which("cc")
         if not cc:

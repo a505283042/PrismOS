@@ -30,6 +30,8 @@ typedef struct {
      * open_io counts only actual file_open attempts; all other subphases
      * count every preparation attempt, including failed stat/validation. */
     prism_fairy_latency_t open_lock,open_stat,open_check,open_io,open_unlock;
+    uint32_t pack_live,pack_opens,pack_closes;
+    prism_fairy_latency_t pack_seek;
 
 } prism_fairy_diag_t;
 /* Call after unlocking; no counter updates inside the file critical section.
