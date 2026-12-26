@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "aster_audio_qos.h"
+#include "aster_resource_scheduler.h"
 #include <stdatomic.h>
 /* Packed state: active bit 8, percent bits 0..6, mode bits 9..10.
  * One coherent snapshot for decisions; counters are boot lifetime. */
@@ -21,18 +22,21 @@ void aster_audio_qos_publish(bool active, uint32_t fill, uint32_t capacity)
     }
     atomic_store_explicit(&window,percent | ((unsigned)active << 8) | (mode << 9),memory_order_release);
 }
-bool aster_audio_qos_permit_kind(unsigned kind)
+aster_resource_budget_t aster_resource_schedule(aster_resource_kind_t kind,
+                                                uint32_t requested)
 {
     unsigned word = atomic_load_explicit(&window,memory_order_acquire);
-    unsigned mode = (word >> 9) & 3u;
-    /* Both worker classes yield at warning/critical. Protect uses smaller chunks. */
-    (void)kind;
-    return !(word & 256u) || mode < ASTER_QOS_WARNING;
+    return aster_resource_policy(kind,(word & 256u) != 0,(word >> 9) & 3u,requested);
+}
+bool aster_audio_qos_permit_kind(unsigned kind)
+{
+    /* Compatibility for existing callers and boot-lifetime counters. */
+    return aster_resource_schedule(kind == ASTER_QOS_ANIMATION ?
+        ASTER_RESOURCE_ANIMATION_IO : ASTER_RESOURCE_FOREGROUND_IO,0).allowed;
 }
 uint32_t aster_audio_qos_chunk(uint32_t requested)
 {
-    unsigned word = atomic_load_explicit(&window,memory_order_acquire);
-    return (word & 256u) && ((word >> 9) & 3u) != ASTER_QOS_NORMAL && requested > 8192 ? 8192 : requested;
+    return aster_resource_schedule(ASTER_RESOURCE_ANIMATION_IO,requested).max_read_bytes;
 }
 void aster_audio_qos_note_wait(unsigned kind)
 {
