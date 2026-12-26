@@ -1,0 +1,106 @@
+"""Host tests of passive Fairy baseline capture (no serial hardware required)."""
+import argparse
+import importlib.util
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("baseline", ROOT/"tools/s31_fairy_baseline.py")
+baseline = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(baseline)
+
+
+def records(t=1000000, frames=10, theme="fairy", broken=False):
+    lines=[f"aster:~$ FAIRY BASELINE begin schema=1 uptime_us={t} capture_us=100"]
+    for kind, keys in baseline.KEYS.items():
+        for index in (range(2) if kind=="ACTOR" else baseline.PHASES if kind=="LATENCY" else (None,)):
+            d=dict.fromkeys(keys.split(),0)
+            if kind=="THEME":
+                d.update(active=theme,ready=int(theme=="fairy"))
+            elif kind=="BITMAP":
+                d.update(live=622036 if theme=="fairy" else 0,owner_bytes=622036 if theme=="fairy" else 0)
+            elif kind=="UI":
+                d.update(epoch_us=1,frames=frames,flushes=frames,render_us=frames*1000,flush_us=frames*200,bytes=frames*10000)
+            elif kind=="STREAM":
+                d.update(reads=frames,read_bytes=frames*1000,max_read=32768)
+            elif kind=="ACTOR":
+                d.update(slot=index,presented=frames)
+            elif kind=="LATENCY":
+                d.update(phase=index,count=frames,total_us=frames*100,max_us=200)
+            elif kind=="PLAYER":
+                d.update(state=2,rate=96000)
+            elif kind=="PREFETCH":
+                d.update(valid=1,active=1,buffered=65536,capacity=131072)
+            lines.append("FAIRY "+kind+" "+" ".join(f"{k}={v}" for k,v in d.items()))
+    if broken:
+        lines.pop()
+    lines.append(f"FAIRY BASELINE end uptime_us={t}")
+    return lines
+
+
+class Baseline(unittest.TestCase):
+    def test_parser_and_delta(self):
+        p=baseline.Parser()
+        samples=[]
+        for line in records()+records(3000000,30):
+            s=p.feed(line)
+            if s:
+                samples.append(s)
+        self.assertEqual(len(samples),2)
+        r=baseline.summarize(samples,p.invalid,argparse.Namespace(label="test",expect_theme="fairy",expect_rate=96000))
+        self.assertEqual(r["result"],"CAPTURED")
+        self.assertEqual(r["intervals"][0]["actor_present_fps"],[10,10])
+        self.assertEqual(r["intervals"][0]["ui_render_fps"],10)
+        self.assertEqual(r["intervals"][0]["read_io_avg_us"],100)
+        self.assertEqual(r["summary"]["sampled_prefetch_min_percent"],50)
+        self.assertEqual(baseline.delta32(0xfffffffe,1),3)
+
+    def test_incomplete_and_mismatch(self):
+        p=baseline.Parser()
+        self.assertFalse(any(p.feed(l) for l in records(broken=True)))
+        self.assertEqual(p.invalid,1)
+        samples=[]
+        for l in records()+records(2000000,20,theme="flux"):
+            s=p.feed(l)
+            if s:
+                samples.append(s)
+        r=baseline.summarize(samples,p.invalid,argparse.Namespace(label="test",expect_theme="fairy",expect_rate=44100))
+        self.assertEqual(r["result"],"REVIEW")
+        self.assertTrue(any("unexpected theme" in x for x in r["findings"]))
+        self.assertTrue(any("sample rate" in x for x in r["findings"]))
+
+    def test_timing_wrap(self):
+        cc=shutil.which("cc")
+        if not cc:
+            self.skipTest("C compiler unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            p=pathlib.Path(tmp)
+            (p/"check.c").write_text('''#include "prism_fairy_diag.h"
+#include <assert.h>
+int main(void) {
+    prism_fairy_latency_t x={0};
+    prism_fairy_latency_record(&x, UINT32_MAX-9u, 10);
+    prism_fairy_latency_record(&x, 100, 130);
+    assert(x.count==2 && x.total_us==50 && x.max_us==30);
+    return 0;
+}
+''')
+            subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(ROOT/"systems/zephyr/ui/launcher"),str(p/"check.c"),"-o",str(p/"check")],check=True)
+            subprocess.run([str(p/"check")],check=True)
+
+    def test_owner_and_build_guard(self):
+        s=(ROOT/"systems/espidf/components/aster_ui/ui.c").read_text()
+        self.assertIn("atomic_compare_exchange_strong(&fairy_stats_request",s)
+        self.assertIn("atomic_exchange(&fairy_stats_request, false)",s)
+        worker=s.split("static void fairy_stats_poll(void)",1)[1].split("static void theme_stats_poll(void)",1)[0]
+        self.assertIn("aster_audio_prefetch_window(&prefetch)",worker)
+        self.assertNotIn("aster_audio_output_stats(",worker)
+        self.assertNotIn("perf_reset(",worker)
+        self.assertIn("defined(PRISM_FAIRY_EXPERIMENT) && !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31)",s)
+
+
+if __name__=="__main__":
+    unittest.main()

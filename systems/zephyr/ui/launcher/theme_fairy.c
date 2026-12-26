@@ -98,8 +98,16 @@ static bool load_actor(unsigned k){
 }
 /* Only one in-flight file and never write the displayed buffer. Close on
  * state change, overlay, screen off, or hide before freeing any pixels. */
+static int close_frame_file(void){
+    uint32_t begin=aster_os_cycle_us();
+    aster_service_files_lock();
+    int r=aster_os_file_close(&pending.file);
+    aster_service_files_unlock();
+    prism_fairy_latency_record(&counters.close,begin,aster_os_cycle_us());
+    return r;
+}
 static void cancel_frame(void){
-    if(pending.open){counters.cancels++;aster_service_files_lock();(void)aster_os_file_close(&pending.file);aster_service_files_unlock();}
+    if(pending.open){counters.cancels++;(void)close_frame_file();}
     memset(&pending,0,sizeof(pending));
 }
 static bool start_frame(unsigned k){
@@ -109,9 +117,11 @@ static bool start_frame(unsigned k){
     if(!buf->pixels||size>buf->capacity||!actor_path(path,sizeof(path),k,s->clock.state,s->clock.frame))return false;
     if(buf->dsc.data)lv_image_cache_drop(&buf->dsc);
     aster_os_entry_t st={0};
+    uint32_t begin=aster_os_cycle_us();
     aster_service_files_lock();
     bool ok=!aster_os_stat(path,&st)&&st.type==ASTER_OS_FILE&&st.size==size&&!aster_os_file_open(&pending.file,path,ASTER_OS_READ);
     aster_service_files_unlock();
+    prism_fairy_latency_record(&counters.open,begin,aster_os_cycle_us());
     if(!ok)return false;
     pending.open=true;pending.slot=k;pending.back=b;pending.state=s->clock.state;pending.frame=s->clock.frame;pending.size=size;
     return true;
@@ -131,17 +141,20 @@ static bool pump_frame(void){
     if(!pending.open)return true;
     fairy_slot_t *s=&slots[pending.slot];prism_bitmap_t *b=&s->buf[pending.back];
     size_t n=pending.size-pending.offset;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
+    uint32_t lock_begin=aster_os_cycle_us();
     aster_service_files_lock();
+    uint32_t io_begin=aster_os_cycle_us();
     int got=aster_os_file_read(&pending.file,b->pixels+pending.offset,n);
+    uint32_t io_end=aster_os_cycle_us();
     aster_service_files_unlock();
+    prism_fairy_latency_record(&counters.read_lock,lock_begin,io_begin);
+    prism_fairy_latency_record(&counters.read_io,io_begin,io_end);
     if(got<=0||(size_t)got>n){cancel_frame();return false;}
     counters.reads++;counters.read_bytes+=(uint32_t)got;
     if((uint32_t)got>counters.max_read)counters.max_read=(uint32_t)got;
     pending.offset+=(size_t)got;
     if(pending.offset<pending.size)return true;
-    aster_service_files_lock();
-    int closed=aster_os_file_close(&pending.file);
-    aster_service_files_unlock();
+    int closed=close_frame_file();
     pending.open=false;
     const prism_clip_t *c=&s->clock.def->clips[pending.state];
     if(closed||!prism_bitmap_finish(b,pending.size,c->w,c->h,ASTER_ICON_CF_RGB565A8)){cancel_frame();return false;}
@@ -295,7 +308,10 @@ static bool fairy_mount(void){
     aster_ui_shell_catalog_ack();aster_ui_shell_settings_on_show();aster_ui_shell_volume_discard_pending();return true;
 }
 static bool fairy_show(void){
+    if(ready)return true;
+    uint32_t begin=aster_os_cycle_us();
     bool ok=fairy_mount();
+    prism_fairy_latency_record(&counters.mount,begin,aster_os_cycle_us());
     if(!ok)counters.errors++;
     return ok;
 }
@@ -343,7 +359,10 @@ static void fairy_tick(void){
         /* Avoid a full background read during playback; apply on pause. */
         if(dark!=night&&!playing&&!covered){
             cancel_frame();
-            if(!prism_scene_view_apply(&scenery,dark)){report_failure();return;}
+            uint32_t begin=aster_os_cycle_us();
+            bool ok=prism_scene_view_apply(&scenery,dark);
+            prism_fairy_latency_record(&counters.background,begin,aster_os_cycle_us());
+            if(!ok){report_failure();return;}
             night=dark;
             color_ui();
         }

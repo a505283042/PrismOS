@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Capture passive S31 Fairy/FLUX baseline snapshots; no playback/UI changes."""
+import argparse
+import json
+import re
+import time
+from pathlib import Path
+
+KEYS = {
+    "THEME": "active ready night playing pending app fault off switches failures rollbacks",
+    "BITMAP": "live owner_bytes peak allocs frees mounts unmounts errors",
+    "STREAM": "reads read_bytes max_read cancels",
+    "ACTOR": "slot presented state frame shown_state shown_frame paused",
+    "LATENCY": "phase count total_us max_us",
+    "HEAP": "internal_free internal_min internal_largest internal_blocks psram_free psram_min psram_largest psram_blocks",
+    "UI": "epoch_us frames render_us render_max_us flushes flush_us bytes pump_us pump_max_us pipe_known pipe_requested pipe_enabled pipe_fault",
+    "PLAYER": "result state mode rate bits position_ms duration_ms",
+    "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
+    "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
+}
+PHASES = ("mount", "background", "open", "read_lock", "read_io", "close")
+
+
+def fields(line):
+    out = {}
+    for key, value in re.findall(r"([a-zA-Z_][a-zA-Z_0-9]*)=([^\s]+)", line):
+        if key in out:
+            raise ValueError("Duplicate field: " + key)
+        out[key] = int(value) if re.fullmatch(r"-?\d+", value) else value
+    return out
+
+
+class Parser:
+    def __init__(self):
+        self.current = None
+        self.invalid = 0
+
+    def feed(self, line):
+        pos = line.find("FAIRY ")
+        if pos < 0:
+            return None
+        line = line[pos:].strip()
+        try:
+            if line.startswith("FAIRY BASELINE begin "):
+                if self.current is not None:
+                    self.invalid += 1
+                header = fields(line)
+                if header.get("schema") != 1 or not isinstance(header.get("uptime_us"), int):
+                    raise ValueError("Unknown schema or timestamp")
+                self.current = {"header": header, "ACTOR": {}, "LATENCY": {}}
+                return None
+            cur = self.current
+            if cur is None:
+                return None
+            if line.startswith("FAIRY BASELINE end "):
+                self.current = None
+                if fields(line).get("uptime_us") != cur["header"]["uptime_us"]:
+                    raise ValueError("Snapshot timestamp mismatch")
+                if set(cur["ACTOR"]) != {"0", "1"} or set(cur["LATENCY"]) != set(PHASES):
+                    raise ValueError("Incomplete actor/latency records")
+                if not set(KEYS).issubset(cur):
+                    raise ValueError("Incomplete snapshot")
+                return cur
+            kind = line.split()[1]
+            if kind not in KEYS:
+                return None
+            record = fields(line)
+            if not set(KEYS[kind].split()).issubset(record):
+                raise ValueError("Missing " + kind + " fields")
+            for key in KEYS[kind].split():
+                if key not in ("active", "phase") or kind == "PREFETCH":
+                    if not isinstance(record[key], int):
+                        raise ValueError("Non-integer " + key)
+            if kind in ("ACTOR", "LATENCY"):
+                key = str(record["slot"] if kind == "ACTOR" else record["phase"])
+                if key in cur[kind]:
+                    raise ValueError("Repeated record")
+                cur[kind][key] = record
+            else:
+                if kind in cur:
+                    raise ValueError("Repeated record")
+                cur[kind] = record
+        except (ValueError, IndexError, KeyError):
+            self.invalid += 1
+            self.current = None
+        return None
+
+
+def delta32(a, b):
+    return (b - a) & 0xffffffff
+
+
+def summarize(samples, invalid, args):
+    findings = []
+    intervals = []
+    for i, s in enumerate(samples):
+        th, bm, stream, player, pre = (s[k] for k in ("THEME", "BITMAP", "STREAM", "PLAYER", "PREFETCH"))
+        prefix = f"sample {i+1}: "
+        if bm["live"] != bm["owner_bytes"]:
+            findings.append(prefix + "bitmap accounting mismatch")
+        if not th["ready"] and (bm["live"] or th["pending"] or bm["allocs"] != bm["frees"]):
+            findings.append(prefix + "unmounted Fairy still holds resources")
+        if stream["max_read"] > 32768:
+            findings.append(prefix + "stream read budget exceeded")
+        if th["fault"] or s["UI"]["pipe_fault"]:
+            findings.append(prefix + "display fault")
+        if args.expect_theme and th["active"] != args.expect_theme:
+            findings.append(prefix + "unexpected theme")
+        if args.expect_rate is not None and (player["result"] or player["state"] != 2 or player["rate"] != args.expect_rate):
+            findings.append(prefix + "expected playing sample rate not observed")
+        if getattr(args,"expect_idle",False) and (player["result"] or player["state"] not in (0,4)):
+            findings.append(prefix + "expected stopped player not observed")
+        if getattr(args,"expect_prefetch",False) and not (pre["valid"] and pre["active"] and pre["capacity"] and not pre["eof"]):
+            findings.append(prefix + "expected active non-EOF FLAC prefetch not observed")
+        if pre["valid"] and pre["active"] and pre["error"]:
+            findings.append(prefix + "prefetch I/O error")
+        if s["MEDIA"]["result"] == 0 and s["MEDIA"]["error"]:
+            findings.append(prefix + "media error (may predate capture)")
+    for a, b in zip(samples, samples[1:]):
+        elapsed = (b["header"]["uptime_us"] - a["header"]["uptime_us"]) / 1e6
+        if elapsed <= 0:
+            findings.append("device uptime reset or duplicate timestamp; interval skipped")
+            continue
+        r = {"seconds": elapsed}
+        for k in ("failures", "rollbacks"):
+            if delta32(a["THEME"][k], b["THEME"][k]):
+                findings.append("theme " + k + " increased")
+        if delta32(a["BITMAP"]["errors"], b["BITMAP"]["errors"]):
+            findings.append("Fairy errors increased")
+        r["actor_present_fps"] = [delta32(a["ACTOR"][str(k)]["presented"], b["ACTOR"][str(k)]["presented"])/elapsed for k in range(2)]
+        r["stream_bytes_per_s"] = delta32(a["STREAM"]["read_bytes"], b["STREAM"]["read_bytes"])/elapsed
+        for phase in PHASES:
+            x,y=a["LATENCY"][phase],b["LATENCY"][phase]
+            n=delta32(x["count"],y["count"])
+            total=y["total_us"]-x["total_us"]
+            r[phase+"_avg_us"]=total/n if n and total>=0 else None
+        if a["UI"]["epoch_us"] == b["UI"]["epoch_us"]:
+            x,y=a["UI"],b["UI"]
+            frames=delta32(x["frames"],y["frames"])
+            flushes=delta32(x["flushes"],y["flushes"])
+            r.update(ui_render_fps=frames/elapsed,
+                     ui_render_avg_us=(y["render_us"]-x["render_us"])/frames if frames else None,
+                     ui_flush_avg_us=(y["flush_us"]-x["flush_us"])/flushes if flushes else None,
+                     ui_pixel_bytes_per_s=(y["bytes"]-x["bytes"])/elapsed)
+        else:
+            findings.append("UI perf epoch changed; UI interval omitted")
+        intervals.append(r)
+    active = [s["PREFETCH"] for s in samples if s["PREFETCH"]["valid"] and s["PREFETCH"]["active"] and s["PREFETCH"]["capacity"] and not s["PREFETCH"]["eof"]]
+    return {"schema": 1, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+            "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
+            "intervals": intervals,
+            "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
+                        "sampled_internal_free_min": min((s["HEAP"]["internal_free"] for s in samples),default=None),
+                        "sampled_psram_free_min": min((s["HEAP"]["psram_free"] for s in samples),default=None)},
+            "limitations": ["CAPTURED is not audio QoS PASS.", "Prefetch is compressed FLAC, not PCM/DMA fill or underrun.",
+                            "UI render FPS is LVGL render completions, not panel TE or actor FPS.",
+                            "Latency max and heap low-water fields are boot/epoch lifetime; sampled minimum is not continuous.",
+                            "Serial output can perturb the measured workload; do not run UI bench concurrently."]}
+
+
+def capture(args, parser, samples):
+    import serial
+    with args.output.with_suffix(".log").open("w", encoding="utf-8") as log:
+        ser = serial.Serial(port=None, baudrate=args.baud, timeout=0.2)
+        ser.port = args.port
+        ser.dtr = False
+        ser.rts = False
+        ser.open()
+        try:
+            fragment = b""
+            start = time.monotonic()
+            for i in range(int(args.seconds / args.interval) + 1):
+                wait = start + i*args.interval - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                ser.write(b"aster ui fairy stats\r\n")
+                deadline = time.monotonic() + args.timeout
+                while time.monotonic() < deadline:
+                    raw = ser.readline()
+                    if not raw:
+                        continue
+                    fragment += raw
+                    if not fragment.endswith(b"\n"):
+                        if len(fragment)>8192:
+                            fragment=b""
+                            parser.invalid+=1
+                        continue
+                    line = fragment.decode("utf-8", errors="replace")
+                    fragment = b""
+                    log.write(line)
+                    log.flush()
+                    s = parser.feed(line)
+                    if s is not None:
+                        samples.append(s)
+                        print(f"sample {len(samples)}: {s['THEME']['active']} rate={s['PLAYER']['rate']} live={s['BITMAP']['live']}", flush=True)
+                        break
+                else:
+                    raise RuntimeError("No complete FAIRY BASELINE response; check firmware, console port and screen/device state")
+        finally:
+            ser.close()
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    src=p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--port")
+    src.add_argument("--log",type=Path,help="Parse existing captured serial log instead")
+    p.add_argument("--baud",type=int,default=115200)
+    p.add_argument("--seconds",type=float,default=60)
+    p.add_argument("--interval",type=float,default=5)
+    p.add_argument("--timeout",type=float,default=8)
+    p.add_argument("--label",default="baseline")
+    p.add_argument("--expect-theme",choices=("flux","fairy"))
+    expected=p.add_mutually_exclusive_group()
+    expected.add_argument("--expect-rate",type=int)
+    expected.add_argument("--expect-idle",action="store_true")
+    p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed FLAC prefetch in every sample")
+    p.add_argument("--output",type=Path,required=True)
+    a=p.parse_args()
+    if a.interval<2 or a.seconds<a.interval or a.timeout<=0:
+        p.error("Require seconds >= interval >= 2 and timeout > 0")
+    a.output.parent.mkdir(parents=True,exist_ok=True)
+    parser=Parser()
+    samples=[]
+    error=None
+    try:
+        if a.log:
+            for line in a.log.read_text(encoding="utf-8",errors="replace").splitlines():
+                s=parser.feed(line)
+                if s is not None:
+                    samples.append(s)
+        else:
+            capture(a,parser,samples)
+    except Exception as exc:
+        error=str(exc)
+    if parser.current is not None:
+        parser.invalid+=1
+    report=summarize(samples,parser.invalid,a)
+    if error:
+        report["result"]="INCOMPLETE"
+        report["capture_error"]=error
+    a.output.write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
+    print(f"{report['result']}: {a.output}")
+    return 0 if report["result"]=="CAPTURED" else 1
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

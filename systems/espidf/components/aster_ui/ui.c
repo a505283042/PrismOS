@@ -35,6 +35,13 @@ extern void aster_idf_lcd_pipe_status(bool *requested, bool *enabled, bool *faul
     __attribute__((weak));
 #endif
 #endif
+#if defined(PRISM_FAIRY_EXPERIMENT) && !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31) && defined(ASTER_IDF_MEDIA_PLAYER)
+#define PRISM_S31_BASELINE 1
+#include "prism_fairy_diag.h"
+#include "ui_shell_input.h"
+#include "aster_audio_prefetch.h"
+#include "aster_media.h"
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +54,9 @@ static bool app_remount_trace_pending;
 static int (*launch_callback)(const char *);
 static atomic_int perf_request;
 static atomic_bool theme_stats_request;
+#if defined(PRISM_S31_BASELINE)
+static atomic_bool fairy_stats_request;
+#endif
 static atomic_int theme_stress_request;
 static atomic_bool theme_stress_active, theme_trace;
 static unsigned stress_goal, stress_done;
@@ -161,6 +171,15 @@ static void perf_event(lv_event_t *event)
 
 int aster_idf_ui_command(int argc, char **argv)
 {
+#if defined(PRISM_S31_BASELINE)
+    if (argc == 4 && !strcmp(argv[2], "fairy") && !strcmp(argv[3], "stats")) {
+        bool empty = false;
+        if (!atomic_compare_exchange_strong(&fairy_stats_request, &empty, true))
+            return ASTER_EBUSY;
+        puts("FAIRY BASELINE queued (UI owner snapshot)");
+        return 0;
+    }
+#endif
     if (argc == 5 && !strcmp(argv[2], "theme") && !strcmp(argv[3], "trace")) {
         if (strcmp(argv[4], "on") && strcmp(argv[4], "off"))
             return ASTER_EINVAL;
@@ -672,8 +691,99 @@ static uint32_t theme_screen_objects(void)
     return count;
 }
 
+#if defined(PRISM_S31_BASELINE)
+static void fairy_latency_print(const char *name, const prism_fairy_latency_t *x)
+{
+    printf("FAIRY LATENCY phase=%s count=%lu total_us=%llu max_us=%lu\n",
+           name, (unsigned long)x->count, (unsigned long long)x->total_us,
+           (unsigned long)x->max_us);
+}
+
+/* Passive snapshot on the UI owner, including while an APP is active.
+ * Do not reset global UI PERF or call a hardware output stats callback:
+ * the latter can block behind I2S writes. Prefetch is compressed FLAC data. */
+static void fairy_stats_poll(void)
+{
+    if (bench_end || atomic_load(&ui_bench_reserved) || aster_idf_stage_c_running() ||
+        !atomic_exchange(&fairy_stats_request, false))
+        return;
+    uint64_t now = esp_timer_get_time();
+    prism_fairy_diag_t d;
+    prism_fairy_diag(&d);
+    aster_ui_theme_stats_t theme;
+    aster_ui_shell_theme_stats(&theme);
+    aster_audio_prefetch_window_t prefetch = {0};
+    bool prefetch_ok = aster_audio_prefetch_window(&prefetch);
+    aster_player_info_t player = {.size=sizeof(player), .version=1};
+    int player_result = aster_player_service_info(&player);
+    aster_media_snapshot_t media = {0};
+    int media_result = aster_media_snapshot(&media);
+    multi_heap_info_t in = {0}, ext = {0};
+    heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool pipe_requested = false, pipe_enabled = false, pipe_fault = false;
+    if (aster_idf_lcd_pipe_status)
+        aster_idf_lcd_pipe_status(&pipe_requested, &pipe_enabled, &pipe_fault);
+    uint64_t capture_us = esp_timer_get_time() - now;
+    printf("FAIRY BASELINE begin schema=1 uptime_us=%llu capture_us=%llu\n",
+           (unsigned long long)now, (unsigned long long)capture_us);
+    printf("FAIRY THEME active=%s ready=%u night=%u playing=%u pending=%u app=%u fault=%u "
+           "off=%u switches=%lu failures=%lu rollbacks=%lu\n",
+           theme.active_id, (unsigned)d.ready, (unsigned)d.night, (unsigned)d.playing,
+           (unsigned)d.pending, (unsigned)app_active, (unsigned)theme.fault,
+           (unsigned)aster_ui_shell_power_is_off(), (unsigned long)theme.switches,
+           (unsigned long)theme.failures, (unsigned long)theme.rollbacks);
+    printf("FAIRY BITMAP live=%lu owner_bytes=%lu peak=%lu allocs=%lu frees=%lu mounts=%lu unmounts=%lu errors=%lu\n",
+           (unsigned long)d.live, (unsigned long)d.bytes, (unsigned long)d.peak,
+           (unsigned long)d.allocs, (unsigned long)d.frees, (unsigned long)d.mounts,
+           (unsigned long)d.unmounts, (unsigned long)d.errors);
+    printf("FAIRY STREAM reads=%lu read_bytes=%lu max_read=%lu cancels=%lu\n",
+           (unsigned long)d.reads, (unsigned long)d.read_bytes, (unsigned long)d.max_read,
+           (unsigned long)d.cancels);
+    for (unsigned k=0; k<PRISM_ACTORS; k++)
+        printf("FAIRY ACTOR slot=%u presented=%lu state=%d frame=%d shown_state=%d shown_frame=%d paused=%u\n",
+               k, (unsigned long)d.presented[k], d.state[k], d.frame[k], d.shown_state[k],
+               d.shown_frame[k], (unsigned)d.paused[k]);
+    fairy_latency_print("mount", &d.mount);
+    fairy_latency_print("background", &d.background);
+    fairy_latency_print("open", &d.open);
+    fairy_latency_print("read_lock", &d.read_lock);
+    fairy_latency_print("read_io", &d.read_io);
+    fairy_latency_print("close", &d.close);
+    printf("FAIRY HEAP internal_free=%zu internal_min=%zu internal_largest=%zu internal_blocks=%zu "
+           "psram_free=%zu psram_min=%zu psram_largest=%zu psram_blocks=%zu\n",
+           in.total_free_bytes, in.minimum_free_bytes, in.largest_free_block, in.allocated_blocks,
+           ext.total_free_bytes, ext.minimum_free_bytes, ext.largest_free_block, ext.allocated_blocks);
+    printf("FAIRY UI epoch_us=%llu frames=%lu render_us=%llu render_max_us=%lu flushes=%lu flush_us=%llu "
+           "bytes=%llu pump_us=%llu pump_max_us=%lu pipe_known=%u pipe_requested=%u pipe_enabled=%u pipe_fault=%u\n",
+           (unsigned long long)perf.since, (unsigned long)perf.frames,
+           (unsigned long long)perf.render_us, (unsigned long)perf.max_render_us,
+           (unsigned long)perf.flushes, (unsigned long long)perf.flush_us,
+           (unsigned long long)perf.bytes, (unsigned long long)perf.pump_us,
+           (unsigned long)perf.max_pump_us, (unsigned)(aster_idf_lcd_pipe_status != NULL),
+           (unsigned)pipe_requested, (unsigned)pipe_enabled, (unsigned)pipe_fault);
+    printf("FAIRY PLAYER result=%d state=%lu mode=%lu rate=%lu bits=%lu position_ms=%lu duration_ms=%lu\n",
+           player_result, (unsigned long)player.state, (unsigned long)player.mode,
+           (unsigned long)player.rate, (unsigned long)player.bits,
+           (unsigned long)player.position_ms, (unsigned long)player.duration_ms);
+    printf("FAIRY MEDIA result=%d state=%lu rate=%lu endpoint=%lu error=%ld frame=%llu decoder_bytes=%zu decoder_peak=%zu\n",
+           media_result, (unsigned long)media.state, (unsigned long)media.rate,
+           (unsigned long)media.endpoint, (long)media.error, (unsigned long long)media.frame,
+           media.decoder_bytes, media.decoder_peak);
+    printf("FAIRY PREFETCH valid=%u active=%u buffered=%lu capacity=%lu eof=%u waits=%lu wait_max_ms=%lu error=%ld\n",
+           (unsigned)prefetch_ok, (unsigned)prefetch.active, (unsigned long)prefetch.buffered_bytes,
+           (unsigned long)prefetch.capacity_bytes, (unsigned)prefetch.eof,
+           (unsigned long)prefetch.wait_count, (unsigned long)prefetch.wait_max_ms,
+           (long)prefetch.io_error);
+    printf("FAIRY BASELINE end uptime_us=%llu\n", (unsigned long long)now);
+}
+#endif
+
 static void theme_stats_poll(void)
 {
+#if defined(PRISM_S31_BASELINE)
+    fairy_stats_poll();
+#endif
     if (!atomic_load(&theme_stats_request) || bench_end)
         return;
 #if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31)
