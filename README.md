@@ -111,7 +111,7 @@ wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFI
 | **P1.3.3.0a–0f** | **多仓库初始化、Aster 继承及兼容基线验证** | **0e、0f 限定范围验收通过（2026-12-20）** |
 | P1.3.3 | 外部 Theme / APP View 分包架构设计 | 待开发 |
 | P1.4.1 | 外部桌面运行技术验证 | 待开发 |
-| P1.4.2 | 本地主题包解析、注册、选择及卸载 | 待开发 |
+| P1.4.2 | 本地主题包、通用 2D 场景与主题生命周期 | d.11 双历史整合候选；S31 schema 2 与正式安装仍待完成 |
 | P1.4.3 | 第二套正式可安装主题（含全局 UI 皮肤） | 待开发 |\n| P1.4.4 | Prism UI 公共组件库 | 待开发 |\n| P1.4.5 | 普通 APP 通用主题适配验证 | 待开发 |
 | P1.5.1 | HiFi Core / 默认 View 分离 | 待开发 |
 | P1.5.2 | 可选 L3 版本化 APP View 接口 | 待开发 |
@@ -140,7 +140,7 @@ wsl -d Ubuntu -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFI
 ```text
 aster ui theme status
 aster ui theme flux
-aster ui theme probe
+aster ui theme fairy   # 仅启用 PRISM_ENABLE_FAIRY_EXPERIMENT 的构建
 aster ui theme stats
 aster ui mem
 aster ui theme trace on
@@ -151,7 +151,7 @@ aster ui bench 8
 aster ui pipe status
 ```
 
-stress 从空闲 FLUX 开始，支持 2–200 的偶数切换次数，100 次即 50 次往返，每 10 次报告内存；停止时保留当前主题。测试期间不要操作桌面或启动 APP。trace 默认关闭，记录 hide/init/show/frame/KV 阶段采样，不是分配调用栈追踪。比较相同主题、页面及播放负载的预热后当前空闲量、连续块、对象及定时器数。原生 DAC 独占时跳过旧 UI 提示音，保留硬件仲裁；主题切换不触发 APP 返回音。
+stress 从空闲 FLUX 开始，默认交替 Fairy（须编译且资源存在），支持 2–200 的偶数切换次数，100 次即 50 次往返，每 10 次报告内存；停止时保留当前主题。测试期间不要操作桌面或启动 APP。trace 默认关闭，记录 hide/init/show/frame/KV 阶段采样，不是分配调用栈追踪。比较相同主题、页面及播放负载的预热后当前空闲量、连续块、对象及定时器数。原生 DAC 独占时跳过旧 UI 提示音，保留硬件仲裁；主题切换不触发 APP 返回音。
 
 ## 开发原则
 
