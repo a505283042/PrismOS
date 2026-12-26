@@ -773,15 +773,25 @@ static void fairy_stats_poll(void)
            player_result, (unsigned long)player.state, (unsigned long)player.mode,
            (unsigned long)player.rate, (unsigned long)player.bits,
            (unsigned long)player.position_ms, (unsigned long)player.duration_ms);
-    printf("FAIRY MEDIA result=%d state=%lu rate=%lu endpoint=%lu error=%ld frame=%llu decoder_bytes=%zu decoder_peak=%zu\n",
+    printf("FAIRY MEDIA result=%d state=%lu rate=%lu endpoint=%lu error=%ld frame=%llu decoder_bytes=%zu decoder_peak=%zu codec=%lu session=%lu seeks=%lu decode_calls=%lu decode_us=%llu decode_max_us=%lu write_calls=%lu write_us=%llu write_max_us=%lu write_eagain=%lu direct_reads=%lu direct_us=%llu direct_max_us=%lu index_reads=%lu index_us=%llu index_max_us=%lu\n",
            media_result, (unsigned long)media.state, (unsigned long)media.rate,
            (unsigned long)media.endpoint, (long)media.error, (unsigned long long)media.frame,
-           media.decoder_bytes, media.decoder_peak);
-    printf("FAIRY PREFETCH valid=%u active=%u buffered=%lu capacity=%lu eof=%u waits=%lu wait_max_ms=%lu error=%ld\n",
+           media.decoder_bytes, media.decoder_peak,
+           (unsigned long)media.codec, (unsigned long)media.session, (unsigned long)media.seeks,
+           (unsigned long)media.decode_calls, (unsigned long long)media.decode_us,
+           (unsigned long)media.decode_max_us, (unsigned long)media.write_calls,
+           (unsigned long long)media.write_us, (unsigned long)media.write_max_us,
+           (unsigned long)media.write_eagain, (unsigned long)media.direct_reads,
+           (unsigned long long)media.direct_us, (unsigned long)media.direct_max_us,
+           (unsigned long)media.index_reads, (unsigned long long)media.index_us,
+           (unsigned long)media.index_max_us);
+    printf("FAIRY PREFETCH valid=%u active=%u buffered=%lu capacity=%lu eof=%u waits=%lu wait_max_ms=%lu error=%ld generation=%lu read_count=%lu read_us=%lu read_max_us=%lu\n",
            (unsigned)prefetch_ok, (unsigned)prefetch.active, (unsigned long)prefetch.buffered_bytes,
            (unsigned long)prefetch.capacity_bytes, (unsigned)prefetch.eof,
            (unsigned long)prefetch.wait_count, (unsigned long)prefetch.wait_max_ms,
-           (long)prefetch.io_error);
+           (long)prefetch.io_error, (unsigned long)prefetch.generation,
+           (unsigned long)prefetch.read_count, (unsigned long)prefetch.read_total_us,
+           (unsigned long)prefetch.read_max_us);
     printf("FAIRY BASELINE end uptime_us=%llu\n", (unsigned long long)now);
 }
 #endif
@@ -1182,3 +1192,4 @@ void aster_idf_ui_install_end(void)
     aster_ui_lvgl_pointer(0, 0, 0);
     aster_gesture_reset();
 }
+

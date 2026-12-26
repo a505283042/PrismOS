@@ -119,6 +119,34 @@ class Baseline(unittest.TestCase):
         self.assertEqual(report(first+packed(3000000,30,legacy=1))["result"],"REVIEW")
         self.assertEqual(report(first+records(3000000,30,schema=2))["result"],"REVIEW")
 
+    def test_audio_session_progress(self):
+        def snapshot(t,frames,media_frame,session=1,seek=0):
+            lines=records(t,frames,schema=2)
+            for i,l in enumerate(lines):
+                if l.startswith("FAIRY MEDIA "):
+                    vals=dict.fromkeys(baseline.AUDIO_FIELDS,0)
+                    vals.update(codec=3,session=session,seeks=seek,decode_calls=frames,decode_us=100*frames,
+                                write_calls=frames,write_us=200*frames)
+                    l=l.replace("state=0","state=2").replace("rate=0","rate=96000").replace("frame=0","frame="+str(media_frame))
+                    lines[i]=l+" "+" ".join(f"{k}={v}" for k,v in vals.items())
+                if l.startswith("FAIRY PREFETCH "):
+                    lines[i]=l+f" generation=1 read_count={frames} read_us={10*frames} read_max_us=20"
+            return lines
+        args=argparse.Namespace(label="mp3",expect_theme="fairy",expect_rate=96000,expect_codec="mp3",
+                                steady_audio=True,max_progress_gap_ms=150,expect_prefetch=True)
+        first=snapshot(1000000,10,96000)
+        def report(lines):
+            p=baseline.Parser();samples=[s for line in lines if (s:=p.feed(line)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        r=report(first+snapshot(3000000,30,288000))
+        self.assertEqual(r["result"],"CAPTURED")
+        self.assertEqual(r["audio_breakdown"]["progress_gap_ms"],0)
+        self.assertEqual(r["audio_breakdown"]["decode"]["avg_us"],100)
+        self.assertEqual(r["audio_breakdown"]["prefetch"]["reads"],20)
+        for second in (snapshot(3000000,30,250000),snapshot(3000000,30,288000,session=2),
+                       snapshot(3000000,30,288000,seek=1)):
+            self.assertEqual(report(first+second)["result"],"REVIEW")
+
     def test_timing_wrap(self):
         cc=shutil.which("cc")
         if not cc:
@@ -158,3 +186,4 @@ int main(void) {
 
 if __name__=="__main__":
     unittest.main()
+

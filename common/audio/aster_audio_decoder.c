@@ -51,7 +51,7 @@ struct aster_audio_decoder {
     drmp3 *mp3;
     mp3_index_t *index;
 #ifdef ASTER_S31_AUDIO_PREFETCH
-    /* FLAC only: decoder and ring producer never share a file handle. */
+    /* FLAC/MP3: decoder and ring producer never share a file handle. */
     aster_audio_prefetch_t *prefetch;
     char prefetch_path[256];
     bool prefetch_disabled;
@@ -196,10 +196,18 @@ static size_t read_file(void *ctx, void *buffer, size_t bytes)
         if (cancelled(d))
             break;
 #ifdef ASTER_S31_AUDIO_PREFETCH
-        int n = d->prefetch ?
-            aster_audio_prefetch_read(d->prefetch, (uint8_t *)buffer + done,
-                                      bytes - done, d->cancel, d->context) :
-            aster_os_file_read(&d->file, (uint8_t *)buffer + done, bytes - done);
+        int n;
+        if (d->prefetch) {
+            n = aster_audio_prefetch_read(d->prefetch, (uint8_t *)buffer + done,
+                                           bytes - done, d->cancel, d->context);
+        } else {
+            uint32_t begin = aster_os_cycle_us();
+            n = aster_os_file_read(&d->file, (uint8_t *)buffer + done, bytes - done);
+            uint32_t elapsed = aster_os_cycle_us() - begin;
+            d->info.direct_reads++;
+            d->info.direct_us += elapsed;
+            if (elapsed > d->info.direct_max_us) d->info.direct_max_us = elapsed;
+        }
 #else
         int n = aster_os_file_read(&d->file, (uint8_t *)buffer + done, bytes - done);
 #endif
@@ -245,7 +253,7 @@ static int seek_file(aster_audio_decoder_t *d, int offset, unsigned origin)
         at = base + (unsigned)offset;
     }
 #ifdef ASTER_S31_AUDIO_PREFETCH
-    /* dr_flac may seek during a read: stop/join the sequential producer
+    /* A codec may seek during a read: stop/join the sequential producer
      * before seeking the decoder's independent random-access file. */
     if (d->prefetch) {
         aster_audio_prefetch_stop(d->prefetch);
@@ -324,7 +332,16 @@ static void extend_index(aster_audio_decoder_t *d, uint64_t target, bool one_blo
         }
         uint64_t left = idx->end - idx->reader_offset;
         size_t n = left < sizeof(idx->block) ? (size_t)left : sizeof(idx->block);
+#ifdef ASTER_S31_AUDIO_PREFETCH
+        uint32_t begin = aster_os_cycle_us();
+#endif
         int got = aster_os_file_read(&idx->reader, idx->block, n);
+#ifdef ASTER_S31_AUDIO_PREFETCH
+        uint32_t elapsed = aster_os_cycle_us() - begin;
+        d->info.index_reads++;
+        d->info.index_us += elapsed;
+        if (elapsed > d->info.index_max_us) d->info.index_max_us = elapsed;
+#endif
         if (got <= 0 || (size_t)got > n)
             break;
         index_headers(d, idx->reader_offset, idx->block, (size_t)got);
@@ -507,9 +524,10 @@ int aster_audio_decoder_open(const char *path, bool (*cancel)(void *), void *ctx
         goto fail;
     }
 #ifdef ASTER_S31_AUDIO_PREFETCH
-    /* Stage H1 affects only FLAC. WAV and MP3/VBR indexing retain the
-     * established direct-read path until their buffering policy is ready. */
-    if (d->flac && strlen(path) < sizeof(d->prefetch_path)) {
+    /* Open/probe/count frames synchronously first. Prefetch only sequential
+     * playback, using precisely the logical decoder byte cursor. WAV keeps
+     * its original policy pending high-rate qualification. */
+    if ((d->flac || d->mp3) && strlen(path) < sizeof(d->prefetch_path)) {
         memcpy(d->prefetch_path, path, strlen(path) + 1);
         d->prefetch = aster_audio_prefetch_start(d->prefetch_path, d->cursor, d->length);
         if (!d->prefetch)
@@ -538,8 +556,8 @@ int aster_audio_decoder_read(aster_audio_decoder_t *d, int32_t *pcm, uint32_t fr
     if (d->io_error)
         return d->io_error;
 #ifdef ASTER_S31_AUDIO_PREFETCH
-    if (d->flac && !d->prefetch && !d->prefetch_disabled && d->prefetch_path[0]) {
-        /* Restart at the decoder cursor after any FLAC seek probe. */
+    if ((d->flac || d->mp3) && !d->prefetch && !d->prefetch_disabled && d->prefetch_path[0]) {
+        /* Restart at the decoder cursor after any random seek probe. */
         d->prefetch = aster_audio_prefetch_start(d->prefetch_path, d->cursor, d->length);
         if (!d->prefetch)
             d->prefetch_disabled = true;
@@ -547,8 +565,14 @@ int aster_audio_decoder_read(aster_audio_decoder_t *d, int32_t *pcm, uint32_t fr
 #endif
     uint64_t n;
     if (d->mp3) {
+#ifndef ASTER_S31_AUDIO_PREFETCH
         if (d->decoded >= 2048)
             extend_index(d, UINT64_MAX, true);
+#else
+        /* Playback is deadline-sensitive. read_file already indexes bytes
+         * consumed by dr_mp3; never issue extra SD reads in the PCM path.
+         * A cold explicit seek may extend the independent index cursor. */
+#endif
         n = drmp3_read_pcm_frames_s16(d->mp3, frames, d->samples.mp3);
     } else if (d->flac)
         n = drflac_read_pcm_frames_s32(d->flac, frames, d->samples.flac);
@@ -577,6 +601,20 @@ int aster_audio_decoder_seek(aster_audio_decoder_t *d, uint64_t frame)
     if (cancelled(d))
         return -ECANCELED;
     d->io_error = 0;
+#ifdef ASTER_S31_AUDIO_PREFETCH
+    if (d->mp3 && d->prefetch) {
+        /* Explicit seek can scan the index before dr_mp3 calls seek_file.
+         * Stop the producer first and realign the stale direct handle.
+         * A seek satisfied from dr_mp3's own cache may not call seek_file. */
+        aster_audio_prefetch_stop(d->prefetch);
+        d->prefetch = NULL;
+        int r = aster_os_file_seek(&d->file, (int64_t)d->cursor, ASTER_OS_SEEK_SET);
+        if (r) {
+            d->io_error = r;
+            return r;
+        }
+    }
+#endif
     /* All indexed headers have the same samples per frame. Store just the
      * byte offset and reconstruct the nearest dr_mp3 point for this seek. */
     drmp3_seek_point point;
@@ -609,3 +647,4 @@ int aster_audio_decoder_seek(aster_audio_decoder_t *d, uint64_t frame)
     d->decoded = frame;
     return 0;
 }
+

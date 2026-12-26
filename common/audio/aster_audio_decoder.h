@@ -12,6 +12,9 @@ typedef struct {
  uint32_t rate,channels,bits,codec;
  uint64_t frames;
  size_t allocated,peak_allocated;
+ /* S31 per-decoder counters, including open/seek probes. */
+ uint32_t direct_reads,direct_max_us,index_reads,index_max_us;
+ uint64_t direct_us,index_us;
 } aster_audio_decoder_info_t;
 #define ASTER_AUDIO_CODEC_WAV 1u
 #define ASTER_AUDIO_CODEC_FLAC 2u
@@ -22,3 +25,4 @@ int aster_audio_decoder_read(aster_audio_decoder_t *decoder,int32_t *pcm,uint32_
 int aster_audio_decoder_seek(aster_audio_decoder_t *decoder,uint64_t frame);
 int aster_audio_decoder_close(aster_audio_decoder_t *decoder);
 #endif
+

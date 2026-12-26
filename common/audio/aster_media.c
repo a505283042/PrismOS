@@ -15,6 +15,7 @@ static uint32_t default_output = ASTER_AUDIO_OUTPUT_WIRED;
 static bool follows_output, switch_pending;
 static uint64_t seek_ms = UINT64_MAX;
 static atomic_bool stopping;
+static uint32_t session_sequence;
 
 static void take(void)
 {
@@ -141,6 +142,7 @@ static void media_worker(void *ctx)
             position = frame;
             take();
             status.frame = position;
+            status.seeks++;
             give();
         }
         if (pause) {
@@ -170,7 +172,15 @@ static void media_worker(void *ctx)
         if (status.state != ASTER_MEDIA_STOPPING)
             status.state = ASTER_MEDIA_PLAYING;
         give();
+#ifdef ASTER_S31_AUDIO_PREFETCH
+        uint32_t decode_begin = aster_os_cycle_us();
+#endif
         int n = aster_audio_decoder_read(decoder, pcm, 512);
+#ifdef ASTER_S31_AUDIO_PREFETCH
+        uint32_t decode_elapsed = aster_os_cycle_us() - decode_begin;
+        uint32_t write_calls = 0, write_max = 0, write_retries = 0;
+        uint64_t write_us = 0;
+#endif
         if (n < 0) {
             r = n;
             break;
@@ -186,8 +196,18 @@ static void media_worker(void *ctx)
             }
         unsigned sent = 0;
         while (sent < (unsigned)n && !atomic_load(&stopping)) {
+#ifdef ASTER_S31_AUDIO_PREFETCH
+            uint32_t write_begin = aster_os_cycle_us();
+#endif
             int accepted =
                 aster_audio_output_write(endpoint, pcm + sent * 2, (unsigned)n - sent);
+#ifdef ASTER_S31_AUDIO_PREFETCH
+            uint32_t write_elapsed = aster_os_cycle_us() - write_begin;
+            write_calls++;
+            write_us += write_elapsed;
+            if (write_elapsed > write_max) write_max = write_elapsed;
+            if (accepted == -EAGAIN) write_retries++;
+#endif
             if (accepted == -EAGAIN) {
                 aster_os_sleep_ms(1);
                 continue;
@@ -204,6 +224,21 @@ static void media_worker(void *ctx)
         status.frame = position;
         status.decoder_bytes = info.allocated;
         status.decoder_peak = info.peak_allocated;
+#ifdef ASTER_S31_AUDIO_PREFETCH
+        status.decode_calls++;
+        status.decode_us += decode_elapsed;
+        if (decode_elapsed > status.decode_max_us) status.decode_max_us = decode_elapsed;
+        status.write_calls += write_calls;
+        status.write_us += write_us;
+        if (write_max > status.write_max_us) status.write_max_us = write_max;
+        status.write_eagain += write_retries;
+        status.direct_reads = info.direct_reads;
+        status.direct_us = info.direct_us;
+        status.direct_max_us = info.direct_max_us;
+        status.index_reads = info.index_reads;
+        status.index_us = info.index_us;
+        status.index_max_us = info.index_max_us;
+#endif
         give();
     }
     if (opened) {
@@ -249,7 +284,8 @@ static int start_locked(const char *path, uint32_t endpoint, uint64_t initial_se
     if (follows_output)
         endpoint = default_output;
     status = (aster_media_snapshot_t){
-        .size = sizeof(status), .version = 1, .state = ASTER_MEDIA_OPENING, .endpoint = endpoint};
+        .size = sizeof(status), .version = 1, .state = ASTER_MEDIA_OPENING, .endpoint = endpoint,
+        .session = ++session_sequence};
     memcpy(status.path, path, strlen(path) + 1);
     paused = false;
     seek_ms = initial_seek;
@@ -370,3 +406,4 @@ int aster_media_seek(uint32_t milliseconds)
     give();
     return r;
 }
+

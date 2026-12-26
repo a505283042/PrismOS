@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* S31 FLAC's sequential compressed-byte prefetch. This is an internal
+/* S31 sequential compressed-byte prefetch (FLAC/MP3). This is an internal
  * firmware service, not an APP ABI. The producer owns its separate SD file;
  * only the decoder thread calls read/stop. Never free a running worker.
  */
@@ -19,6 +19,7 @@ typedef struct {
     uint32_t wait_count;
     uint32_t wait_max_ms;
     int32_t io_error;
+    uint32_t generation, read_count, read_total_us, read_max_us;
 } aster_audio_prefetch_window_t;
 
 aster_audio_prefetch_t *aster_audio_prefetch_start(const char *path,
@@ -39,3 +40,4 @@ void aster_audio_prefetch_stop(aster_audio_prefetch_t *prefetch);
  */
 bool aster_audio_prefetch_window(aster_audio_prefetch_window_t *out);
 #endif
+

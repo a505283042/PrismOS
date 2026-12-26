@@ -18,6 +18,10 @@ typedef struct {
  uint64_t frame,total_frames;
  size_t decoder_bytes,decoder_peak;
  char path[ASTER_MEDIA_PATH_MAX];
+ /* Internal telemetry; no guest ABI. Scoped to session, not DMA underruns. */
+ uint32_t session, seeks, decode_calls, decode_max_us, write_calls, write_max_us, write_eagain;
+ uint32_t direct_reads, direct_max_us, index_reads, index_max_us;
+ uint64_t decode_us, write_us, direct_us, index_us;
 } aster_media_snapshot_t;
 /* Internal system-owned session: survives a VM/UI exit. Boot init is optional
  * and creates no task. Start/control never perform file I/O on the caller.
@@ -34,3 +38,4 @@ int aster_media_stop(void);
 int aster_media_stop_output(uint32_t endpoint);
 int aster_media_snapshot(aster_media_snapshot_t *out);
 #endif
+

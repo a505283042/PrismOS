@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT
- * S31 FLAC sequential SD prefetch. Adapted conceptually from FakePod_S31's
+ * S31 compressed audio sequential SD prefetch (FLAC/MP3). Adapted conceptually from FakePod_S31's
  * buffered audio source: one producer task, PSRAM compressed ring, short
  * 8-KiB SD reads, and an atomic fill watermark for later artwork QoS.
  *
  * Only the producer accesses its own OS file handle. The decoder keeps its
- * separate random-access handle for dr_flac seek, and all cancellations
+ * separate random-access handle for codec seeks, and all cancellations
  * join the producer before freeing buffers. No hard task deletion.
  */
 #include "aster_audio_prefetch.h"
@@ -37,6 +37,11 @@ struct aster_audio_prefetch {
 
 /* Exactly one local player session is active. Keep exported stats in
  * independent atomics, never a pointer which could outlive stop(). */
+static atomic_bool window_owned = ATOMIC_VAR_INIT(false);
+static atomic_uint window_generation = ATOMIC_VAR_INIT(0);
+static atomic_uint window_reads = ATOMIC_VAR_INIT(0);
+static atomic_uint window_read_us = ATOMIC_VAR_INIT(0);
+static atomic_uint window_read_max_us = ATOMIC_VAR_INIT(0);
 static atomic_bool window_active = ATOMIC_VAR_INIT(false);
 static atomic_bool window_eof = ATOMIC_VAR_INIT(false);
 static atomic_uint window_filled = ATOMIC_VAR_INIT(0);
@@ -52,6 +57,9 @@ static void publish_empty(void)
     atomic_store(&window_error, 0);
     atomic_store(&window_wait_count, 0);
     atomic_store(&window_wait_max_ms, 0);
+    atomic_store(&window_reads, 0);
+    atomic_store(&window_read_us, 0);
+    atomic_store(&window_read_max_us, 0);
 }
 
 static void producer(void *arg)
@@ -81,7 +89,13 @@ static void producer(void *arg)
             n = (size_t)left;
         /* No shared mutex is held during SDMMC/FatFS I/O. Audio consuming
          * the ring never waits on an in-flight storage operation. */
+        uint32_t begin = aster_os_cycle_us();
         int got = aster_os_file_read(&p->file, p->scratch, n);
+        uint32_t elapsed = aster_os_cycle_us() - begin;
+        atomic_fetch_add(&window_reads, 1);
+        atomic_fetch_add(&window_read_us, elapsed);
+        if (elapsed > atomic_load(&window_read_max_us))
+            atomic_store(&window_read_max_us, elapsed);
         if (atomic_load(&p->stopping))
             return;
         if (got <= 0 || (size_t)got > n) {
@@ -117,11 +131,13 @@ aster_audio_prefetch_t *aster_audio_prefetch_start(const char *path,
                                                    uint64_t file_length)
 {
     if (!path || !*path || start_offset > file_length || file_length > INT64_MAX ||
-        atomic_load(&window_active))
+        atomic_exchange(&window_owned, true))
         return NULL;
     aster_audio_prefetch_t *p = aster_os_alloc_external(sizeof(*p));
-    if (!p)
+    if (!p) {
+        atomic_store(&window_owned, false);
         return NULL;
+    }
     memset(p, 0, sizeof(*p));
     p->ring = aster_os_alloc_external(AUDIO_PREFETCH_RING_BYTES);
     p->scratch = aster_os_alloc_external(AUDIO_PREFETCH_READ_BYTES);
@@ -135,6 +151,7 @@ aster_audio_prefetch_t *aster_audio_prefetch_start(const char *path,
         goto fail;
     atomic_init(&p->stopping, false);
     publish_empty();
+    atomic_fetch_add(&window_generation, 1);
     atomic_store(&window_active, true);
     const aster_os_task_config_t config = {
         .name = "hifi_preload", .stack_bytes = 4096, .priority = 19, .core = -1};
@@ -151,6 +168,7 @@ fail:
     aster_os_free_external(p->scratch);
     aster_os_free_external(p->ring);
     aster_os_free_external(p);
+    atomic_store(&window_owned, false);
     return NULL;
 }
 
@@ -229,6 +247,7 @@ void aster_audio_prefetch_stop(aster_audio_prefetch_t *p)
     aster_os_free_external(p->scratch);
     aster_os_free_external(p->ring);
     aster_os_free_external(p);
+    atomic_store(&window_owned, false);
 }
 
 bool aster_audio_prefetch_window(aster_audio_prefetch_window_t *out)
@@ -242,5 +261,10 @@ bool aster_audio_prefetch_window(aster_audio_prefetch_window_t *out)
     out->io_error = out->active ? atomic_load(&window_error) : 0;
     out->wait_count = out->active ? atomic_load(&window_wait_count) : 0;
     out->wait_max_ms = out->active ? atomic_load(&window_wait_max_ms) : 0;
+    out->generation = atomic_load(&window_generation);
+    out->read_count = out->active ? atomic_load(&window_reads) : 0;
+    out->read_total_us = out->active ? atomic_load(&window_read_us) : 0;
+    out->read_max_us = out->active ? atomic_load(&window_read_max_us) : 0;
     return true;
 }
+

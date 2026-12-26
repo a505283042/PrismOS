@@ -1,4 +1,4 @@
-"""ESP32-S31 FLAC prefetch ring tests: source contracts + executable host model."""
+"""ESP32-S31 FLAC/MP3 prefetch ring tests: source contracts + executable host model."""
 import shutil
 import subprocess
 import tempfile
@@ -12,14 +12,15 @@ CMAKE = (ROOT / "systems/espidf/components/aster_audio/CMakeLists.txt").read_tex
 
 
 class S31AudioPrefetch(unittest.TestCase):
-    def test_s31_only_flac_and_safe_lifecycle(self):
+    def test_s31_mp3_flac_and_safe_lifecycle(self):
         self.assertIn("if(CONFIG_IDF_TARGET_ESP32S31)", CMAKE)
         self.assertIn("ASTER_S31_AUDIO_PREFETCH=1", CMAKE)
         self.assertIn("aster_audio_prefetch.c", CMAKE)
         self.assertIn("aster_audio_prefetch_read(d->prefetch", DECODER)
         self.assertIn("aster_audio_prefetch_start(d->prefetch_path", DECODER)
         self.assertIn("aster_audio_prefetch_stop(d->prefetch);", DECODER)
-        self.assertIn("if (d->flac &&", DECODER)
+        self.assertIn("if ((d->flac || d->mp3) &&", DECODER)
+        self.assertIn("#ifndef ASTER_S31_AUDIO_PREFETCH\n        if (d->decoded >= 2048)", DECODER)
         self.assertIn("AUDIO_PREFETCH_RING_BYTES = 128u * 1024u", SOURCE)
         self.assertIn("AUDIO_PREFETCH_READ_BYTES = 8u * 1024u", SOURCE)
         self.assertIn("aster_os_task_join(&p->worker, ASTER_OS_WAIT_FOREVER);", SOURCE)
@@ -60,3 +61,4 @@ class S31AudioPrefetch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

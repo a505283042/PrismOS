@@ -18,6 +18,11 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+CODECS = {"wav":1, "flac":2, "mp3":3}
+AUDIO_FIELDS = ("codec","session","seeks","decode_calls","decode_us","decode_max_us",
+                "write_calls","write_us","write_max_us","write_eagain","direct_reads","direct_us",
+                "direct_max_us","index_reads","index_us","index_max_us")
+PREFETCH_FIELDS = ("generation","read_count","read_us","read_max_us")
 PHASES = ("mount", "background", "open", "read_lock", "read_io", "close")
 PACK_FIELDS = ("pack_live", "pack_opens", "pack_closes", "pack_seeks", "pack_seek_us", "pack_seek_max_us")
 OPEN_PHASES = ("open_lock", "open_stat", "open_check", "open_io", "open_unlock")
@@ -98,6 +103,11 @@ def summarize(samples, invalid, args):
     intervals = []
     schemas = {s["header"]["schema"] for s in samples}
     split = schemas == {2}
+    audio_diag = bool(samples) and all(all(type(s["MEDIA"].get(k)) is int for k in AUDIO_FIELDS) for s in samples)
+    prefetch_diag = bool(samples) and all(all(type(s["PREFETCH"].get(k)) is int for k in PREFETCH_FIELDS) for s in samples)
+    steady_required = getattr(args,"steady_audio",False) or getattr(args,"max_progress_gap_ms",None) is not None
+    if steady_required and not audio_diag:
+        findings.append("session-scoped audio diagnostics required")
     pack = bool(samples) and all(all(type(s["STREAM"].get(k)) is int for k in PACK_FIELDS) for s in samples)
     if getattr(args,"require_pack",False) and not pack:
         findings.append("PRAP diagnostics required")
@@ -132,8 +142,12 @@ def summarize(samples, invalid, args):
             findings.append(prefix + "expected playing sample rate not observed")
         if getattr(args,"expect_idle",False) and (player["result"] or player["state"] not in (0,4)):
             findings.append(prefix + "expected stopped player not observed")
+        if getattr(args,"expect_codec",None) and (s["MEDIA"]["result"] or s["MEDIA"].get("codec")!=CODECS[args.expect_codec]):
+            findings.append(prefix+"expected media codec not observed")
+        if steady_required and (player["result"] or player["state"]!=2 or s["MEDIA"]["result"] or s["MEDIA"]["state"]!=2):
+            findings.append(prefix+"continuous playback not observed")
         if getattr(args,"expect_prefetch",False) and not (pre["valid"] and pre["active"] and pre["capacity"] and not pre["eof"]):
-            findings.append(prefix + "expected active non-EOF FLAC prefetch not observed")
+            findings.append(prefix + "expected active non-EOF audio prefetch not observed")
         if pre["valid"] and pre["active"] and pre["error"]:
             findings.append(prefix + "prefetch I/O error")
         if s["MEDIA"]["result"] == 0 and s["MEDIA"]["error"]:
@@ -215,15 +229,54 @@ def summarize(samples, invalid, args):
         if getattr(args,"require_pack",False) and (not seeks or pack_breakdown["opens"] or pack_breakdown["closes"] or
             not breakdown or breakdown["attempts"]):
             findings.append("packed steady-state requires seeks without file opens/closes or legacy preparations")
-    return {"schema": 1, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+    audio_breakdown=None
+    if audio_diag and len(samples)>=2:
+        a,b=samples[0],samples[-1]
+        x,y=a["MEDIA"],b["MEDIA"]
+        keys=("session","seeks","codec","rate","endpoint")
+        stable=all(all(s["MEDIA"][k]==x[k] for k in keys) and
+                   s["MEDIA"]["state"]==2 and s["PLAYER"]["state"]==2 and
+                   not s["MEDIA"]["result"] and not s["PLAYER"]["result"]
+                   for s in samples) and x["rate"]>0
+        elapsed=(b["header"]["uptime_us"]-a["header"]["uptime_us"])/1000
+        stable=stable and elapsed>0 and all(v["MEDIA"]["frame"]>=u["MEDIA"]["frame"]
+                    for u,v in zip(samples,samples[1:]))
+        if stable:
+            progress=(y["frame"]-x["frame"])*1000/x["rate"]
+            audio_breakdown={"session":x["session"],"codec":x["codec"],"rate":x["rate"],
+                "elapsed_ms":elapsed,"accepted_pcm_ms":progress,"progress_gap_ms":elapsed-progress}
+            for prefix,count_key in (("decode","decode_calls"),("write","write_calls"),
+                                     ("direct","direct_reads"),("index","index_reads")):
+                count=delta32(x[count_key],y[count_key])
+                us=y[prefix+"_us"]-x[prefix+"_us"]
+                if us<0 or (not count and us):
+                    findings.append("inconsistent "+prefix+" timing counters")
+                audio_breakdown[prefix]={"calls":count,"total_us":us,"avg_us":us/count if count and us>=0 else None,
+                                          "session_max_us":y[prefix+"_max_us"]}
+            audio_breakdown["write_eagain"]=delta32(x["write_eagain"],y["write_eagain"])
+            limit=getattr(args,"max_progress_gap_ms",None)
+            if limit is not None and abs(elapsed-progress)>limit:
+                findings.append("software PCM progress gap exceeds requested limit")
+            if prefetch_diag and all(s["PREFETCH"]["active"] and s["PREFETCH"]["generation"]==a["PREFETCH"]["generation"] for s in samples):
+                p,q=a["PREFETCH"],b["PREFETCH"]
+                count=delta32(p["read_count"],q["read_count"])
+                us=delta32(p["read_us"],q["read_us"])
+                audio_breakdown["prefetch"]={"generation":q["generation"],"reads":count,"read_us":us,
+                    "read_avg_us":us/count if count else None,"generation_max_us":q["read_max_us"],
+                    "waits":delta32(p["waits"],q["waits"]),"generation_wait_max_ms":q["wait_max_ms"]}
+            elif steady_required and getattr(args,"expect_prefetch",False):
+                findings.append("prefetch generation changed or diagnostics unavailable")
+        elif steady_required:
+            findings.append("media session, seek, endpoint, or playback state changed; progress not comparable")
+    return {"schema": 1, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
                         "sampled_internal_free_min": min((s["HEAP"]["internal_free"] for s in samples),default=None),
                         "sampled_psram_free_min": min((s["HEAP"]["psram_free"] for s in samples),default=None)},
-            "limitations": ["CAPTURED is not audio QoS PASS.", "Prefetch is compressed FLAC, not PCM/DMA fill or underrun.",
+            "limitations": ["CAPTURED is not audio QoS PASS.", "Prefetch is compressed audio, not PCM/DMA fill or underrun. Software accepted PCM progress is not DAC playback.",
                             "UI render FPS is LVGL render completions, not panel TE or actor FPS.",
-                            "Latency max and heap low-water fields are boot/epoch lifetime; sampled minimum is not continuous.",
+                            "UI latency max and heap low-water fields are boot/epoch lifetime; audio maxima are session/generation lifetime; sampled minimum is not continuous.",
                             "Serial output can perturb the measured workload; do not run UI bench concurrently."]}
 
 
@@ -285,9 +338,13 @@ def main():
     expected.add_argument("--expect-idle",action="store_true")
     p.add_argument("--require-pack",action="store_true",help="Require two persistent PRAP handles and no legacy frame opens")
     p.add_argument("--require-split",action="store_true",help="Require schema 2 and consistent open-phase data")
-    p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed FLAC prefetch in every sample")
+    p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed audio prefetch in every sample")
+    p.add_argument("--expect-codec",choices=tuple(CODECS))
+    p.add_argument("--steady-audio",action="store_true",help="Require one continuously playing session without seek/route changes")
+    p.add_argument("--max-progress-gap-ms",type=float,help="Optional absolute software PCM progress discrepancy threshold; not DMA underrun")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
+    if a.max_progress_gap_ms is not None and a.max_progress_gap_ms<0:p.error("Progress gap limit must be nonnegative")
     if a.interval<2 or a.seconds<a.interval or a.timeout<=0:
         p.error("Require seconds >= interval >= 2 and timeout > 0")
     a.output.parent.mkdir(parents=True,exist_ok=True)
@@ -317,3 +374,4 @@ def main():
 
 if __name__=="__main__":
     raise SystemExit(main())
+

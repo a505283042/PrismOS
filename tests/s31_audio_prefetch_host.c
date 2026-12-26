@@ -14,6 +14,8 @@
 
 static unsigned allocations;
 static uint64_t read_total;
+static unsigned open_files;
+static bool fail_worker_start;
 void *aster_os_alloc(size_t n, unsigned region) {
     (void)region; void *p=malloc(n); if(p) ++allocations; return p;
 }
@@ -22,10 +24,10 @@ void aster_os_free(void *p, unsigned region) {
 }
 int aster_os_file_open(aster_os_file_t *f,const char *path,unsigned flags) {
     assert(flags==ASTER_OS_READ);
-    f->handle=fopen(path,"rb");return f->handle?0:-ENOENT;
+    f->handle=fopen(path,"rb");if(f->handle)++open_files;return f->handle?0:-ENOENT;
 }
 int aster_os_file_close(aster_os_file_t *f) {
-    int r=fclose(f->handle);f->handle=NULL;return r?-EIO:0;
+    int r=fclose(f->handle);f->handle=NULL;assert(open_files);--open_files;return r?-EIO:0;
 }
 int aster_os_file_read(aster_os_file_t *f,void *p,size_t n) {
     size_t got=fread(p,1,n,(FILE *)f->handle);
@@ -57,7 +59,7 @@ static void *worker(void *p) {
 }
 int aster_os_task_start(aster_os_task_t *out,const aster_os_task_config_t *cfg,
                         aster_os_task_fn fn,void *ctx) {
-    (void)cfg;task_t *t=calloc(1,sizeof(*t));if(!t)return -ENOMEM;
+    (void)cfg;if(fail_worker_start)return -EAGAIN;task_t *t=calloc(1,sizeof(*t));if(!t)return -ENOMEM;
     t->fn=fn;t->ctx=ctx;
     if(pthread_create(&t->thread,NULL,worker,t)){free(t);return -EAGAIN;}
     out->handle=t;return 0;
@@ -74,6 +76,16 @@ void aster_os_sleep_ms(uint32_t ms) {
 uint64_t aster_os_uptime_ms(void) {
     struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
     return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
+}
+uint32_t aster_os_cycle_us(void) {
+    struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint32_t)((uint64_t)t.tv_sec*1000000+(uint64_t)t.tv_nsec/1000);
+}
+int aster_os_stat(const char *path,aster_os_entry_t *out) {
+    FILE *f=fopen(path,"rb");if(!f)return -ENOENT;
+    if(fseek(f,0,SEEK_END)){fclose(f);return -EIO;}
+    long n=ftell(f);fclose(f);if(n<0)return -EIO;
+    *out=(aster_os_entry_t){.size=(uint64_t)n,.type=ASTER_OS_FILE};return 0;
 }
 static bool cancel(void *ctx){return *(bool *)ctx;}
 static uint8_t pattern(uint64_t i){
@@ -109,7 +121,8 @@ int main(int argc,char **argv){
     assert(!fclose(f));
     exercise(argv[1],size,0);
     exercise(argv[1],size,234567);
-    assert(!allocations);
+    assert(!allocations && !open_files);
     assert(read_total>=size);
     return 0;
 }
+
