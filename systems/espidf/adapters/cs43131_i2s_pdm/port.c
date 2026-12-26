@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "aster_audio_output.h"
 #include "aster_audio_declick.h"
+#include "aster_s31_i2s_profile.h"
 #include "freertos/semphr.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -40,9 +41,16 @@ static aster_audio_format_t native_format;
 static uint64_t native_frames;
 static uint32_t native_preroll_frames;
 static uint32_t native_errors;
-/* With 8 x 128-frame DMA buffers, priming two 512-frame blocks
- * doubles the initial runway without extra allocation. */
-enum { NATIVE_PREROLL_TARGET_FRAMES = 768, NATIVE_START_FADE_MS = 5 };
+enum { NATIVE_START_FADE_MS = 5 };
+static aster_s31_i2s_profile_t native_profile;
+#ifdef ASTER_S31_HIRES_PROFILE
+static atomic_uint native_profile_rate;
+aster_s31_i2s_profile_t aster_s31_i2s_profile_snapshot(void)
+{
+    return aster_s31_i2s_profile(atomic_load(&native_profile_rate),
+                                ASTER_S31_HIRES_APLL, ASTER_S31_HIRES_DMA_DESC);
+}
+#endif
 static int native_register(void);
 static atomic_uint volume_pending;
 static int codec_volume_locked(uint8_t percent);
@@ -349,6 +357,10 @@ static void shutdown(void)
     converted_capacity = 0;
     have_previous = false;
     native_preroll_frames = 0;
+    native_profile = (aster_s31_i2s_profile_t){0};
+#ifdef ASTER_S31_HIRES_PROFILE
+    atomic_store(&native_profile_rate, 0);
+#endif
     memset(&tx_config, 0, sizeof(tx_config));
     memset(&rx_config, 0, sizeof(rx_config));
 }
@@ -683,9 +695,16 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
                 r = -ENOMEM;
         }
         if (!r) {
+#ifdef ASTER_S31_HIRES_PROFILE
+            native_profile = aster_s31_i2s_profile(format->rate,
+                                                    ASTER_S31_HIRES_APLL,
+                                                    ASTER_S31_HIRES_DMA_DESC);
+#else
+            native_profile = aster_s31_i2s_profile(format->rate, false, 8);
+#endif
             i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(aster_cs43131_wiring.tx_port, I2S_ROLE_MASTER);
-            channel.dma_desc_num = 8;
-            channel.dma_frame_num = 128;
+            channel.dma_desc_num = native_profile.dma_desc;
+            channel.dma_frame_num = native_profile.dma_frames;
             channel.auto_clear_after_cb = true;
             esp_err_t status = i2s_new_channel(&channel, &tx, NULL);
             i2s_std_config_t standard = {.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(format->rate),
@@ -697,8 +716,15 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
                                                       .dout = aster_cs43131_wiring.dout,
                                                       .din = I2S_GPIO_UNUSED}};
             standard.clk_cfg.clk_src = aster_cs43131_wiring.tx_clock;
+#ifdef ASTER_S31_HIRES_PROFILE
+            if (native_profile.apll)
+                standard.clk_cfg.clk_src = I2S_CLK_SRC_APLL;
+            standard.clk_cfg.mclk_multiple = native_profile.mclk_multiple == 128
+                                               ? I2S_MCLK_MULTIPLE_128 : I2S_MCLK_MULTIPLE_256;
+#else
             if (format->rate >= 88200 && standard.clk_cfg.clk_src == I2S_CLK_SRC_DEFAULT)
                 standard.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_128;
+#endif
             if (status == ESP_OK)
                 status = i2s_channel_init_std_mode(tx, &standard);
             r = error(status);
@@ -717,6 +743,9 @@ static int native_open(void *ctx, const aster_audio_format_t *format)
             native_frames = 0;
             native_preroll_frames = 0;
             native_errors = 0;
+#ifdef ASTER_S31_HIRES_PROFILE
+            atomic_store(&native_profile_rate, format->rate);
+#endif
         }
     }
     unlock_hardware();
@@ -746,7 +775,7 @@ static int native_write(void *ctx, const void *pcm, uint32_t frames)
                 native_preroll_frames += (uint32_t)(wrote / 8);
                 /* Preload can be called repeatedly while TX is READY.
                  * Start when enough samples are primed, or when DMA fills. */
-                if (native_preroll_frames >= NATIVE_PREROLL_TARGET_FRAMES ||
+                if (native_preroll_frames >= native_profile.prime_frames ||
                     wrote < bytes) {
                     status = i2s_channel_enable(tx);
                     if (status == ESP_OK)
@@ -782,7 +811,7 @@ static int native_drain(void *ctx)
     if (!lock_hardware())
         return -ENODEV;
     int r = native_owner ? 0 : -EBADF;
-    /* Extremely short files may finish before the second PCM block.
+    /* Short files may finish before the selected preroll target.
      * Start the pending preload before draining so they are audible. */
     if (!r && !tx_on && native_preroll_frames) {
         esp_err_t status = i2s_channel_enable(tx);
@@ -792,7 +821,7 @@ static int native_drain(void *ctx)
             r = error(status);
     }
     if (!r && tx_on)
-        k_msleep(8 * 128 * 1000 / physical_rate + 2);
+        k_msleep(native_profile.drain_ms);
     unlock_hardware();
     return r;
 }

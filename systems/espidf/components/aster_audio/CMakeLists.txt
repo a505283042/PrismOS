@@ -57,3 +57,16 @@ endif()
 if(ASTER_BOARD_AUDIO_SPECTRUM)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC ASTER_AUDIO_SPECTRUM_ENABLED=1)
 endif()
+
+# S31 native wired TX only. Independent clock and DMA knobs for controlled A/B.
+if(CONFIG_IDF_TARGET_ESP32S31 AND ASTER_BOARD_MEDIA_PLAYER)
+    option(PRISM_ENABLE_S31_HIRES_APLL "Use APLL and 256x MCLK for 88.2/96 kHz native TX" ON)
+    set(PRISM_S31_HIRES_DMA_DESC "16" CACHE STRING "Native high-rate DMA tier: 8 (legacy 128 frames), 12/16/26 (256 frames)")
+    set_property(CACHE PRISM_S31_HIRES_DMA_DESC PROPERTY STRINGS 8 12 16 26)
+    if(NOT PRISM_S31_HIRES_DMA_DESC MATCHES "^(8|12|16|26)$")
+        message(FATAL_ERROR "PRISM_S31_HIRES_DMA_DESC must be 8, 12, 16 or 26")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC ASTER_S31_HIRES_PROFILE=1
+        PRIVATE ASTER_S31_HIRES_APLL=$<BOOL:${PRISM_ENABLE_S31_HIRES_APLL}>
+                ASTER_S31_HIRES_DMA_DESC=${PRISM_S31_HIRES_DMA_DESC})
+endif()

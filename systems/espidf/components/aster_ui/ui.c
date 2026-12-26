@@ -40,6 +40,7 @@ extern void aster_idf_lcd_pipe_status(bool *requested, bool *enabled, bool *faul
 #include "prism_fairy_diag.h"
 #include "ui_shell_input.h"
 #include "aster_audio_prefetch.h"
+#include "aster_s31_i2s_profile.h"
 #include "aster_media.h"
 #endif
 #include <stdatomic.h>
@@ -795,6 +796,13 @@ static void fairy_stats_poll(void)
            (long)prefetch.io_error, (unsigned long)prefetch.generation,
            (unsigned long)prefetch.read_count, (unsigned long)prefetch.read_total_us,
            (unsigned long)prefetch.read_max_us);
+#ifdef ASTER_S31_HIRES_PROFILE
+    aster_s31_i2s_profile_t i2s = aster_s31_i2s_profile_snapshot();
+    printf("FAIRY I2S rate=%lu desc=%lu frames=%lu apll=%u mclk=%lu prime=%lu drain_ms=%lu dma_bytes=%lu\n",
+           (unsigned long)i2s.rate, (unsigned long)i2s.dma_desc, (unsigned long)i2s.dma_frames,
+           (unsigned)i2s.apll, (unsigned long)i2s.mclk_multiple, (unsigned long)i2s.prime_frames,
+           (unsigned long)i2s.drain_ms, (unsigned long)i2s.dma_bytes);
+#endif
     printf("FAIRY BASELINE end uptime_us=%llu\n", (unsigned long long)now);
 }
 #endif

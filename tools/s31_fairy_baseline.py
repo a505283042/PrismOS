@@ -18,6 +18,7 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+I2S_KEYS = "rate desc frames apll mclk prime drain_ms dma_bytes"
 CODECS = {"wav":1, "flac":2, "mp3":3}
 AUDIO_FIELDS = ("codec","session","seeks","decode_calls","decode_us","decode_max_us",
                 "write_calls","write_us","write_max_us","write_eagain","direct_reads","direct_us",
@@ -72,12 +73,13 @@ class Parser:
                     raise ValueError("Incomplete snapshot")
                 return cur
             kind = line.split()[1]
-            if kind not in KEYS:
+            if kind not in KEYS and kind != "I2S":
                 return None
             record = fields(line)
-            if not set(KEYS[kind].split()).issubset(record):
+            required = I2S_KEYS if kind == "I2S" else KEYS[kind]
+            if not set(required.split()).issubset(record):
                 raise ValueError("Missing " + kind + " fields")
-            for key in KEYS[kind].split():
+            for key in required.split():
                 if key not in ("active", "phase") or kind == "PREFETCH":
                     if not isinstance(record[key], int):
                         raise ValueError("Non-integer " + key)
@@ -103,6 +105,41 @@ def delta32(a, b):
 def summarize(samples, invalid, args):
     findings = []
     intervals = []
+    i2s_clock = getattr(args, "expect_i2s_clock", None)
+    i2s_desc = getattr(args, "expect_i2s_dma_desc", None)
+    i2s_frames = getattr(args, "expect_i2s_dma_frames", None)
+    i2s_required = any(v is not None for v in (i2s_clock, i2s_desc, i2s_frames))
+    i2s_profiles = [s.get("I2S") for s in samples]
+    i2s_profile = None
+    if i2s_profiles and all(p is not None for p in i2s_profiles):
+        if all(p == i2s_profiles[0] for p in i2s_profiles):
+            i2s_profile = i2s_profiles[0]
+        elif i2s_required:
+            findings.append("native I2S profile changed during capture")
+        for sample, p in zip(samples, i2s_profiles):
+            if p["rate"]:
+                capacity = p["desc"] * p["frames"]
+                if (p["rate"] not in (32000, 44100, 48000, 88200, 96000)
+                        or (p["desc"], p["frames"]) not in ((8,128),(12,256),(16,256),(26,256))
+                        or p["apll"] not in (0,1)
+                        or p["mclk"] != (128 if p["rate"] >= 88200 and not p["apll"] else 256)
+                        or (p["rate"] < 88200 and (p["apll"] or p["desc"] != 8))
+                        or p["prime"] != capacity * 3 // 4
+                        or p["dma_bytes"] != capacity * 8
+                        or p["drain_ms"] != capacity * 1000 // p["rate"] + 2):
+                    findings.append("invalid I2S profile")
+            elif any(p[k] for k in I2S_KEYS.split()):
+                findings.append("inactive I2S profile must be zero")
+            if i2s_required and (not p["rate"] or p["rate"] != sample["MEDIA"]["rate"] or sample["MEDIA"]["endpoint"] != 1):
+                findings.append("expected active native wired I2S at media rate")
+            if i2s_clock is not None and p["apll"] != int(i2s_clock == "apll"):
+                findings.append("expected I2S clock not observed")
+            if i2s_desc is not None and p["desc"] != i2s_desc:
+                findings.append("expected I2S DMA descriptor count not observed")
+            if i2s_frames is not None and p["frames"] != i2s_frames:
+                findings.append("expected I2S DMA frame count not observed")
+    elif i2s_required:
+        findings.append("native I2S profile diagnostics required")
     schemas = {s["header"]["schema"] for s in samples}
     split = schemas == {2}
     audio_diag = bool(samples) and all(all(type(s["MEDIA"].get(k)) is int for k in AUDIO_FIELDS) for s in samples)
@@ -304,7 +341,7 @@ def summarize(samples, invalid, args):
                 findings.append("prefetch generation changed or diagnostics unavailable")
         elif steady_required:
             findings.append("media session, seek, endpoint, or playback state changed; progress not comparable")
-    return {"schema": 1, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+    return {"schema": 1, "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -381,6 +418,9 @@ def main():
     p.add_argument("--expect-codec",choices=tuple(CODECS))
     p.add_argument("--steady-audio",action="store_true",help="Require one continuously playing session without seek/route changes")
     p.add_argument("--max-progress-gap-ms",type=float,help="Optional absolute software PCM progress discrepancy threshold; not DMA underrun")
+    p.add_argument("--expect-i2s-clock",choices=("apll","default"))
+    p.add_argument("--expect-i2s-dma-desc",type=int,choices=(8,12,16,26))
+    p.add_argument("--expect-i2s-dma-frames",type=int,choices=(128,256))
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.max_progress_gap_ms is not None and a.max_progress_gap_ms<0:p.error("Progress gap limit must be nonnegative")

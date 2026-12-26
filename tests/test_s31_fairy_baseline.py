@@ -195,6 +195,68 @@ class Baseline(unittest.TestCase):
         self.assertEqual(report(first+lines(3000000,28,8,2))["result"],"REVIEW")
         self.assertEqual(report(records()+records(3000000,30))["result"],"REVIEW")
 
+    def test_native_i2s_profile_capture(self):
+        args=argparse.Namespace(label="hires",expect_theme="fairy",expect_rate=96000,
+                                expect_i2s_clock="apll",expect_i2s_dma_desc=16,expect_i2s_dma_frames=256)
+        def snap(time, desc=16, frames=256, apll=1, present=True, endpoint=1):
+            lines=records(time,10)
+            for i,l in enumerate(lines):
+                if l.startswith("FAIRY MEDIA "):
+                    lines[i]=l.replace("rate=0","rate=96000").replace("endpoint=0",f"endpoint={endpoint}")
+            if present:
+                capacity=desc*frames
+                lines.insert(-1,f"FAIRY I2S rate=96000 desc={desc} frames={frames} apll={apll} mclk={256 if apll else 128} prime={capacity*3//4} drain_ms={capacity*1000//96000+2} dma_bytes={capacity*8}")
+            return lines
+        def report(lines):
+            p=baseline.Parser()
+            samples=[s for l in lines if (s:=p.feed(l)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=snap(1000000)
+        good=report(first+snap(3000000))
+        self.assertEqual(good["result"],"CAPTURED")
+        self.assertEqual(good["i2s_profile"]["dma_bytes"],32768)
+        for other in (snap(3000000,8,128),snap(3000000,apll=0),
+                      snap(3000000,present=False),snap(3000000,endpoint=0)):
+            self.assertEqual(report(first+other)["result"],"REVIEW")
+        self.assertEqual(report(first+[l.replace("prime=3072","prime=1") for l in snap(3000000)])["result"],"REVIEW")
+
+    def test_native_i2s_profile_c(self):
+        cc=shutil.which("cc")
+        if not cc:
+            self.skipTest("C compiler unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            p=pathlib.Path(tmp)
+            (p/"check.c").write_text("""#include "aster_s31_i2s_profile.h"
+#include <assert.h>
+int main(void) {
+    const unsigned low[] = {32000,44100,48000};
+    const unsigned tiers[] = {8,12,16,26};
+    for (unsigned i=0; i<3; ++i)
+        for (unsigned j=0; j<4; ++j) {
+            aster_s31_i2s_profile_t p = aster_s31_i2s_profile(low[i], true, tiers[j]);
+            assert(p.rate==low[i] && p.dma_desc==8 && p.dma_frames==128);
+            assert(!p.apll && p.mclk_multiple==256 && p.prime_frames==768 && p.dma_bytes==8192);
+            assert(p.drain_ms==1024000/low[i]+2);
+        }
+    for (unsigned i=0;i<4;++i)
+        for (unsigned a=0;a<2;++a) {
+            aster_s31_i2s_profile_t p=aster_s31_i2s_profile(96000,a,tiers[i]);
+            unsigned frames=i?256:128;
+            assert(p.rate==96000 && p.apll==!!a && p.mclk_multiple==(a?256:128));
+            assert(p.dma_desc==tiers[i] && p.dma_frames==frames);
+            assert(p.dma_bytes==tiers[i]*frames*8 && p.prime_frames==tiers[i]*frames*3/4);
+            assert(p.drain_ms==tiers[i]*frames*1000/96000+2);
+        }
+    aster_s31_i2s_profile_t p=aster_s31_i2s_profile(88200,true,16);
+    assert(p.apll && p.rate==88200 && p.dma_bytes==32768 && p.drain_ms==48);
+    p=aster_s31_i2s_profile(0,true,16);
+    assert(!p.rate && !p.dma_bytes && !p.drain_ms);
+    return 0;
+}
+""")
+            subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(ROOT/"common/audio"),str(p/"check.c"),"-o",str(p/"check")],check=True)
+            subprocess.run([str(p/"check")],check=True)
+
     def test_timing_wrap(self):
         cc=shutil.which("cc")
         if not cc:
