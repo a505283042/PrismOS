@@ -20,6 +20,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include <zephyr/fs/fs.h>
 
 #include <errno.h>
@@ -182,10 +183,11 @@ static void shrink_image(const uint16_t *src, uint32_t sw, uint32_t sh,
     }
 }
 
-int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_length,
+int aster_hifi_cover_render_controlled(const char *path, uint32_t src_offset, uint32_t src_length,
                             uint16_t *guest_original, uint16_t *guest_dim,
                             uint32_t cap_w, uint32_t cap_h, int nearest,
-                            uint32_t *out_w, uint32_t *out_h, uint32_t *result_flags)
+                            uint32_t *out_w, uint32_t *out_h, uint32_t *result_flags,
+                            aster_cover_gate_t gate, void *context)
 {
     if (!path || !guest_original || !guest_dim || !cap_w || !cap_h ||
         cap_w > 480 || cap_h > 480 || !out_w || !out_h || !result_flags)
@@ -194,7 +196,10 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
         decoder_lock = xSemaphoreCreateMutex();
     if (!decoder_lock)
         return ASTER_ENOMEM;
-    xSemaphoreTake(decoder_lock, portMAX_DELAY);
+    if (gate) {
+        while (xSemaphoreTake(decoder_lock, 1) != pdTRUE)
+            if (!gate(false, context)) return ASTER_ECANCELLED;
+    } else xSemaphoreTake(decoder_lock, portMAX_DELAY);
     int result = ASTER_ENOTSUP;
     uint8_t *compressed = NULL;
     uint8_t *decoded = NULL;
@@ -204,6 +209,7 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
     bool opened = false;
     fs_file_t_init(&file);
     do {
+        if (gate && !gate(true, context)) { result = ASTER_ECANCELLED; break; }
         struct fs_dirent entry;
         if (fs_stat(path, &entry) || entry.type != FS_DIR_ENTRY_FILE) {
             result = ASTER_ENOENT;
@@ -219,11 +225,13 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
             result = ASTER_ENOTSUP;
             break;
         }
+        if (gate && !gate(true, context)) { result = ASTER_ECANCELLED; break; }
         if (fs_open(&file, path, FS_O_READ) != 0) {
             result = ASTER_ENOENT;
             break;
         }
         opened = true;
+        if (gate && !gate(true, context)) { result = ASTER_ECANCELLED; break; }
         if (fs_seek(&file, (off_t)src_offset, FS_SEEK_SET)) {
             result = ASTER_EIO;
             break;
@@ -232,12 +240,13 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
         if (!compressed) { result = ASTER_ENOMEM; break; }
         size_t got = 0;
         while (got < src_length) {
+            if (gate && !gate(true, context)) { result = ASTER_ECANCELLED; break; }
             /* A single 1-2MB FatFS read would block the audio decoder on
              * the shared TF card. Read 8KB bursts and yield between bursts. */
             size_t burst = src_length - got;
             if (burst > 8192u) burst = 8192u;
             int n = aster_fs_read_safe(&file, compressed + got, burst);
-            if (n <= 0) break;
+            if (n <= 0 || (size_t)n > burst) break;
             got += (size_t)n;
             if (got < src_length)
                 vTaskDelay(1);
@@ -245,7 +254,8 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
         /* Do not retain an SD handle while JPEG/PPA use shared memory. */
         (void)fs_close(&file);
         opened = false;
-        if (got != src_length) { result = ASTER_EIO; break; }
+        if (got != src_length) { if (result != ASTER_ECANCELLED) result = ASTER_EIO; break; }
+        if (gate && !gate(false, context)) { result = ASTER_ECANCELLED; break; }
         jpeg_decode_picture_info_t info = {0};
         if (jpeg_decoder_get_info(compressed, src_length, &info) != ESP_OK ||
             !info.width || !info.height || (uint64_t)info.width * info.height > MAX_JPEG_PIXELS ||
@@ -278,6 +288,7 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
             .conv_std = JPEG_YUV_RGB_CONV_STD_BT601
         };
         uint32_t actual = 0;
+        if (gate && !gate(false, context)) { result = ASTER_ECANCELLED; break; }
         int64_t start = esp_timer_get_time();
         esp_err_t e = jpeg_decoder_process(engine, &cfg, compressed, src_length,
                                            decoded, (uint32_t)capacity, &actual);
@@ -288,6 +299,7 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
             result = ASTER_ENOTSUP;
             break;
         }
+        if (gate && !gate(false, context)) { result = ASTER_ECANCELLED; break; }
         uint32_t w = 0, h = 0;
         double scale;
         img_fit_size(info.width, info.height, cap_w, cap_h, &w, &h, &scale);
@@ -301,11 +313,13 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
         memset(dark, 0, layer_bytes);
         shrink_image((const uint16_t *)decoded, info.width, info.height, pw,
                      scaled, pitch, w, h, nearest != 0);
+        if (gate && !gate(false, context)) { result = ASTER_ECANCELLED; break; }
         bool accelerated_dim = dim_using_ppa(scaled, dark, pitch, height);
         if (!accelerated_dim)
             dim_using_cpu(scaled, dark, (size_t)pitch * height);
         /* Publish both layers only after all work succeeded. They are linear
          * WASM copies, NEVER hardware DMA destinations. No transient cover. */
+        if (gate && !gate(false, context)) { result = ASTER_ECANCELLED; break; }
         for (uint32_t y = 0; y < h; y++) {
             memcpy(guest_original + (size_t)y * w, scaled + (size_t)y * pitch,
                    (size_t)w * sizeof(uint16_t));
@@ -334,5 +348,14 @@ int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_
     heap_caps_free(dark);
     xSemaphoreGive(decoder_lock);
     return result;
+}
+/* Preserve V2 and all existing synchronous callers. */
+int aster_hifi_cover_render(const char *path, uint32_t src_offset, uint32_t src_length,
+                            uint16_t *original, uint16_t *dim, uint32_t cap_w,
+                            uint32_t cap_h, int nearest, uint32_t *out_w,
+                            uint32_t *out_h, uint32_t *result_flags)
+{
+    return aster_hifi_cover_render_controlled(path, src_offset, src_length,
+        original, dim, cap_w, cap_h, nearest, out_w, out_h, result_flags, NULL, NULL);
 }
 #endif /* CONFIG_IDF_TARGET_ESP32S31 */

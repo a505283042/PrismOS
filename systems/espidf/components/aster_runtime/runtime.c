@@ -724,6 +724,9 @@ static int run_wasm(const char *path, const char *id, uint32_t perms, unsigned f
         goto cleanup;
     result = exited ? exit_code : atomic_load(&stop_requested) ? 0 : 124;
 cleanup:
+#ifdef PRISM_ASYNC_COVER
+    aster_idf_image_cancel_all();
+#endif
     aster_idf_timers_cleanup();
     instance_lock();
     active_instance = NULL;
@@ -745,6 +748,10 @@ cleanup:
         wasm_runtime_destroy_exec_env(env);
     if (instance)
         wasm_runtime_deinstantiate(instance);
+#ifdef PRISM_ASYNC_COVER
+    /* Any guest-created worker threads have now been deinstantiated. */
+    aster_idf_image_cancel_all();
+#endif
     if (module)
         wasm_runtime_unload(module);
     wasm_runtime_destroy();
