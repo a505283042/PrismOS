@@ -10,6 +10,8 @@ void aster_ui_shell_show_page(int page); /* 跨线程请求 */
 void aster_ui_shell_step_page(int dir);
 void aster_ui_shell_hide(void);
 void aster_ui_shell_pump_idle(void);
+/* UI owner: cancel/reap detached work while an APP owns the screen. */
+void aster_ui_shell_reap_preparations(void);
 uint32_t aster_ui_shell_idle_wait_ms(void);
 void aster_ui_shell_art_stats(uint32_t *bakes, uint32_t *hits, uint32_t *cached_bytes);
 void aster_ui_shell_slider_stats(aster_launcher_slider_stats_t *out);

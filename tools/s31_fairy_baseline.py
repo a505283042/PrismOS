@@ -105,6 +105,16 @@ def delta32(a, b):
 def summarize(samples, invalid, args):
     findings = []
     intervals = []
+    min_switches = getattr(args,"min_switches",None)
+    require_app_entry = getattr(args,"require_app_entry",False)
+    switch_count = delta32(samples[0]["THEME"]["switches"],samples[-1]["THEME"]["switches"]) if len(samples)>=2 else 0
+    app_entries = sum(not a["THEME"]["app"] and bool(b["THEME"]["app"]) for a,b in zip(samples,samples[1:]))
+    if min_switches is not None and switch_count < min_switches:
+        findings.append("requested number of theme switches not observed")
+    if require_app_entry and not app_entries:
+        findings.append("APP entry not observed (leave the APP open across a sample)")
+    if (min_switches is not None or require_app_entry) and samples and samples[-1]["THEME"].get("preparing",0):
+        findings.append("theme preparation still pending at capture end")
     i2s_clock = getattr(args, "expect_i2s_clock", None)
     i2s_desc = getattr(args, "expect_i2s_dma_desc", None)
     i2s_frames = getattr(args, "expect_i2s_dma_frames", None)
@@ -144,7 +154,8 @@ def summarize(samples, invalid, args):
     split = schemas == {2}
     audio_diag = bool(samples) and all(all(type(s["MEDIA"].get(k)) is int for k in AUDIO_FIELDS) for s in samples)
     prefetch_diag = bool(samples) and all(all(type(s["PREFETCH"].get(k)) is int for k in PREFETCH_FIELDS) for s in samples)
-    steady_required = getattr(args,"steady_audio",False) or getattr(args,"max_progress_gap_ms",None) is not None
+    steady_required = (getattr(args,"steady_audio",False) or getattr(args,"max_progress_gap_ms",None) is not None
+                       or getattr(args,"max_interval_progress_gap_ms",None) is not None)
     if steady_required and not audio_diag:
         findings.append("session-scoped audio diagnostics required")
     pack = bool(samples) and all(all(type(s["STREAM"].get(k)) is int for k in PACK_FIELDS) for s in samples)
@@ -176,6 +187,8 @@ def summarize(samples, invalid, args):
     for i, s in enumerate(samples):
         th, bm, stream, player, pre = (s[k] for k in ("THEME", "BITMAP", "STREAM", "PLAYER", "PREFETCH"))
         prefix = f"sample {i+1}: "
+        if th.get("preparing",0) not in (0,1):
+            findings.append(prefix+"invalid theme preparation flag")
         if pack:
             if delta32(stream["pack_closes"],stream["pack_opens"])!=stream["pack_live"] or stream["pack_live"] not in (0,2):
                 findings.append(prefix+"pack handle accounting mismatch")
@@ -213,7 +226,20 @@ def summarize(samples, invalid, args):
             findings.append("device uptime reset or duplicate timestamp; interval skipped")
             split_valid=False
             continue
-        r = {"seconds": elapsed}
+        r = {"seconds": elapsed,"from_theme":a["THEME"]["active"],"to_theme":b["THEME"]["active"],
+             "from_app":a["THEME"]["app"],"to_app":b["THEME"]["app"],
+             "preparing":bool(a["THEME"].get("preparing") or b["THEME"].get("preparing")),
+             "theme_switches":delta32(a["THEME"]["switches"],b["THEME"]["switches"])}
+        if audio_diag:
+            x,y=a["MEDIA"],b["MEDIA"]
+            if (x["rate"]>0 and y["frame"]>=x["frame"] and x["state"]==y["state"]==2
+                    and not x["result"] and not y["result"]
+                    and all(x[k]==y[k] for k in ("session","seeks","codec","rate","endpoint"))):
+                gap=elapsed*1000-(y["frame"]-x["frame"])*1000/x["rate"]
+                r["pcm_progress_gap_ms"]=gap
+                max_gap=getattr(args,"max_interval_progress_gap_ms",None)
+                if max_gap is not None and abs(gap)>max_gap:
+                    findings.append("interval software PCM progress gap exceeds requested limit")
         for k in ("failures", "rollbacks"):
             if delta32(a["THEME"][k], b["THEME"][k]):
                 findings.append("theme " + k + " increased")
@@ -341,7 +367,11 @@ def summarize(samples, invalid, args):
                 findings.append("prefetch generation changed or diagnostics unavailable")
         elif steady_required:
             findings.append("media session, seek, endpoint, or playback state changed; progress not comparable")
-    return {"schema": 1, "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
+    return {"schema": 1, "transition_summary":{"theme_switches":switch_count,"app_entries_sampled":app_entries,
+                "max_abs_interval_progress_gap_ms":max((abs(r["pcm_progress_gap_ms"]) for r in intervals if "pcm_progress_gap_ms" in r),default=None),
+                "last_prepare_us":samples[-1]["THEME"].get("prepare_us") if samples else None,
+                "last_commit_us":samples[-1]["THEME"].get("commit_us") if samples else None},
+            "i2s_profile": i2s_profile, "animation_prefetch": animation_prefetch, "audio_breakdown": audio_breakdown, "snapshot_schemas": sorted(schemas), "open_breakdown": breakdown, "pack_breakdown": pack_breakdown, "label": args.label, "result": "CAPTURED" if len(samples)>=2 and not invalid and not findings else "REVIEW",
             "samples": samples, "invalid_records": invalid, "findings": sorted(set(findings)),
             "intervals": intervals,
             "summary": {"sample_count": len(samples), "sampled_prefetch_min_percent": min((100*s["buffered"]/s["capacity"] for s in active), default=None),
@@ -418,12 +448,17 @@ def main():
     p.add_argument("--expect-codec",choices=tuple(CODECS))
     p.add_argument("--steady-audio",action="store_true",help="Require one continuously playing session without seek/route changes")
     p.add_argument("--max-progress-gap-ms",type=float,help="Optional absolute software PCM progress discrepancy threshold; not DMA underrun")
+    p.add_argument("--min-switches",type=int,help="Require at least N successful theme switches in the capture")
+    p.add_argument("--require-app-entry",action="store_true",help="Require a sampled launcher-to-APP transition")
+    p.add_argument("--max-interval-progress-gap-ms",type=float,help="Absolute PCM progress discrepancy limit for each sample interval")
     p.add_argument("--expect-i2s-clock",choices=("apll","default"))
     p.add_argument("--expect-i2s-dma-desc",type=int,choices=(8,12,16,26))
     p.add_argument("--expect-i2s-dma-frames",type=int,choices=(128,256))
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.max_progress_gap_ms is not None and a.max_progress_gap_ms<0:p.error("Progress gap limit must be nonnegative")
+    if a.max_interval_progress_gap_ms is not None and a.max_interval_progress_gap_ms<0:p.error("Interval progress gap limit must be nonnegative")
+    if a.min_switches is not None and a.min_switches<1:p.error("Minimum switches must be positive")
     if a.interval<2 or a.seconds<a.interval or a.timeout<=0:
         p.error("Require seconds >= interval >= 2 and timeout > 0")
     a.output.parent.mkdir(parents=True,exist_ok=True)

@@ -31,6 +31,11 @@ typedef struct {
     void (*palette)(aster_qpanel_palette_t *out);
     void (*art_stats)(uint32_t *bakes, uint32_t *hits, uint32_t *cached_bytes);
     void (*power_error)(void);
+    /* Optional UI-owner polled, cancellable resource preparation:
+     * 0 pending, +1 ready, -1 failed. No LVGL from preparation workers.
+     * cancel_prepare is nonblocking and may be called repeatedly to reap. */
+    int (*prepare)(void);
+    void (*cancel_prepare)(void);
 } aster_ui_theme_t;
 
 extern const aster_ui_theme_t aster_ui_theme_flux;

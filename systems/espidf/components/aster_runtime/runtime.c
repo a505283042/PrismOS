@@ -13,6 +13,9 @@
 #include "aux_stack.h"
 #include "graphics.h"
 #include "timers.h"
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+#include "aster_audio_io_qos.h"
+#endif
 #ifdef ESP_PLATFORM
 #include "aster_pkg.h"
 #include "aster_sig.h"
@@ -332,6 +335,9 @@ static int run_wasm(const char *path, const char *id, uint32_t perms, unsigned f
     exited = 0;
     exit_code = 0;
     fps = 60;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    if (!aster_audio_io_qos_wait(&stop_requested)) return 2;
+#endif
     FILE *file = fopen(path, "rb");
     if (!file) {
         perror(path);
@@ -348,7 +354,27 @@ static int run_wasm(const char *path, const char *id, uint32_t perms, unsigned f
     }
     rewind(file);
     uint8_t *bytes = heap_caps_malloc((size_t)size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!bytes || fread(bytes, 1, (size_t)size, file) != (size_t)size) {
+    bool loaded = bytes != NULL;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    /* APP entry already runs on the APP/UI owner. Keep WAMR/LVGL ownership
+     * there; only the package I/O is sliced and yields to compressed audio. */
+    uint32_t load_started = aster_os_cycle_us();
+    size_t done = 0;
+    while (loaded && done < (size_t)size) {
+        if (!aster_audio_io_qos_wait(&stop_requested)) { loaded = false; break; }
+        size_t n = (size_t)size - done;
+        if (n > ASTER_AUDIO_QOS_CHUNK) n = ASTER_AUDIO_QOS_CHUNK;
+        size_t got = fread(bytes + done, 1, n, file);
+        if (got != n) { loaded = false; break; }
+        done += got;
+        if (done < (size_t)size) aster_audio_io_qos_yield();
+    }
+    printf("APP LOAD bytes=%lu elapsed_us=%lu ok=%u\n", (unsigned long)done,
+           (unsigned long)(aster_os_cycle_us()-load_started), (unsigned)loaded);
+#else
+    if (loaded) loaded = fread(bytes, 1, (size_t)size, file) == (size_t)size;
+#endif
+    if (!loaded) {
         fclose(file);
         free(bytes);
         return 2;

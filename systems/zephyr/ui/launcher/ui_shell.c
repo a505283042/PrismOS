@@ -170,22 +170,49 @@ static void restore_preference(void)
     }
 }
 
+static void cancel_other_preparations(int keep)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(themes); ++i)
+        if ((int)i != keep && themes[i]->cancel_prepare)
+            themes[i]->cancel_prepare();
+}
+
+void aster_ui_shell_reap_preparations(void) { cancel_other_preparations(-1); }
+
 static void switch_at_safe_point(void)
 {
-    if (atomic_load(&pending_index) < 0 || switch_blocked || switch_fault || !active()->can_switch() ||
+    int requested = atomic_load(&pending_index);
+    cancel_other_preparations((switch_blocked || switch_fault || aster_ui_shell_power_is_off()) ? -1 : requested);
+    if (requested < 0 || switch_blocked || switch_fault || !active()->can_switch() ||
         aster_ui_shell_boot_busy() || aster_ui_shell_input_contacts_down() ||
         aster_ui_shell_power_is_off() ||
         aster_ui_shell_settings_pages_open() || aster_qpanel_exit_is_open() ||
         aster_power_pending() || aster_power_activity_closing())
         return;
-    int next = atomic_exchange(&pending_index, -1);
+    int next = requested;
     int previous = atomic_load(&active_index);
-    if (next < 0 || next >= (int)ARRAY_SIZE(themes) || next == previous)
+    if (next < 0 || next >= (int)ARRAY_SIZE(themes) || next == previous) {
+        (void)atomic_compare_exchange_strong(&pending_index, &requested, -1);
+        cancel_other_preparations(-1);
         return;
+    }
+    int preparation = themes[next]->prepare ? themes[next]->prepare() : 1;
+    if (!preparation) return; /* old theme remains visible and responsive */
+    if (!atomic_compare_exchange_strong(&pending_index, &requested, -1)) {
+        if (themes[next]->cancel_prepare) themes[next]->cancel_prepare();
+        return;
+    }
     stats.attempts++;
+    if (preparation < 0) {
+        stats.failures++;
+        if (themes[next]->cancel_prepare) themes[next]->cancel_prepare();
+        aster_service_logf(2, "theme: resource preparation failed; keeping %s", active()->id);
+        return;
+    }
     /* 先确认旧显示提交完成；不得在 DMA 仍持有资源时清屏。 */
     if (!drain_display()) {
         stats.failures++;
+        if (themes[next]->cancel_prepare) themes[next]->cancel_prepare();
         switch_fault = true;
         aster_service_logf(2, "theme: display drain failed; switching disabled until reboot");
         return;
@@ -252,6 +279,7 @@ void aster_ui_shell_step_page(int dir) { active()->step_page(dir); }
 void aster_ui_shell_hide(void)
 {
     atomic_store(&pending_index, -1);
+    cancel_other_preparations(-1);
     active()->hide(ASTER_UI_HIDE_APP);
 }
 

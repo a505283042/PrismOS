@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* UI owner only for LVGL. S31 optional async frame prefetch; mount and
- * day/night background reads remain synchronous. Other targets retain
- * cooperative reads. No APP ABI changes; hardware QoS requires testing. */
+ * day/night background reads remain synchronous while paused on other paths.
+ * S31 theme switches prepare detached buffers in a cancellable worker.
+ * No APP ABI changes; hardware QoS requires testing. */
 #include "ui_theme.h"
 #include "ui_shell.h"
 #include "ui_shell_input.h"
@@ -18,6 +19,9 @@
 #include "prism_fairy_diag.h"
 #include "prism_animation_pack.h"
 #include "prism_pack_cursor.h"
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+#include "aster_audio_io_qos.h"
+#endif
 #include <errno.h>
 #include <aster/icon.h>
 #include <src/misc/cache/instance/lv_image_cache.h>
@@ -87,9 +91,30 @@ static uint64_t poll_after,day_after;
 static unsigned next_slot;
 static uint32_t cached_bytes;
 static prism_fairy_diag_t counters;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+/* While this worker exists it exclusively owns scene/layout/slots/scenery
+ * and the bitmap counters. UI diagnostics use the last immutable snapshot.
+ * The worker never invokes a LVGL API and never accesses a mounted view. */
+static aster_os_task_t mount_worker;
+static atomic_bool mount_cancel;
+static bool mount_ok,mount_prepared,mount_dark;
+static uint32_t mount_started,mount_prepare_us,mount_last_prepare_us,mount_last_commit_us;
+static prism_fairy_diag_t mount_snapshot;
+#endif
 
 void prism_fairy_diag(prism_fairy_diag_t *out){
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    if(mount_worker.handle){
+        *out=mount_snapshot;out->preparing=true;
+        out->prepare_elapsed_us=aster_os_cycle_us()-mount_started;
+        return;
+    }
+#endif
     *out=counters;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    out->preparing=mount_prepared;
+    out->prepare_us=mount_last_prepare_us;out->commit_us=mount_last_commit_us;
+#endif
     prism_bitmap_stats_t b=prism_bitmap_stats();
     out->ready=ready;out->night=ready&&night;out->playing=ready&&playing;
     out->pack_live=0;out->pack_chunk_bytes=FRAME_CHUNK;
@@ -138,7 +163,12 @@ static void present_actor(unsigned k,unsigned b,prism_state_t state,uint16_t fra
 }
 /* Open only during mount. Missing packs support legacy assets; malformed
  * packs fail closed. Holding a handle never holds the shared files lock. */
-static bool open_pack(unsigned k){
+static bool open_pack(unsigned k,const atomic_bool *cancel){
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    if(!aster_audio_io_qos_wait(cancel))return false;
+#else
+    (void)cancel;
+#endif
     fairy_slot_t *s=&slots[k];
     const prism_layer_t *l=prism_layout_actor(&layout,k);
     char path[PRISM_RESOURCE_PATH_MAX];uint8_t header[PRISM_PACK_HEADER];
@@ -196,30 +226,42 @@ static void pack_read_result(fairy_slot_t *s,size_t n,int got,prism_fairy_diag_t
     if(prism_pack_cursor_read_result(&s->pack_cursor,n,got,s->pack_index.size))
         diag->pack_cursor_invalidations++;
 }
-static bool initial_pack_frame(fairy_slot_t *s,prism_bitmap_t *buf,const prism_clip_t *c){
+static bool initial_pack_frame(fairy_slot_t *s,prism_bitmap_t *buf,const prism_clip_t *c,const atomic_bool *cancel){
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    if(!aster_audio_io_qos_wait(cancel))return false;
+#else
+    (void)cancel;
+#endif
     uint32_t offset,size;
     if(!prism_pack_frame(&s->pack_index,s->clock.state,s->clock.frame,&offset,&size)||
        size>buf->capacity||!buf->pixels||!seek_pack(s,offset))return false;
     size_t done=0;
     while(done<size){
         size_t n=size-done;if(n>FRAME_CHUNK)n=FRAME_CHUNK;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+        if(!aster_audio_io_qos_wait(cancel))return false;
+        if(n>ASTER_AUDIO_QOS_CHUNK)n=ASTER_AUDIO_QOS_CHUNK;
+#endif
         aster_service_files_lock();
         int got=aster_os_file_read(&s->pack,buf->pixels+done,n);
         aster_service_files_unlock();
         pack_read_result(s,n,got,&counters);
         if(got<=0||(size_t)got>n)return false;
         done+=(size_t)got;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+        if(done<size)aster_audio_io_qos_yield();
+#endif
     }
     return prism_bitmap_finish(buf,size,c->w,c->h,ASTER_ICON_CF_RGB565A8);
 }
-static bool load_actor(unsigned k){
+static bool load_actor_pixels(unsigned k,const atomic_bool *cancel){
     fairy_slot_t *s=&slots[k];const prism_clip_t *c=&s->clock.def->clips[s->clock.state];
     unsigned b=s->front^1u;char path[PRISM_RESOURCE_PATH_MAX];
     if(s->packed){
-        if(!initial_pack_frame(s,&s->buf[b],c))return false;
+        if(!initial_pack_frame(s,&s->buf[b],c,cancel))return false;
     }else if(!actor_path(path,sizeof(path),k,s->clock.state,s->clock.frame)||
-       !prism_bitmap_load(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8))return false;
-    present_actor(k,b,s->clock.state,s->clock.frame);return true;
+       !prism_bitmap_load_cancel(&s->buf[b],path,c->w,c->h,ASTER_ICON_CF_RGB565A8,cancel))return false;
+    return true;
 }
 #ifndef PRISM_FAIRY_ASYNC_PREFETCH
 /* Only one in-flight file and never write the displayed buffer. Close on
@@ -595,12 +637,96 @@ static void poll_media(void){
         if(enabled)lv_obj_remove_state(controls[i],LV_STATE_DISABLED);else lv_obj_add_state(controls[i],LV_STATE_DISABLED);
     }
 }
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+/* Only detached, never published descriptors are discarded here.
+ * Null dsc.data prevents bitmap_drop from entering the LVGL cache. */
+static void discard_detached(void){
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        close_pack(&slots[k]);
+        for(unsigned b=0;b<2;b++){
+            slots[k].buf[b].dsc.data=NULL;
+            prism_bitmap_drop(&slots[k].buf[b],&cached_bytes);
+        }
+        memset(&slots[k],0,sizeof(slots[k]));
+    }
+    for(unsigned i=0;i<PRISM_LAYER_MAX;i++)
+        for(unsigned b=0;b<2;b++)scenery.layers[i].buffers[b].dsc.data=NULL;
+    prism_scene_view_release(&scenery);
+}
+static bool prepare_detached(void){
+    if(!prism_scene_read_cancel(FAIRY_ROOT,&scene,&layout,&mount_cancel)||
+       !prism_scene_view_prepare(&scenery,&layout,FAIRY_ROOT,mount_dark,&mount_cancel))return false;
+    for(unsigned k=0;k<PRISM_ACTORS;k++)if(!open_pack(k,&mount_cancel))return false;
+    if(slots[0].packed!=slots[1].packed)return false;
+    for(unsigned k=0;k<PRISM_ACTORS;k++){
+        if(atomic_load(&mount_cancel))return false;
+        fairy_slot_t *s=&slots[k];
+        prism_actor_init(&s->clock,&scene.actors[k],0);
+        uint32_t cap=prism_actor_max_bytes(&scene.actors[k]);
+        if(!prism_bitmap_reserve(&s->buf[0],cap,&cached_bytes)||
+           !prism_bitmap_reserve(&s->buf[1],cap,&cached_bytes)||
+           !load_actor_pixels(k,&mount_cancel))return false;
+    }
+    return !atomic_load(&mount_cancel);
+}
+static void mount_main(void *unused){
+    (void)unused;
+    mount_ok=prepare_detached();
+    if(!mount_ok||atomic_load(&mount_cancel)){
+        mount_ok=false;
+        discard_detached();
+    }
+    mount_prepare_us=aster_os_cycle_us()-mount_started;
+}
+/* UI owner only; a zero-time join is also the resource publication barrier. */
+static void fairy_cancel_prepare(void){
+    if(mount_worker.handle){
+        atomic_store(&mount_cancel,true);
+        if(aster_os_task_join(&mount_worker,0))return;
+        if(mount_ok)discard_detached();
+        mount_ok=false;
+    }
+    if(mount_prepared){discard_detached();mount_prepared=false;}
+}
+static int fairy_prepare(void){
+    if(mount_prepared)return 1;
+    if(mount_worker.handle){
+        if(aster_os_task_join(&mount_worker,0))return 0;
+        if(atomic_load(&mount_cancel)){
+            if(mount_ok)discard_detached();
+            mount_ok=false;
+            return 0;
+        }
+        if(!mount_ok){counters.errors++;return -1;}
+        mount_prepared=true;
+        return 1;
+    }
+    if(!aster_ui_shell_storage_mounted()||ready||root||cached_bytes||scenery.bytes)return -1;
+#ifdef PRISM_FAIRY_ASYNC_PREFETCH
+    if(preload_worker.handle||preload_quarantined)return -1;
+#endif
+    aster_time_info_t t={.size=sizeof(t),.version=1};
+    mount_dark=!aster_ui_shell_wall_clock(&t)&&(t.hour<6||t.hour>=18);
+    prism_fairy_diag(&mount_snapshot);
+    atomic_store(&mount_cancel,false);
+    mount_ok=false;mount_started=aster_os_cycle_us();
+    const aster_os_task_config_t cfg={.name="prism_mount",.stack_bytes=6144,.priority=23,.core=-1};
+    if(aster_os_task_start(&mount_worker,&cfg,mount_main,NULL))return -1;
+    return 0;
+}
+#endif
+
 static bool fairy_mount(void){
     if(ready)return true;
 #ifdef PRISM_FAIRY_ASYNC_PREFETCH
     if(preload_worker.handle||preload_quarantined)return false;
 #endif
-    if(!aster_ui_shell_storage_mounted()||!prism_scene_read(FAIRY_ROOT,&scene,&layout))return false;
+    bool staged=false;
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    if(mount_worker.handle)return false;
+    staged=mount_prepared;mount_prepared=false;
+#endif
+    if(!aster_ui_shell_storage_mounted()||(!staged&&!prism_scene_read(FAIRY_ROOT,&scene,&layout)))return false;
     aster_ui_shell_input_prepare_show();
     if(aster_ui_lvgl_width()!=460||aster_ui_lvgl_height()!=460||
        aster_ui_lvgl_layout_width()!=460||aster_ui_lvgl_layout_height()!=460)return false;
@@ -614,20 +740,26 @@ static bool fairy_mount(void){
     date_label=lab(root,"--/--",34,125,224,20,0x36552e);
     if(!clock_label||!date_label)return false;
     bool dark=false;update_time(&dark);
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    /* A clock boundary may have passed during preparation. Publish the
+     * prepared variant; the normal day/night policy handles the next one. */
+    if(staged)dark=mount_dark;
+#endif
     if(!prism_scene_view_apply(&scenery,dark))return false;
     night=dark;
     uint64_t now=aster_os_uptime_ms();
-    for(unsigned k=0;k<PRISM_ACTORS;k++)if(!open_pack(k))return false;
+    if(!staged)for(unsigned k=0;k<PRISM_ACTORS;k++)if(!open_pack(k,NULL))return false;
     if(slots[0].packed!=slots[1].packed)return false;
     for(unsigned k=0;k<PRISM_ACTORS;k++){
         fairy_slot_t *s=&slots[k];prism_actor_init(&s->clock,&scene.actors[k],now);
         uint32_t cap=prism_actor_max_bytes(&scene.actors[k]);
-        if(!prism_bitmap_reserve(&s->buf[0],cap,&cached_bytes)||
-           !prism_bitmap_reserve(&s->buf[1],cap,&cached_bytes))return false;
+        if(!staged&&(!prism_bitmap_reserve(&s->buf[0],cap,&cached_bytes)||
+           !prism_bitmap_reserve(&s->buf[1],cap,&cached_bytes)))return false;
         s->image=prism_scene_view_actor(&scenery,k);if(!s->image)return false;
         lv_obj_add_flag(s->image,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(s->image,tap,LV_EVENT_CLICKED,s);
-        if(!load_actor(k))return false;
+        if(!staged&&!load_actor_pixels(k,NULL))return false;
+        present_actor(k,s->front^1u,s->clock.state,s->clock.frame);
     }
     card=lv_obj_create(root);if(!card)return false;
     lv_obj_remove_style_all(card);lv_obj_set_size(card,226,164);lv_obj_set_pos(card,20,184);
@@ -652,8 +784,20 @@ static bool fairy_mount(void){
 static bool fairy_show(void){
     if(ready)return true;
     uint32_t begin=aster_os_cycle_us();
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    bool staged=mount_prepared;
+#endif
     bool ok=fairy_mount();
-    prism_fairy_latency_record(&counters.mount,begin,aster_os_cycle_us());
+    uint32_t end=aster_os_cycle_us();
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    if(staged){
+        mount_last_prepare_us=mount_prepare_us;mount_last_commit_us=end-begin;
+        aster_service_logf(3,"theme: prepared_us=%lu commit_us=%lu ok=%u",
+           (unsigned long)mount_prepare_us,(unsigned long)(end-begin),(unsigned)ok);
+        begin=mount_started;
+    }
+#endif
+    prism_fairy_latency_record(&counters.mount,begin,end);
     if(!ok)counters.errors++;
     return ok;
 }
@@ -745,4 +889,7 @@ const aster_ui_theme_t aster_ui_theme_fairy={
  .id="fairy",.name="Fairy (experimental)",.init=fairy_init,.show=fairy_show,.hide=fairy_hide,
  .request_show=request_show,.show_page=page,.step_page=step,.tick=fairy_tick,.idle_wait_ms=wait_ms,
  .is_visible=visible,.can_switch=can_switch,.palette=palette,.art_stats=stats,
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+ .prepare=fairy_prepare,.cancel_prepare=fairy_cancel_prepare,
+#endif
 };

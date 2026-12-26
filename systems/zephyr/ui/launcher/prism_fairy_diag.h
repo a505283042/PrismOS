@@ -19,7 +19,8 @@ static inline void prism_fairy_latency_record(prism_fairy_latency_t *p,uint32_t 
 /* UI-owner only; counters cumulative since boot, uint32 counters wrap.
  * No guest ABI. Stream counters exclude synchronous mount/background reads. */
 typedef struct {
-    bool ready,night,playing,pending;
+    bool ready,night,playing,pending,preparing;
+    uint32_t prepare_us,commit_us,prepare_elapsed_us;
     uint32_t bytes,live,peak,allocs,frees,mounts,unmounts,errors;
     uint32_t reads,read_bytes,max_read,cancels,presented[PRISM_ACTORS];
     int state[PRISM_ACTORS],frame[PRISM_ACTORS],shown_state[PRISM_ACTORS],shown_frame[PRISM_ACTORS];

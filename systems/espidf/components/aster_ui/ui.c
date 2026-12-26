@@ -729,11 +729,13 @@ static void fairy_stats_poll(void)
     printf("FAIRY BASELINE begin schema=2 uptime_us=%llu capture_us=%llu\n",
            (unsigned long long)now, (unsigned long long)capture_us);
     printf("FAIRY THEME active=%s ready=%u night=%u playing=%u pending=%u app=%u fault=%u "
-           "off=%u switches=%lu failures=%lu rollbacks=%lu\n",
+           "off=%u switches=%lu failures=%lu rollbacks=%lu preparing=%u prepare_us=%lu commit_us=%lu prepare_elapsed_us=%lu\n",
            theme.active_id, (unsigned)d.ready, (unsigned)d.night, (unsigned)d.playing,
            (unsigned)d.pending, (unsigned)app_active, (unsigned)theme.fault,
            (unsigned)aster_ui_shell_power_is_off(), (unsigned long)theme.switches,
-           (unsigned long)theme.failures, (unsigned long)theme.rollbacks);
+           (unsigned long)theme.failures, (unsigned long)theme.rollbacks,
+           (unsigned)d.preparing, (unsigned long)d.prepare_us, (unsigned long)d.commit_us,
+           (unsigned long)d.prepare_elapsed_us);
     printf("FAIRY BITMAP live=%lu owner_bytes=%lu peak=%lu allocs=%lu frees=%lu mounts=%lu unmounts=%lu errors=%lu\n",
            (unsigned long)d.live, (unsigned long)d.bytes, (unsigned long)d.peak,
            (unsigned long)d.allocs, (unsigned long)d.frees, (unsigned long)d.mounts,
@@ -945,6 +947,9 @@ static void theme_stress_poll(bool blocked)
 
 static void app_tick(void)
 {
+#ifdef PRISM_AUDIO_PRIORITY_LOAD
+    aster_ui_shell_reap_preparations();
+#endif
     if (atomic_load(&theme_stress_active))
         stress_end("app_started");
 #if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31)
