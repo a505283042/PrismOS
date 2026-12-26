@@ -19,13 +19,13 @@ class S31NativeAudioStartup(unittest.TestCase):
         native = PORT[start:stop]
         self.assertIn("aster_audio_fade_in_s32_stereo(converted, frames, native_frames", native)
         self.assertIn("native_preroll_frames += (uint32_t)(wrote / 8);", native)
-        self.assertIn("native_preroll_frames >= NATIVE_PREROLL_TARGET_FRAMES", native)
+        self.assertIn("native_preroll_frames >= native_profile.prime_frames", native)
         self.assertIn("wrote < bytes", native)
         self.assertIn("Preloaded bytes are accepted even before clocks start.", native)
         self.assertIn("if (!r && !tx_on && native_preroll_frames)", native)
         self.assertIn("native_preroll_frames = 0;", PORT)
-        self.assertIn("channel.dma_desc_num = 8;", PORT)
-        self.assertIn("channel.dma_frame_num = 128;", PORT)
+        self.assertIn("channel.dma_desc_num = native_profile.dma_desc;", PORT)
+        self.assertIn("channel.dma_frame_num = native_profile.dma_frames;", PORT)
         self.assertIn("codec_volume_locked((uint8_t)aster_plat_audio_get_volume());", PORT)
         self.assertNotIn("aster_audio_fade_in_s32_stereo", PORT[:PORT.index("static int native_write(")])
 
