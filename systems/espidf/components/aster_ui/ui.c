@@ -71,7 +71,12 @@ static atomic_bool fairy_stats_request;
 static atomic_int theme_stress_request;
 static atomic_bool theme_stress_active, theme_trace;
 static unsigned stress_goal, stress_done;
+static const char *stress_other = "fairy";
+/* The stress request is a single atomic word: positive count, or count plus
+ * this bias for the external target. -1 continues to mean cancel. */
+enum { THEME_STRESS_EXTERNAL_BIAS = 1000 };
 static uint32_t stress_start_switches, stress_start_failures, stress_start_kv;
+static uint32_t stress_start_rollbacks, stress_start_remounts;
 static uint64_t stress_next_us, stress_deadline_us;
 static bool stress_waiting;
 #if !defined(ASTER_IDF_HOST_TEST) && defined(CONFIG_IDF_TARGET_ESP32S31)
@@ -228,7 +233,12 @@ int aster_idf_ui_command(int argc, char **argv)
         atomic_store(&theme_trace, !strcmp(argv[4], "on"));
         return 0;
     }
-    if (argc == 5 && !strcmp(argv[2], "theme") && !strcmp(argv[3], "stress")) {
+    if (argc == 5 && !strcmp(argv[2], "theme") &&
+        (!strcmp(argv[3], "stress")
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+         || !strcmp(argv[3], "stress-external")
+#endif
+         )) {
         if (!strcmp(argv[4], "stop")) {
             atomic_store(&theme_stress_request, -1);
             return 0;
@@ -240,7 +250,12 @@ int aster_idf_ui_command(int argc, char **argv)
         if (app_active || atomic_load(&theme_stress_active))
             return ASTER_EBUSY;
         int empty = 0;
-        if (!atomic_compare_exchange_strong(&theme_stress_request, &empty, (int)count))
+        int request = (int)count;
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+        if (!strcmp(argv[3], "stress-external"))
+            request += THEME_STRESS_EXTERNAL_BIAS;
+#endif
+        if (!atomic_compare_exchange_strong(&theme_stress_request, &empty, request))
             return ASTER_EBUSY;
         puts("THEME STRESS queued");
         return 0;
@@ -922,6 +937,17 @@ static void theme_phase_sample(const char *phase)
 #ifndef ASTER_IDF_HOST_TEST
     if (!atomic_load(&theme_trace))
         return;
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+    /* Diagnostic elapsed time includes prior trace/log sampling overhead:
+     * use trace-off for performance measurements, not a claimed FPS. */
+    static uint64_t theme_trace_start;
+    uint64_t now = esp_timer_get_time();
+    if (!strcmp(phase, "before_hide"))
+        theme_trace_start = now;
+    if (theme_trace_start)
+        printf("THEME TIMING phase=%s elapsed_us=%llu\n", phase,
+               (unsigned long long)(now - theme_trace_start));
+#endif
     multi_heap_info_t in = {0}, ext = {0};
     heap_caps_get_info(&in, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     heap_caps_get_info(&ext, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -954,15 +980,24 @@ static void theme_stress_poll(bool blocked)
         return;
     }
     if (request > 0) {
-#if defined(PRISM_FAIRY_EXPERIMENT)
-        if (!aster_ui_theme_fairy_available()) {
-            puts("THEME STRESS refused: Fairy assets unavailable");
-            return;
+        stress_other = "fairy";
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+        if (request >= THEME_STRESS_EXTERNAL_BIAS) {
+            stress_other = "prism.preview";
+            request -= THEME_STRESS_EXTERNAL_BIAS;
         }
-#else
-        puts("THEME STRESS refused: Fairy not compiled");
-        return;
 #endif
+        if (!strcmp(stress_other, "fairy")) {
+#if defined(PRISM_FAIRY_EXPERIMENT)
+            if (!aster_ui_theme_fairy_available()) {
+                puts("THEME STRESS refused: Fairy assets unavailable");
+                return;
+            }
+#else
+            puts("THEME STRESS refused: Fairy not compiled");
+            return;
+#endif
+        }
         if (blocked || !s.visible || s.fault || s.pending_id || strcmp(s.active_id, "flux")) {
             puts("THEME STRESS refused: require idle FLUX desktop");
             return;
@@ -972,18 +1007,23 @@ static void theme_stress_poll(bool blocked)
         stress_start_switches = s.switches;
         stress_start_failures = s.failures;
         stress_start_kv = s.kv_failures;
+        stress_start_rollbacks = s.rollbacks;
+        stress_start_remounts = s.remount_failures;
         stress_waiting = false;
         stress_next_us = now + 1000000;
         stress_deadline_us = now + 10000000;
         atomic_store(&theme_stress_active, true);
         atomic_store(&theme_stats_request, true);
         printf("THEME STRESS start target=%u\n", stress_goal);
+        if (strcmp(stress_other, "fairy"))
+            printf("THEME STRESS alternate=%s\n", stress_other);
         return;
     }
     if (!atomic_load(&theme_stress_active))
         return;
     if (blocked || !s.visible || s.fault || s.failures != stress_start_failures ||
-        s.kv_failures != stress_start_kv || now >= stress_deadline_us) {
+        s.kv_failures != stress_start_kv || s.rollbacks != stress_start_rollbacks ||
+        s.remount_failures != stress_start_remounts || now >= stress_deadline_us) {
         stress_end("unsafe_or_timeout");
         return;
     }
@@ -996,7 +1036,7 @@ static void theme_stress_poll(bool blocked)
 #endif
     if (stress_waiting) {
         if (s.switches == stress_start_switches + stress_done + 1 &&
-            !strcmp(s.active_id, stress_done % 2 ? "flux" : "fairy")) {
+            !strcmp(s.active_id, stress_done % 2 ? "flux" : stress_other)) {
             stress_done++;
             stress_waiting = false;
             stress_next_us = now + 300000;
@@ -1010,7 +1050,7 @@ static void theme_stress_poll(bool blocked)
     }
     if (s.pending_id || now < stress_next_us)
         return;
-    if (!aster_ui_shell_theme_request_id(stress_done % 2 ? "flux" : "fairy")) {
+    if (!aster_ui_shell_theme_request_id(stress_done % 2 ? "flux" : stress_other)) {
         stress_end("request_failed");
         return;
     }
@@ -1065,6 +1105,9 @@ int aster_idf_ui_init(int (*launch)(const char *))
     } else {
         puts("UI PIPE boot default=ON fallback=single reason=hooks_unavailable");
     }
+#endif
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+    puts("PRISM EXTERNAL DESKTOP enabled board=fakepod-s31 schema=1 (experimental)");
 #endif
     aster_ui_shell_init();
     aster_ui_shell_theme_observe(theme_phase_sample);

@@ -22,16 +22,16 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-3-3-0e-cross-repo-binding",
-      "revision": "13ecc6e831a83cd01f0c409c6c9feffe079421ea",
+      "branch": "work/p1-4-2d10-studio-layer-tools",
+      "revision": "4f53d950e7e398a3a09aad57b4c8c7d740b72365",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
     {
       "id": "prism-themes",
       "repository": "a505283042/prism-themes",
-      "branch": "main",
-      "revision": "53a4ad5da44d1ddb8a57bc0320710a1af0c178fa",
+      "branch": "work/p1-4-2d10-studio-layer-tools",
+      "revision": "e18bab408ec65fdf11445e259a0e280d219d0a6a",
       "path": "../prism-themes",
       "role": "Theme L1 resources, optional L2 overrides and optional L3 Views"
     },
@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "main",
-    "revision": "2a7e71ebb8c9105ebf7277d625d29847d15918ab",
+    "branch": "work/p1-4-2d10-studio-layer-tools",
+    "revision": "18d68134f52ca962907662490b03cd4a67b7e1e3",
     "policy": "source-exact-metadata-only-descendants"
   }
 }

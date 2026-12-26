@@ -6,7 +6,7 @@ PrismOS 是基于 [Aster 固件](https://github.com/a505283042/aster-firmware) �
 
 首发验证设备为 FakePod Nano Pro（ESP32-S31，460×460 CO5300），保留 ESP32-S3 Zephyr 和 ESP32-P4 ESP-IDF 原有平台支持。
 
-> 当前版本已实现固件内 FLUX / Probe 静态主题切换及压力诊断。外部桌面、APP View 分包、自动下载和主题商城属于 v0.5.2 后续开发目标，尚未实现。
+> P1.4.2d.11 整合候选：保留 FLUX 救援，Probe 已退役；S31 Fairy 异步实验与 native schema 2 场景引擎共用 Shell，板端 schema 2 尚未启用。正式安装、APP View、自动下载和商城仍待开发。详见 [统一场景运行时](docs/UNIFIED_SCENE_RUNTIME.zh-CN.md)。
 
 ## 系统架构
 

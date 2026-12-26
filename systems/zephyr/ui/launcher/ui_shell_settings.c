@@ -72,6 +72,24 @@ void aster_ui_shell_settings_flush_brightness(void)
     }
 }
 
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+bool aster_ui_shell_settings_save_brightness(void)
+{
+    /* FLUX always saves its legacy eight-byte state when leaving for a
+     * different theme. Preserve its other fields and avoid fabricating
+     * navigation preferences if the record cannot be read. */
+    uint8_t state[8];
+    size_t bytes = 0;
+    if (aster_service_kv_get(LEGACY_SETTINGS_KV, "state", state, sizeof(state), &bytes) ||
+        bytes != sizeof(state))
+        return false;
+    if (state[5] == (uint8_t)brightness)
+        return true;
+    state[5] = (uint8_t)brightness;
+    return aster_service_kv_set(LEGACY_SETTINGS_KV, "state", state, sizeof(state)) == 0;
+}
+#endif
+
 void aster_ui_shell_settings_bind_panel(const aster_qpanel_theme_ops_t *ops)
 {
     aster_qpanel_bind_theme(ops);

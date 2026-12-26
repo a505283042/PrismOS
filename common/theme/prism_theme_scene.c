@@ -1,0 +1,860 @@
+/* SPDX-License-Identifier: MIT */
+#include "prism_theme_scene.h"
+#include <string.h>
+
+typedef struct {
+    const unsigned char *p, *end;
+} reader_t;
+
+static void space(reader_t *r)
+{
+    while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' ||
+           *r->p == '\r' || *r->p == '\n')) ++r->p;
+}
+
+static bool take(reader_t *r, unsigned char c)
+{
+    space(r);
+    if (r->p == r->end || *r->p != c) return false;
+    ++r->p;
+    return true;
+}
+
+/* All manifest tokens are bounded printable ASCII, with no escapes. */
+static bool string(reader_t *r, char *out, size_t cap)
+{
+    if (!take(r, '"')) return false;
+    size_t n = 0;
+    while (r->p < r->end && *r->p != '"') {
+        if (*r->p < 0x20 || *r->p >= 0x7f || *r->p == '\\' ||
+            n >= cap - 1u) return false;
+        out[n++] = (char)*r->p++;
+    }
+    if (!take(r, '"')) return false;
+    out[n] = 0;
+    return true;
+}
+
+static bool digit(unsigned char c) { return c >= '0' && c <= '9'; }
+static bool lower(unsigned char c) { return c >= 'a' && c <= 'z'; }
+
+static bool number(reader_t *r, uint32_t *out)
+{
+    space(r);
+    if (r->p == r->end || !digit(*r->p)) return false;
+    if (*r->p == '0' && r->end - r->p > 1 && digit(r->p[1])) return false;
+    uint32_t n = 0;
+    while (r->p < r->end && digit(*r->p)) {
+        unsigned d = *r->p++ - '0';
+        if (n > (UINT32_MAX - d) / 10u) return false;
+        n = n * 10u + d;
+    }
+    *out = n;
+    return true;
+}
+
+static bool signed_coord(reader_t *r, int16_t *out)
+{
+    bool neg = take(r, '-');
+    uint32_t n;
+    /* Do not accept whitespace between the sign and number. */
+    if (neg && (r->p == r->end || !digit(*r->p))) return false;
+    if (!number(r, &n) || n > (neg ? 460u : 920u)) return false;
+    *out = neg ? -(int16_t)n : (int16_t)n;
+    return true;
+}
+
+static bool track(reader_t *r, prism_scene_sprite_t *s)
+{
+    if (!take(r, '[')) return false;
+    do {
+        if (s->key_count >= PRISM_SCENE_MAX_KEYS) return false;
+        prism_scene_key_t *k = &s->keys[s->key_count];
+        uint32_t scale, opacity;
+        if (!take(r, '[') || !number(r, &k->ms) || !take(r, ',') ||
+            !signed_coord(r, &k->x) || !take(r, ',') ||
+            !signed_coord(r, &k->y) || !take(r, ',') ||
+            !number(r, &scale) || !take(r, ',') || !number(r, &opacity) ||
+            !take(r, ']') || scale < 100u || scale > 2000u || opacity > 255u ||
+            k->ms > 600000u || (s->key_count ?
+                k->ms <= s->keys[s->key_count-1u].ms : k->ms != 0u))
+            return false;
+        k->scale = (uint16_t)scale;
+        k->opacity = (uint8_t)opacity;
+        ++s->key_count;
+        if (take(r, ']')) return s->key_count >= 2u && k->ms >= 200u;
+    } while (take(r, ','));
+    return false;
+}
+
+static bool anchor(reader_t *r, prism_scene_sprite_t *s)
+{
+    uint32_t x, y;
+    if (!take(r, '[') || !number(r, &x) || !take(r, ',') ||
+        !number(r, &y) || !take(r, ']') || x > 1000u || y > 1000u) return false;
+    s->anchor_x = (uint16_t)x; s->anchor_y = (uint16_t)y;
+    return true;
+}
+
+static uint32_t scaled_extent(uint32_t size, uint32_t scale)
+{
+    uint32_t n = (size * scale + 500u) / 1000u;
+    return n ? n : 1u;
+}
+
+static bool mark(unsigned *seen, unsigned bit)
+{
+    if (*seen & bit) return false;
+    *seen |= bit;
+    return true;
+}
+
+static bool named(reader_t *r, const char *expected)
+{
+    char s[32];
+    return string(r, s, sizeof(s)) && !strcmp(s, expected);
+}
+
+bool prism_scene_valid_id(const char *s)
+{
+    /* PoC namespace only; the leading component also prevents Windows
+     * device-name aliases. Each component starts with a letter. */
+    if (!s || strlen(s) >= PRISM_SCENE_ID_BYTES || strncmp(s, "prism.", 6) ||
+        !strcmp(s, "prism.scene")) return false;
+    bool dot = false;
+    for (size_t i = 0; s[i]; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '.') {
+            if (!lower((unsigned char)s[i + 1])) return false;
+            dot = true;
+        } else if (!lower(c) && !digit(c) && c != '-') return false;
+    }
+    return dot;
+}
+
+static bool valid_path(const char *s, bool sprite)
+{
+    /* Prefixes force a non-device basename even on FAT/Windows; exactly one
+     * subdirectory. No case aliases, dot segments, drive or URI syntax. */
+    const char *prefix = sprite ? "layers/ly-" : "backgrounds/bg-";
+    const char *suffix = sprite ? ".rgb565a8" : ".rgb565";
+    size_t a = strlen(prefix), b = strlen(suffix), n = strlen(s);
+    if (n <= a + b || strncmp(s, prefix, a) ||
+        strcmp(s + n - b, suffix)) return false;
+    for (size_t i = a; i < n - b; ++i)
+        if (!lower((unsigned char)s[i]) && !digit((unsigned char)s[i]) &&
+            s[i] != '-' && s[i] != '_') return false;
+    return true;
+}
+
+static const char *const period_names[] = {"dawn", "morning", "afternoon", "dusk", "night"};
+static const char *const trigger_names[] = {
+    "always", "playing"
+};
+
+static bool backgrounds(reader_t *r, prism_scene_manifest_t *m)
+{
+    unsigned seen = 0;
+    if (!take(r, '{')) return false;
+    do {
+        char key[16];
+        if (!string(r, key, sizeof(key)) || !take(r, ':')) return false;
+        unsigned i = 0;
+        while (i < PRISM_SCENE_LEGACY_PERIODS && strcmp(key, period_names[i])) ++i;
+        if (i == PRISM_SCENE_LEGACY_PERIODS || !mark(&seen, 1u << i) ||
+            !string(r, m->backgrounds[i], PRISM_SCENE_PATH_BYTES) ||
+            !valid_path(m->backgrounds[i], false)) return false;
+        if (take(r, '}')) return seen == 31u;
+    } while (take(r, ','));
+    return false;
+}
+
+static bool weather_backgrounds(reader_t *r, prism_scene_manifest_t *m)
+{
+    unsigned seen = 0;
+    if (!take(r, '{')) return false;
+    do {
+        char key[16];
+        if (!string(r, key, sizeof(key)) || !take(r, ':')) return false;
+        unsigned i;
+        if (!strcmp(key, "rain")) i = 0;
+        else if (!strcmp(key, "snow")) i = 1;
+        else if (!strcmp(key, "rain-night")) i = 2;
+        else if (!strcmp(key, "snow-night")) i = 3;
+        else return false;
+        if (!mark(&seen, 1u << i) ||
+            !string(r, m->weather_sky[i], PRISM_SCENE_PATH_BYTES) ||
+            !valid_path(m->weather_sky[i], false)) return false;
+        if (take(r, '}')) return true;
+    } while (take(r, ','));
+    return false;
+}
+
+static bool sprite(reader_t *r, prism_scene_sprite_t *s)
+{
+    enum { PATH=1, X=2, Y=4, W=8, H=16, FRAMES=32, FPS=64, WHEN=128,
+           PERIODS=256, WEATHER=512, ROLE=1024, MOTION=2048, TRAVEL=4096, CYCLE=8192,
+           LIT=16384, OCCLUDER=32768, SLOT=65536, VARIANT=131072, TRACK=262144, ANCHOR=524288 };
+    static const char *const roles[] = {"celestial","cloud","landscape","tree","ground",
+                                        "character","foreground","weather","effect"};
+    static const char *const motions[] = {"still", "sway-x", "sway-y", "path"};
+    unsigned seen = 0;
+    s->anchor_x = s->anchor_y = 500u;
+    if (!take(r, '{')) return false;
+    do {
+        char key[16];
+        if (!string(r, key, sizeof(key)) || !take(r, ':')) return false;
+        if (!strcmp(key, "track")) {
+            if (!mark(&seen, TRACK) || !track(r, s)) return false;
+        } else if (!strcmp(key, "anchor")) {
+            if (!mark(&seen, ANCHOR) || !anchor(r, s)) return false;
+        } else if (!strcmp(key, "path")) {
+            if (!mark(&seen, PATH) || !string(r, s->path, sizeof(s->path)) ||
+                !valid_path(s->path, true)) return false;
+        } else if (!strcmp(key, "when")) {
+            char name[16];
+            if (!mark(&seen, WHEN) || !string(r, name, sizeof(name))) return false;
+            unsigned i = 0;
+            while (i < sizeof(trigger_names)/sizeof(trigger_names[0]) &&
+                   strcmp(name, trigger_names[i])) ++i;
+            if (i == sizeof(trigger_names)/sizeof(trigger_names[0])) return false;
+            s->when = (prism_scene_trigger_t)i;
+        } else if ((!strcmp(key, "role") || !strcmp(key, "motion"))) {
+            bool role = !strcmp(key, "role");
+            char value[16];
+            if (!mark(&seen, role ? ROLE : MOTION) || !string(r, value, sizeof(value))) return false;
+            unsigned n = role ? sizeof(roles)/sizeof(roles[0]) : sizeof(motions)/sizeof(motions[0]);
+            const char *const *names = role ? roles : motions;
+            unsigned i = 0;
+            while (i < n && strcmp(value, names[i])) ++i;
+            if (i == n) return false;
+            if (role) s->role = (prism_scene_role_t)i;
+            else s->motion = (prism_scene_motion_t)i;
+        } else {
+            uint32_t *dest = NULL;
+            unsigned bit = 0;
+            if (!strcmp(key, "x")) { dest = &s->x; bit = X; }
+            else if (!strcmp(key, "y")) { dest = &s->y; bit = Y; }
+            else if (!strcmp(key, "width")) { dest = &s->width; bit = W; }
+            else if (!strcmp(key, "height")) { dest = &s->height; bit = H; }
+            else if (!strcmp(key, "frames")) { dest = &s->frames; bit = FRAMES; }
+            else if (!strcmp(key, "fps")) { dest = &s->fps; bit = FPS; }
+            else if (!strcmp(key, "periods")) { dest = &s->periods; bit = PERIODS; }
+            else if (!strcmp(key, "weather")) { dest = &s->weather; bit = WEATHER; }
+            else if (!strcmp(key, "travel")) { dest = &s->travel; bit = TRAVEL; }
+            else if (!strcmp(key, "cycle_ms")) { dest = &s->cycle_ms; bit = CYCLE; }
+            else if (!strcmp(key, "lit")) { dest = &s->lit; bit = LIT; }
+            else if (!strcmp(key, "occluder")) { dest = &s->occluder; bit = OCCLUDER; }
+            else if (!strcmp(key, "slot")) { dest = &s->slot; bit = SLOT; }
+            else if (!strcmp(key, "variant")) { dest = &s->variant; bit = VARIANT; }
+            if (!dest || !mark(&seen, bit) || !number(r, dest)) return false;
+        }
+        if (take(r, '}')) {
+            if ((seen & 16383u) != 16383u || !s->width || s->width > PRISM_SCENE_WIDTH ||
+                !s->height || s->height > PRISM_SCENE_HEIGHT ||
+                s->x > PRISM_SCENE_WIDTH - s->width ||
+                s->y > PRISM_SCENE_HEIGHT - s->height ||
+                !s->frames || s->frames > PRISM_SCENE_MAX_FRAMES ||
+                (s->frames == 1 ? s->fps != 0 : !s->fps || s->fps > PRISM_SCENE_MAX_FPS))
+                return false;
+            {
+                if (!s->periods || s->periods > PRISM_SCENE_ALL_PERIODS ||
+                    !s->weather || s->weather > PRISM_SCENE_ALL_WEATHER) return false;
+                if (s->motion == PRISM_MOTION_PATH) {
+                    if (!(seen & TRACK) || s->travel || s->cycle_ms ||
+                        s->width > PRISM_SCENE_PATH_MAX_EXTENT ||
+                        s->height > PRISM_SCENE_PATH_MAX_EXTENT) return false;
+                    for (unsigned i = 0; i < s->key_count; ++i)
+                        if (scaled_extent(s->width, s->keys[i].scale) > PRISM_SCENE_PATH_MAX_EXTENT ||
+                            scaled_extent(s->height, s->keys[i].scale) > PRISM_SCENE_PATH_MAX_EXTENT)
+                            return false;
+                } else if (seen & (TRACK | ANCHOR)) return false;
+                else if (s->motion == PRISM_MOTION_STILL) {
+                    if (s->travel || s->cycle_ms) return false;
+                } else {
+                    uint32_t room = s->motion == PRISM_MOTION_SWAY_X ?
+                        PRISM_SCENE_WIDTH - s->width - s->x :
+                        PRISM_SCENE_HEIGHT - s->height - s->y;
+                    if (!s->travel || s->travel > room ||
+                        s->cycle_ms < 200u || s->cycle_ms > 600000u) return false;
+                }
+            }
+            if (s->lit > 1u || s->occluder > 1u || s->slot > PRISM_SCENE_ACTOR_SLOTS ||
+                s->variant > PRISM_SCENE_ACTOR_VARIANTS || (!!s->slot != !!s->variant) ||
+                (s->slot && s->role != PRISM_LAYER_CHARACTER) ||
+                (s->occluder && (s->lit || s->slot || s->frames != 1u ||
+                 s->motion != PRISM_MOTION_STILL || s->when != PRISM_SCENE_ALWAYS)))
+                return false;
+            /* Bounds above ensure multiplication fits uint32_t. */
+            s->bytes = s->width * s->height * 3u * s->frames;
+            return true;
+        }
+    } while (take(r, ','));
+    return false;
+}
+
+static bool sprites(reader_t *r, prism_scene_manifest_t *m)
+{
+    if (!take(r, '[')) return false;
+    if (take(r, ']')) return true;
+    do {
+        if (m->sprite_count == PRISM_SCENE_MAX_SPRITES ||
+            !sprite(r, &m->sprites[m->sprite_count])) return false;
+        ++m->sprite_count;
+        if (take(r, ']')) return true;
+    } while (take(r, ','));
+    return false;
+}
+
+static bool layer_active(const prism_scene_sprite_t *s, unsigned period,
+                         unsigned weather, bool playing)
+{
+    return (s->periods & (1u << period)) && (s->weather & (1u << weather)) &&
+           (s->when != PRISM_SCENE_PLAYING || playing);
+}
+
+/* For schema 2 plan all legal states, not only the state at mount time.
+ * This permits mutually exclusive variants without accounting them twice.
+ * uint64_t prevents aggregate overflow even on corrupt input. */
+uint32_t prism_scene_resident_bytes(const prism_scene_sprite_t *s, unsigned bpp)
+{
+    if (!s || (bpp != 3u && bpp != 4u) ||
+        !s->width || s->width > PRISM_SCENE_WIDTH ||
+        !s->height || s->height > PRISM_SCENE_HEIGHT ||
+        !s->frames || s->frames > PRISM_SCENE_MAX_FRAMES ||
+        s->bytes != (uint64_t)s->width * s->height * s->frames * 3u)
+        return 0;
+    uint32_t frames = s->frames < PRISM_SCENE_CACHE_FRAMES ?
+                      s->frames : PRISM_SCENE_CACHE_FRAMES;
+    return s->width * s->height * bpp * frames;
+}
+
+bool prism_scene_select_frame(const prism_scene_sprite_t *s, unsigned bpp,
+    uint8_t *pixels, size_t capacity, unsigned frame, prism_scene_frame_cache_t *cache,
+    prism_scene_frame_read_t reader, void *context, const uint8_t **out)
+{
+    uint32_t resident = prism_scene_resident_bytes(s, bpp);
+    if (!resident || !pixels || capacity < resident || !cache || !out ||
+        frame >= s->frames || (cache->valid &&
+           (cache->frame >= s->frames || cache->bank >= PRISM_SCENE_CACHE_FRAMES)))
+        return false;
+    uint32_t packed = s->width * s->height * 3u;
+    uint32_t stride = s->width * s->height * bpp;
+    if (s->frames <= PRISM_SCENE_CACHE_FRAMES) {
+        *out = pixels + frame * stride;
+        return true;
+    }
+    if (cache->valid && cache->frame == frame) {
+        *out = pixels + cache->bank * stride;
+        return true;
+    }
+    uint32_t bank = cache->valid ? 1u - cache->bank : 0u;
+    uint8_t *target = pixels + bank * stride;
+    /* The validated frame/file geometry fits uint32 (max ~620 MiB).
+     * A failed short/partial read never replaces the currently shown bank. */
+    if (!reader || !reader(context, frame * packed, packed, target, stride))
+        return false;
+    *cache = (prism_scene_frame_cache_t){.frame=frame, .bank=bank, .valid=true};
+    *out = target;
+    return true;
+}
+
+static bool layer_peak(const prism_scene_manifest_t *m, bool expanded,
+                       uint32_t limit, uint32_t *out)
+{
+    uint64_t peak = PRISM_SCENE_BG_BYTES + PRISM_SCENE_SCRATCH_RESERVE;
+    for (unsigned period = 0; period < m->period_count; ++period)
+        for (unsigned weather = 0; weather < 7u; ++weather)
+            for (unsigned playing = 0; playing < 2u; ++playing) {
+                uint64_t bytes = PRISM_SCENE_BG_BYTES + PRISM_SCENE_SCRATCH_RESERVE;
+                uint64_t actors[PRISM_SCENE_ACTOR_SLOTS][PRISM_SCENE_ACTOR_VARIANTS] = {{0}};
+                for (unsigned i = 0; i < m->sprite_count; ++i) {
+                    const prism_scene_sprite_t *s = &m->sprites[i];
+                    if (!layer_active(s, period, weather, playing != 0)) continue;
+                    uint64_t n = prism_scene_resident_bytes(s, expanded ? 4u : 3u);
+                    if (!n) return false;
+                    if (s->slot) actors[s->slot-1u][s->variant-1u] += n;
+                    else bytes += n;
+                }
+                /* Slots are independent; charge the largest selectable
+                 * variant of each, not the sum of mutually exclusive actors. */
+                for (unsigned slot=0; slot<PRISM_SCENE_ACTOR_SLOTS; ++slot) {
+                    uint64_t max=0;
+                    for (unsigned v=0; v<m->actor_count[slot]; ++v) {
+                        /* A selectable actor must have at least one visible
+                         * piece in every state (including not playing). */
+                        if (!actors[slot][v]) return false;
+                        if (actors[slot][v]>max) max=actors[slot][v];
+                    }
+                    bytes+=max;
+                }
+                if (bytes > limit) return false;
+                if (bytes > peak) peak = bytes;
+            }
+    *out = (uint32_t)peak;
+    return true;
+}
+
+static bool budget(prism_scene_manifest_t *m)
+{
+    if (!m->period_count || m->period_count > PRISM_SCENE_BACKGROUNDS) return false;
+    uint32_t allowed = (1u << m->period_count) - 1u;
+    for (unsigned i=0; i<m->sprite_count; ++i)
+        if (m->sprites[i].periods & ~allowed) return false;
+    for (unsigned i = 0; i < m->sprite_count; ++i)
+        for (unsigned j = 0; j < i; ++j)
+            if (!strcmp(m->sprites[i].path, m->sprites[j].path)) return false;
+    uint32_t variants[PRISM_SCENE_ACTOR_SLOTS] = {0};
+    uint32_t closed = 0, previous = 0;
+    for (unsigned i=0;i<m->sprite_count;++i) {
+        const prism_scene_sprite_t *s=&m->sprites[i];
+        if (previous && previous!=s->slot) closed|=1u<<previous;
+        if (s->slot && (closed&(1u<<s->slot))) return false; /* One contiguous painter band. */
+        previous=s->slot;
+        if (s->slot) {
+            variants[s->slot-1u]|=1u<<(s->variant-1u);
+            if (m->actor_count[s->slot-1u]<s->variant) m->actor_count[s->slot-1u]=s->variant;
+        }
+    }
+    for (unsigned i=0;i<PRISM_SCENE_ACTOR_SLOTS;++i)
+        if (variants[i]!=((1u<<m->actor_count[i])-1u)) return false;
+    return layer_peak(m, false, PRISM_SCENE_LAYER_LIMIT, &m->cache_bytes);
+}
+
+static bool rect(reader_t *r, prism_scene_rect_t *p)
+{
+    if (!take(r, '[') || !number(r, &p->x) || !take(r, ',') ||
+        !number(r, &p->y) || !take(r, ',') || !number(r, &p->width) ||
+        !take(r, ',') || !number(r, &p->height) || !take(r, ']')) return false;
+    return p->width && p->width <= PRISM_SCENE_WIDTH &&
+           p->height && p->height <= PRISM_SCENE_HEIGHT &&
+           p->x <= PRISM_SCENE_WIDTH - p->width && p->y <= PRISM_SCENE_HEIGHT - p->height;
+}
+
+static bool ui(reader_t *r, prism_scene_manifest_t *m)
+{
+    static const char *const slots[] = {"brand","clock","date","status","apps",
+                                        "settings","rescue","catalog"};
+    static const char *const colors[] = {"day_text","night_text","panel_bg",
+                                         "panel_fg","panel_surface","panel_accent"};
+    uint32_t *values[] = {&m->day_text,&m->night_text,&m->panel_bg,&m->panel_fg,
+                          &m->panel_surface,&m->panel_accent};
+    unsigned seen = 0;
+    if (!take(r, '{')) return false;
+    do {
+        char key[16];
+        if (!string(r,key,sizeof(key)) || !take(r,':')) return false;
+        unsigned i = 0;
+        while (i < PRISM_UI_COUNT && strcmp(key,slots[i])) ++i;
+        if (i < PRISM_UI_COUNT) {
+            if (!mark(&seen,1u<<i) || !rect(r,&m->ui[i])) return false;
+        } else {
+            unsigned j = 0;
+            while (j < 6 && strcmp(key,colors[j])) ++j;
+            if (j == 6 || !mark(&seen,1u<<(PRISM_UI_COUNT+j)) ||
+                !number(r,values[j]) || *values[j] > 0xffffffu) return false;
+        }
+        if (take(r,'}')) {
+            /* Mandatory system actions cannot be reduced to an unusable
+             * target. Catalog needs room for at least one row plus nav. */
+            if (seen != ((1u << (PRISM_UI_COUNT+6u))-1u)) return false;
+            for (unsigned a=PRISM_UI_APPS; a<=PRISM_UI_RESCUE; ++a) {
+                const prism_scene_rect_t *p=&m->ui[a];
+                if (p->width<64 || p->height<32) return false;
+                /* Clickable controls must not overlap each other. */
+                for (unsigned b=PRISM_UI_APPS; b<a; ++b) {
+                    const prism_scene_rect_t *q=&m->ui[b];
+                    if (p->x < q->x+q->width && q->x < p->x+p->width &&
+                        p->y < q->y+q->height && q->y < p->y+p->height) return false;
+                }
+            }
+            const prism_scene_rect_t *panel = &m->ui[PRISM_UI_CATALOG];
+            if (panel->width < 160 || panel->height < 96) return false;
+            for (unsigned a=PRISM_UI_APPS; a<=PRISM_UI_RESCUE; ++a) {
+                const prism_scene_rect_t *p=&m->ui[a];
+                if (p->x < panel->x+panel->width && panel->x < p->x+p->width &&
+                    p->y < panel->y+panel->height && panel->y < p->y+p->height) return false;
+            }
+            return true;
+        }
+    } while (take(r,','));
+    return false;
+}
+
+static bool lighting(reader_t *r, prism_scene_manifest_t *m)
+{
+    if (!take(r,'[')) return false;
+    for (unsigned i=0;i<PRISM_SCENE_LEGACY_PERIODS;++i) {
+        if (i && !take(r,',')) return false;
+        if (!take(r,'[') || !number(r,&m->light_rgb[i]) || m->light_rgb[i]>0xffffffu ||
+            !take(r,',') || !number(r,&m->light_strength[i]) || m->light_strength[i]>255u ||
+            !take(r,']')) return false;
+    }
+    return take(r,']');
+}
+
+
+/* Timeline tuples: [start_minute, sky path, tint RGB, tint strength, night 0/1].
+ * Sorted starts, including an optional nonzero first start: the last interval
+ * wraps to the first at midnight. Repeated sky paths are intentional. */
+static bool timeline(reader_t *r, prism_scene_manifest_t *m)
+{
+    if (!take(r, '[')) return false;
+    do {
+        unsigned i = m->period_count;
+        uint32_t night;
+        if (i >= PRISM_SCENE_BACKGROUNDS ||
+            !take(r, '[') || !number(r, &m->period_start[i]) ||
+            m->period_start[i] >= 1440u ||
+            (i && m->period_start[i] <= m->period_start[i-1u]) ||
+            !take(r, ',') || !string(r, m->backgrounds[i], PRISM_SCENE_PATH_BYTES) ||
+            !valid_path(m->backgrounds[i], false) ||
+            !take(r, ',') || !number(r, &m->light_rgb[i]) || m->light_rgb[i] > 0xffffffu ||
+            !take(r, ',') || !number(r, &m->light_strength[i]) || m->light_strength[i] > 255u ||
+            !take(r, ',') || !number(r, &night) || night > 1u ||
+            !take(r, ']')) return false;
+        if (night) m->night_mask |= 1u << i;
+        ++m->period_count;
+        if (take(r, ']')) return true;
+    } while (take(r, ','));
+    return false;
+}
+
+bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *out)
+{
+    if (!bytes || !out || !len || len > PRISM_SCENE_MAX_BYTES) return false;
+    reader_t r = {.p = bytes, .end = (const unsigned char *)bytes + len};
+    prism_scene_manifest_t m = {0};
+    unsigned seen = 0;
+    uint32_t value;
+    if (!take(&r, '{')) return false;
+    do {
+        char key[16];
+        if (!string(&r, key, sizeof(key)) || !take(&r, ':')) return false;
+        if (!strcmp(key, "schema")) {
+            if (!mark(&seen, 1u) || !number(&r, &m.schema) || m.schema != 2u) return false;
+        } else if (!strcmp(key, "kind")) {
+            if (!mark(&seen, 2u) || !named(&r, "desktop-scene")) return false;
+        } else if (!strcmp(key, "id")) {
+            if (!mark(&seen, 4u) || !string(&r, m.id, sizeof(m.id)) || !prism_scene_valid_id(m.id)) return false;
+        } else if (!strcmp(key, "version")) {
+            if (!mark(&seen, 8u) || !number(&r, &m.version) || !m.version ||
+                m.version > INT32_MAX) return false;
+        } else if (!strcmp(key, "board")) {
+            if (!mark(&seen, 16u) || !named(&r, "fakepod-s31")) return false;
+        } else if (!strcmp(key, "width")) {
+            if (!mark(&seen, 32u) || !number(&r, &value) || value != PRISM_SCENE_WIDTH) return false;
+        } else if (!strcmp(key, "height")) {
+            if (!mark(&seen, 64u) || !number(&r, &value) || value != PRISM_SCENE_HEIGHT) return false;
+        } else if (!strcmp(key, "sky")) {
+            if (!mark(&seen, 128u) || !backgrounds(&r, &m)) return false;
+        } else if (!strcmp(key, "layers")) {
+            if (!mark(&seen, 256u) || !sprites(&r, &m)) return false;
+        } else if (!strcmp(key, "ui")) {
+            if (!mark(&seen, 512u) || !ui(&r, &m)) return false;
+        } else if (!strcmp(key, "timeline")) {
+            if (!mark(&seen, 2048u) || !timeline(&r, &m)) return false;
+        } else if (!strcmp(key, "weather_sky")) {
+            if (!mark(&seen, 4096u) || !weather_backgrounds(&r, &m)) return false;
+        } else if (!strcmp(key, "lighting")) {
+            if (!mark(&seen, 1024u) || !lighting(&r, &m)) return false;
+        } else return false;
+        if (take(&r, '}')) {
+            space(&r);
+            if ((seen & 895u) != 895u || r.p != r.end) return false;
+            if (seen & 2048u) {
+                if (seen & (128u | 1024u)) return false; /* one time contract */
+            } else {
+                if (!(seen & 128u)) return false;
+                static const uint32_t starts[] = {300u,480u,720u,1020u,1200u};
+                m.period_count = PRISM_SCENE_LEGACY_PERIODS;
+                memcpy(m.period_start, starts, sizeof(starts));
+                m.night_mask = 1u << PRISM_SCENE_NIGHT;
+            }
+            if (!budget(&m)) return false;
+            *out = m;
+            return true;
+        }
+    } while (take(&r, ','));
+    return false;
+}
+
+const char *prism_scene_background(const prism_scene_manifest_t *m,
+                                   unsigned period, prism_scene_weather_t weather)
+{
+    if (!m || !m->period_count || m->period_count > PRISM_SCENE_BACKGROUNDS ||
+        period >= m->period_count || weather < PRISM_WEATHER_UNKNOWN ||
+        weather > PRISM_WEATHER_FOG) return NULL;
+    if (weather == PRISM_WEATHER_RAIN || weather == PRISM_WEATHER_SNOW) {
+        unsigned i = weather == PRISM_WEATHER_RAIN ? 0u : 1u;
+        if ((m->night_mask & (1u << period)) && m->weather_sky[i+2u][0])
+            return m->weather_sky[i+2u];
+        if (m->weather_sky[i][0]) return m->weather_sky[i];
+    }
+    return m->backgrounds[period];
+}
+
+bool prism_scene_plan_selected(const prism_scene_manifest_t *m, unsigned minute,
+                               prism_scene_weather_t weather, bool playing,
+                               const uint32_t choices[PRISM_SCENE_ACTOR_SLOTS], prism_scene_plan_t *out)
+{
+    if (!m || !out || !choices || minute >= 1440u || m->sprite_count > PRISM_SCENE_MAX_SPRITES ||
+        weather < PRISM_WEATHER_UNKNOWN || weather > PRISM_WEATHER_FOG) return false;
+    for (unsigned i=0;i<PRISM_SCENE_ACTOR_SLOTS;++i)
+        if (choices[i]>m->actor_count[i] || (!!choices[i]!=!!m->actor_count[i])) return false;
+    prism_scene_plan_t p = {0};
+    if (!m->period_count || m->period_count > PRISM_SCENE_BACKGROUNDS) return false;
+    p.period = m->period_count - 1u;
+    for (unsigned i = 0; i < m->period_count; ++i) {
+        if (minute < m->period_start[i]) break;
+        p.period = i;
+    }
+    p.visible_bytes = PRISM_SCENE_BG_BYTES;
+    for (unsigned i = 0; i < m->sprite_count; ++i) {
+        const prism_scene_sprite_t *s = &m->sprites[i];
+        bool visible = layer_active(s, p.period, weather, playing) &&
+            (!s->slot || choices[s->slot-1u]==s->variant);
+        if (visible) {
+            p.sprite_mask |= 1u << i;
+            uint32_t resident = prism_scene_resident_bytes(s, 3u);
+            if (!resident || resident > PRISM_SCENE_LAYER_LIMIT - p.visible_bytes) return false;
+            p.visible_bytes += resident;
+        }
+    }
+    *out = p;
+    return true;
+}
+
+bool prism_scene_plan(const prism_scene_manifest_t *m, unsigned minute,
+                      prism_scene_weather_t weather, bool playing, prism_scene_plan_t *out)
+{
+    if (!m) return false;
+    uint32_t choices[PRISM_SCENE_ACTOR_SLOTS];
+    for (unsigned i=0;i<PRISM_SCENE_ACTOR_SLOTS;++i) choices[i]=m->actor_count[i]?1u:0u;
+    return prism_scene_plan_selected(m,minute,weather,playing,choices,out);
+}
+
+bool prism_scene_check_assets(const prism_scene_manifest_t *m,
+                              prism_scene_asset_check_t check, void *context)
+{
+    if (!m || !check || m->sprite_count > PRISM_SCENE_MAX_SPRITES) return false;
+    if (!m->period_count || m->period_count > PRISM_SCENE_BACKGROUNDS) return false;
+    for (unsigned i = 0; i < m->period_count; ++i) {
+        bool first = true;
+        for (unsigned j=0; j<i; ++j)
+            if (!strcmp(m->backgrounds[i], m->backgrounds[j])) { first = false; break; }
+        if (first && !check(context, m->backgrounds[i], PRISM_SCENE_BG_BYTES)) return false;
+    }
+    for (unsigned i = 0; i < 4u; ++i) {
+        const char *path = m->weather_sky[i];
+        if (!path[0]) continue;
+        bool first = true;
+        for (unsigned j = 0; j < m->period_count; ++j)
+            if (!strcmp(path, m->backgrounds[j])) { first = false; break; }
+        for (unsigned j = 0; j < i; ++j)
+            if (!strcmp(path, m->weather_sky[j])) { first = false; break; }
+        if (first && !check(context, path, PRISM_SCENE_BG_BYTES)) return false;
+    }
+    for (unsigned i = 0; i < m->sprite_count; ++i)
+        if (!check(context, m->sprites[i].path, m->sprites[i].bytes)) return false;
+    return true;
+}
+
+bool prism_scene_register(prism_scene_registry_t *r, const prism_scene_manifest_t *m)
+{
+    if (!r || !m || r->count >= PRISM_SCENE_REGISTRY_MAX) return false;
+    for (unsigned i = 0; i < r->count; ++i)
+        if (!strcmp(r->entries[i].id, m->id)) return false;
+    prism_scene_entry_t *e = &r->entries[r->count++];
+    memcpy(e->id, m->id, sizeof(e->id));
+    e->version = m->version;
+    return true;
+}
+
+
+bool prism_scene_desktop_cache_for(const prism_scene_manifest_t *m, uint32_t limit, uint32_t *out)
+{
+    if (!m || !out || m->sprite_count > PRISM_SCENE_MAX_SPRITES || m->schema != 2u ||
+        limit < PRISM_SCENE_BG_BYTES + PRISM_SCENE_SCRATCH_RESERVE ||
+        limit > PRISM_SCENE_LAYER_LIMIT) return false;
+    for (unsigned i = 0; i < m->sprite_count; ++i)
+        if (!m->sprites[i].bytes || m->sprites[i].bytes % 3u) return false;
+    return layer_peak(m, true, limit, out);
+}
+
+bool prism_scene_desktop_cache(const prism_scene_manifest_t *m, uint32_t *out)
+{
+    return prism_scene_desktop_cache_for(m, PRISM_SCENE_LAYER_DEFAULT, out);
+}
+
+bool prism_scene_layer_position(const prism_scene_sprite_t *s, uint32_t elapsed_ms,
+                                 uint32_t *x, uint32_t *y)
+{
+    if (!s || !x || !y || !s->width || !s->height ||
+        s->width > PRISM_SCENE_WIDTH || s->height > PRISM_SCENE_HEIGHT ||
+        s->x > PRISM_SCENE_WIDTH - s->width || s->y > PRISM_SCENE_HEIGHT - s->height)
+        return false;
+    uint32_t px = s->x, py = s->y;
+    if (s->motion != PRISM_MOTION_STILL) {
+        if (!s->cycle_ms || !s->travel) return false;
+        uint32_t room = s->motion == PRISM_MOTION_SWAY_X ? PRISM_SCENE_WIDTH - s->width - px :
+                        s->motion == PRISM_MOTION_SWAY_Y ? PRISM_SCENE_HEIGHT - s->height - py : 0;
+        if (s->travel > room) return false;
+        uint64_t phase = (uint64_t)(elapsed_ms % s->cycle_ms) * 2u;
+        if (phase > s->cycle_ms) phase = 2ull * s->cycle_ms - phase;
+        uint32_t delta = (uint32_t)(phase * s->travel / s->cycle_ms);
+        if (s->motion == PRISM_MOTION_SWAY_X) px += delta;
+        else py += delta;
+    }
+    *x = px; *y = py;
+    return true;
+}
+
+static int32_t interpolate(int32_t a, int32_t b, uint32_t t, uint32_t duration)
+{
+    return a + (int32_t)(((int64_t)b - a) * t / duration);
+}
+
+bool prism_scene_layer_pose(const prism_scene_sprite_t *s, uint32_t elapsed_ms,
+                            prism_scene_pose_t *out)
+{
+    if (!s || !out) return false;
+    if (s->motion != PRISM_MOTION_PATH) {
+        uint32_t x, y;
+        if (!prism_scene_layer_position(s, elapsed_ms, &x, &y)) return false;
+        *out = (prism_scene_pose_t){(int32_t)x, (int32_t)y, s->width, s->height, 255u};
+        return true;
+    }
+    /* All keys have already been validated by the manifest parser. */
+    if (s->key_count < 2u || s->key_count > PRISM_SCENE_MAX_KEYS ||
+        !s->keys[s->key_count-1u].ms) return false;
+    uint32_t t = elapsed_ms % s->keys[s->key_count-1u].ms;
+    unsigned i = 1;
+    while (i < s->key_count-1u && t >= s->keys[i].ms) ++i;
+    const prism_scene_key_t *a = &s->keys[i-1u], *b = &s->keys[i];
+    if (b->ms <= a->ms || t < a->ms) return false;
+    uint32_t dt = t - a->ms, duration = b->ms - a->ms;
+    uint32_t scale = (uint32_t)interpolate(a->scale, b->scale, dt, duration);
+    uint32_t w = scaled_extent(s->width, scale), h = scaled_extent(s->height, scale);
+    int32_t x = interpolate(a->x, b->x, dt, duration) - (int32_t)((w*s->anchor_x+500u)/1000u);
+    int32_t y = interpolate(a->y, b->y, dt, duration) - (int32_t)((h*s->anchor_y+500u)/1000u);
+    *out = (prism_scene_pose_t){x, y, w, h, (uint8_t)interpolate(a->opacity, b->opacity, dt, duration)};
+    return true;
+}
+
+bool prism_scene_expand_argb8888(uint8_t *buffer, size_t packed, size_t capacity)
+{
+    /* Walk backwards so source and destination overlap safely. The native
+     * desktop LVGL format is straight alpha 0xAARRGGBB, little endian. */
+    if (!buffer || !packed || packed % 3u || packed / 3u > capacity / 4u)
+        return false;
+    for (size_t n = packed / 3u; n > 0; --n) {
+        size_t i = n - 1u;
+        uint16_t rgb = (uint16_t)buffer[3u*i] | (uint16_t)(buffer[3u*i+1u] << 8);
+        uint8_t alpha = buffer[3u*i+2u];
+        unsigned r = (rgb >> 11) & 31u, g = (rgb >> 5) & 63u, b = rgb & 31u;
+        buffer[4u*i] = (uint8_t)((b << 3) | (b >> 2));
+        buffer[4u*i+1u] = (uint8_t)((g << 2) | (g >> 4));
+        buffer[4u*i+2u] = (uint8_t)((r << 3) | (r >> 2));
+        buffer[4u*i+3u] = alpha;
+    }
+    return true;
+}
+
+bool prism_scene_tint_argb8888(uint8_t *pixels, size_t bytes, uint32_t rgb, uint32_t strength)
+{
+    if (!pixels || !bytes || bytes%4u || rgb>0xffffffu || strength>255u) return false;
+    if (!strength) return true;
+    for (size_t i=0;i<bytes;i+=4u)
+        for (unsigned c=0;c<3u;++c)
+            pixels[i+c]=(uint8_t)(((uint32_t)pixels[i+c]*(255u-strength)+
+                         ((rgb>>(8u*c))&255u)*strength+127u)/255u);
+    return true;
+}
+
+bool prism_scene_restore_background(uint8_t *pixels, size_t bytes,
+                                    const uint8_t *bg, size_t bg_bytes,
+                                    const prism_scene_sprite_t *s)
+{
+    if (!pixels || !bg || !s || !s->occluder || s->frames!=1u ||
+        !s->width || !s->height || s->width>PRISM_SCENE_WIDTH || s->height>PRISM_SCENE_HEIGHT ||
+        s->x>PRISM_SCENE_WIDTH-s->width || s->y>PRISM_SCENE_HEIGHT-s->height ||
+        bytes!=(size_t)s->width*s->height*4u || bg_bytes!=PRISM_SCENE_BG_BYTES) return false;
+    for (uint32_t y=0;y<s->height;++y) for (uint32_t x=0;x<s->width;++x) {
+        size_t at=((size_t)(s->y+y)*PRISM_SCENE_WIDTH+s->x+x)*2u;
+        uint16_t rgb=(uint16_t)bg[at]|(uint16_t)(bg[at+1u]<<8);
+        uint8_t *p=pixels+((size_t)y*s->width+x)*4u;
+        unsigned r=(rgb>>11)&31u,g=(rgb>>5)&63u,b=rgb&31u;
+        p[0]=(uint8_t)((b<<3)|(b>>2));p[1]=(uint8_t)((g<<2)|(g>>4));p[2]=(uint8_t)((r<<3)|(r>>2));
+        /* Original alpha is the silhouette, not a uniformly darkened canvas. */
+    }
+    return true;
+}
+
+bool prism_scene_actor_request(prism_scene_actor_t *a, uint32_t variant, uint32_t count, uint32_t now)
+{
+    if (!a || !a->active || !variant || variant>count || count>PRISM_SCENE_ACTOR_VARIANTS ||
+        a->active>count || a->phase!=PRISM_ACTOR_IDLE || variant==a->active) return false;
+    a->target=variant;a->started=now;a->phase=PRISM_ACTOR_EXIT;
+    return true;
+}
+
+bool prism_scene_actor_tick(prism_scene_actor_t *a, uint32_t now, bool animate)
+{
+    if (!a || a->phase==PRISM_ACTOR_IDLE) return false;
+    if (!animate) {
+        bool changed=a->active!=a->target;
+        a->active=a->target;a->phase=PRISM_ACTOR_IDLE;a->started=now;
+        return changed;
+    }
+    if (now-a->started<PRISM_SCENE_ACTOR_TRANSITION_MS) return false;
+    a->started=now;
+    if (a->phase==PRISM_ACTOR_EXIT) {
+        a->active=a->target;a->phase=PRISM_ACTOR_ENTER;
+        return true; /* UI owner frees old variant before loading the new one. */
+    }
+    a->phase=PRISM_ACTOR_IDLE;return false;
+}
+
+uint8_t prism_scene_actor_opacity(const prism_scene_actor_t *a, uint32_t now)
+{
+    if (!a || a->phase==PRISM_ACTOR_IDLE) return 255u;
+    uint32_t t=now-a->started;
+    if (t>PRISM_SCENE_ACTOR_TRANSITION_MS) t=PRISM_SCENE_ACTOR_TRANSITION_MS;
+    unsigned v=t*255u/PRISM_SCENE_ACTOR_TRANSITION_MS;
+    return (uint8_t)(a->phase==PRISM_ACTOR_EXIT?255u-v:v);
+}
+
+unsigned prism_scene_frame_at(const prism_scene_sprite_t *s, uint32_t elapsed_ms)
+{
+    if (!s || s->frames <= 1u || s->frames > PRISM_SCENE_MAX_FRAMES ||
+        !s->fps || s->fps > PRISM_SCENE_MAX_FPS)
+        return 0;
+    return (unsigned)(((uint64_t)elapsed_ms * s->fps / 1000u) % s->frames);
+}
+
+bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
+                           unsigned index, prism_scene_particle_t *out)
+{
+    if (!out || index >= PRISM_SCENE_WEATHER_PARTICLES) return false;
+    unsigned step = elapsed_ms / 100u;
+    prism_scene_particle_t p;
+    if (weather == PRISM_WEATHER_RAIN) {
+        p.width = 2; p.height = (uint16_t)(9u + index % 6u);
+        p.x = (uint16_t)((index * 97u + step * 3u) % (460u - p.width));
+        p.y = (uint16_t)(145u + (index * 43u + step * 13u) % (260u - p.height));
+        p.opacity = (uint8_t)(100u + index % 5u * 12u);
+    } else if (weather == PRISM_WEATHER_SNOW) {
+        p.width = p.height = (uint16_t)(3u + index % 4u);
+        unsigned sway = (step + index * 7u) % 20u;
+        if (sway > 10u) sway = 20u - sway;
+        p.x = (uint16_t)((index * 97u + sway * 2u) % (460u - p.width));
+        p.y = (uint16_t)(145u + (index * 43u + step * 3u) % (260u - p.height));
+        p.opacity = (uint8_t)(155u + index % 5u * 15u);
+    } else return false;
+    *out = p;
+    return true;
+}
+
+
+

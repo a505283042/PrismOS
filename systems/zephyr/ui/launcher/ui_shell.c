@@ -15,10 +15,24 @@
 
 #define THEME_KV "prism.ui"
 #define THEME_KEY "theme"
-/* FLUX stays index zero and the default boot/recovery desktop. */
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+extern const aster_ui_theme_t prism_ui_theme_external_poc;
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+extern const aster_ui_theme_t prism_ui_theme_scene_engine;
+#endif
+#endif
+/* FLUX is permanent rescue. Fairy is last so unavailable assets never
+ * shift the indices of other registered routes. Probe stays retired. */
 static const aster_ui_theme_t *const themes[] = {
     &aster_ui_theme_flux,
-#if defined(PRISM_FAIRY_EXPERIMENT)
+#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#ifdef CONFIG_PRISM_STORYBOOK_POC
+    &prism_ui_theme_scene_engine,
+#else
+    &prism_ui_theme_external_poc,
+#endif
+#endif
+#ifdef PRISM_FAIRY_EXPERIMENT
     &aster_ui_theme_fairy,
 #endif
 };
@@ -158,8 +172,8 @@ static void restore_preference(void)
     if (!aster_service_kv_get(THEME_KV, THEME_KEY, id, sizeof(id), &bytes) &&
         bytes > 0 && bytes <= sizeof(id) && id[bytes - 1] == '\0' && strlen(id) + 1 == bytes) {
         if (!strcmp(id, "probe")) {
-            /* Retire the old persisted test theme without a visual switch. */
-            persist_theme();
+            /* Retire the old test preference; FLUX is already visible. */
+            if (present_theme()) persist_theme();
             return;
         }
         int index = find_theme(id);
@@ -271,12 +285,9 @@ int aster_ui_shell_init(void) { return themes[0]->init(); }
 void aster_ui_shell_show(void)
 {
     bool ok = active()->show();
-#if defined(PRISM_FAIRY_EXPERIMENT)
-    if (!ok && active() == &aster_ui_theme_fairy)
+    /* Every non-rescue adapter must report direct remount failure. */
+    if (!ok && active() != themes[0])
         aster_ui_shell_theme_report_mount_failure();
-#else
-    (void)ok;
-#endif
 }
 void aster_ui_shell_request_show(void) { atomic_store(&show_requested, true); }
 void aster_ui_shell_show_page(int page) { atomic_store(&page_requested, page ? 1 : 0); }
@@ -357,3 +368,4 @@ void aster_launcher_art_stats(uint32_t *bakes, uint32_t *hits, uint32_t *cached_
 {
     aster_ui_shell_art_stats(bakes, hits, cached_bytes);
 }
+
