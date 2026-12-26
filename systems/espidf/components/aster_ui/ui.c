@@ -737,12 +737,14 @@ static void fairy_stats_poll(void)
            (unsigned long)d.live, (unsigned long)d.bytes, (unsigned long)d.peak,
            (unsigned long)d.allocs, (unsigned long)d.frees, (unsigned long)d.mounts,
            (unsigned long)d.unmounts, (unsigned long)d.errors);
-    printf("FAIRY STREAM reads=%lu read_bytes=%lu max_read=%lu cancels=%lu pack_live=%lu pack_opens=%lu pack_closes=%lu pack_seeks=%lu pack_seek_us=%llu pack_seek_max_us=%lu anim_queued=%lu anim_hits=%lu anim_late=%lu\n",
+    printf("FAIRY STREAM reads=%lu read_bytes=%lu max_read=%lu cancels=%lu pack_live=%lu pack_opens=%lu pack_closes=%lu pack_seeks=%lu pack_seek_us=%llu pack_seek_max_us=%lu anim_queued=%lu anim_hits=%lu anim_late=%lu pack_skips=%lu pack_cursor_invalidations=%lu pack_sequential=%u pack_chunk_bytes=%lu\n",
            (unsigned long)d.reads, (unsigned long)d.read_bytes, (unsigned long)d.max_read,
            (unsigned long)d.cancels, (unsigned long)d.pack_live, (unsigned long)d.pack_opens,
            (unsigned long)d.pack_closes, (unsigned long)d.pack_seek.count,
            (unsigned long long)d.pack_seek.total_us, (unsigned long)d.pack_seek.max_us,
-           (unsigned long)d.prefetch_queued, (unsigned long)d.prefetch_hits, (unsigned long)d.prefetch_late);
+           (unsigned long)d.prefetch_queued, (unsigned long)d.prefetch_hits, (unsigned long)d.prefetch_late,
+           (unsigned long)d.pack_skips, (unsigned long)d.pack_cursor_invalidations,
+           (unsigned)d.pack_sequential, (unsigned long)d.pack_chunk_bytes);
     for (unsigned k=0; k<PRISM_ACTORS; k++)
         printf("FAIRY ACTOR slot=%u presented=%lu state=%d frame=%d shown_state=%d shown_frame=%d paused=%u\n",
                k, (unsigned long)d.presented[k], d.state[k], d.frame[k], d.shown_state[k],

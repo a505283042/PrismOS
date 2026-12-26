@@ -119,6 +119,36 @@ class Baseline(unittest.TestCase):
         self.assertEqual(report(first+packed(3000000,30,legacy=1))["result"],"REVIEW")
         self.assertEqual(report(first+records(3000000,30,schema=2))["result"],"REVIEW")
 
+    def test_sequential_pack_gate_and_chunk(self):
+        args=argparse.Namespace(label="sequential",expect_theme="fairy",expect_rate=None,
+                                require_pack=True,require_sequential_pack=True,expect_frame_chunk_kib=16)
+        def packed(t,frames,seeks,skips,mode=1,chunk=16384,skip_fields=False):
+            lines=records(t,frames,schema=2)
+            for i,line in enumerate(lines):
+                if line.startswith("FAIRY STREAM "):
+                    lines[i]=line.replace("max_read=32768","max_read=16384")+f" pack_live=2 pack_opens=2 pack_closes=0 pack_seeks={seeks} pack_seek_us={seeks*40} pack_seek_max_us=50"
+                    if not skip_fields:
+                        lines[i]+=f" pack_skips={skips} pack_cursor_invalidations=0 pack_sequential={mode} pack_chunk_bytes={chunk}"
+                if any(line.startswith("FAIRY LATENCY phase="+p+" ") for p in ("open",)+baseline.OPEN_PHASES):
+                    phase=line.split()[2].split("=")[1]
+                    lines[i]=f"FAIRY LATENCY phase={phase} count=0 total_us=0 max_us=0"
+            return lines
+        def report(seq):
+            p=baseline.Parser()
+            samples=[s for l in seq if (s:=p.feed(l)) is not None]
+            return baseline.summarize(samples,p.invalid,args)
+        first=packed(1000000,10,2,8)
+        # A long contiguous clip can need zero physical seeks during capture.
+        good=report(first+packed(3000000,30,2,28))
+        self.assertEqual(good["result"],"CAPTURED")
+        self.assertEqual(good["pack_breakdown"]["seeks"],0)
+        self.assertEqual(good["pack_breakdown"]["seek_avoided_percent"],100)
+        self.assertEqual(good["pack_breakdown"]["position_requests"],20)
+        self.assertEqual(report(first+packed(3000000,30,22,8))["result"],"REVIEW")
+        self.assertEqual(report(first+packed(3000000,30,3,27,mode=0))["result"],"REVIEW")
+        self.assertEqual(report(first+packed(3000000,30,3,27,chunk=8192))["result"],"REVIEW")
+        self.assertEqual(report(first+packed(3000000,30,3,27,skip_fields=True))["result"],"REVIEW")
+
     def test_audio_session_progress(self):
         def snapshot(t,frames,media_frame,session=1,seek=0):
             lines=records(t,frames,schema=2)

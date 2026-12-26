@@ -26,6 +26,7 @@ PREFETCH_FIELDS = ("generation","read_count","read_us","read_max_us")
 ANIM_FIELDS = ("anim_queued", "anim_hits", "anim_late")
 PHASES = ("mount", "background", "open", "read_lock", "read_io", "close")
 PACK_FIELDS = ("pack_live", "pack_opens", "pack_closes", "pack_seeks", "pack_seek_us", "pack_seek_max_us")
+PACK_CURSOR_FIELDS = ("pack_skips", "pack_cursor_invalidations", "pack_sequential", "pack_chunk_bytes")
 OPEN_PHASES = ("open_lock", "open_stat", "open_check", "open_io", "open_unlock")
 SCHEMA_PHASES = {1: PHASES, 2: PHASES + OPEN_PHASES}
 
@@ -112,6 +113,22 @@ def summarize(samples, invalid, args):
     pack = bool(samples) and all(all(type(s["STREAM"].get(k)) is int for k in PACK_FIELDS) for s in samples)
     if getattr(args,"require_pack",False) and not pack:
         findings.append("PRAP diagnostics required")
+    cursor = pack and all(all(type(s["STREAM"].get(k)) is int for k in PACK_CURSOR_FIELDS) for s in samples)
+    require_sequential = getattr(args,"require_sequential_pack",False)
+    expected_chunk = getattr(args,"expect_frame_chunk_kib",None)
+    if (require_sequential or expected_chunk is not None) and not cursor:
+        findings.append("PRAP cursor diagnostics required")
+    if cursor:
+        modes={s["STREAM"]["pack_sequential"] for s in samples}
+        chunks={s["STREAM"]["pack_chunk_bytes"] for s in samples}
+        if len(modes)!=1 or not modes.issubset({0,1}) or len(chunks)!=1 or not chunks.issubset({8192,16384,32768}):
+            findings.append("PRAP cursor mode or chunk changed/invalid")
+        if require_sequential and modes!={1}:
+            findings.append("expected sequential PRAP mode")
+        if expected_chunk is not None and chunks!={expected_chunk*1024}:
+            findings.append("expected animation chunk size not observed")
+        if any(s["STREAM"]["max_read"]>s["STREAM"]["pack_chunk_bytes"] for s in samples):
+            findings.append("animation read exceeded chunk bound")
     if len(schemas)>1:
         findings.append("snapshot schema changed; do not compare mixed firmware")
     if getattr(args,"require_split",False) and not split:
@@ -127,7 +144,7 @@ def summarize(samples, invalid, args):
                 findings.append(prefix+"pack handle accounting mismatch")
             if not th["ready"] and stream["pack_live"]:
                 findings.append(prefix+"unmounted Fairy still holds pack handles")
-            if getattr(args,"require_pack",False) and stream["pack_live"]!=2:
+            if (getattr(args,"require_pack",False) or require_sequential) and stream["pack_live"]!=2:
                 findings.append(prefix+"expected two mounted animation packs")
         if bm["live"] != bm["owner_bytes"]:
             findings.append(prefix + "bitmap accounting mismatch")
@@ -227,9 +244,20 @@ def summarize(samples, invalid, args):
                         "seeks":seeks,"seek_us":us,"seek_avg_us":us/seeks if seeks and us>=0 else None}
         if us<0 or (not seeks and us):
             findings.append("pack seek counter reset or inconsistent")
-        if getattr(args,"require_pack",False) and (not seeks or pack_breakdown["opens"] or pack_breakdown["closes"] or
+        skips=delta32(a["pack_skips"],b["pack_skips"]) if cursor else 0
+        if cursor:
+            requests=seeks+skips
+            pack_breakdown.update(skips=skips,position_requests=requests,
+                seek_avoided_percent=100*skips/requests if requests else None,
+                cursor_invalidations=delta32(a["pack_cursor_invalidations"],b["pack_cursor_invalidations"]),
+                sequential=b["pack_sequential"],chunk_bytes=b["pack_chunk_bytes"])
+            if not b["pack_sequential"] and skips:
+                findings.append("PRAP skips observed while sequential mode disabled")
+        if (getattr(args,"require_pack",False) or require_sequential) and (not (seeks+skips) or pack_breakdown["opens"] or pack_breakdown["closes"] or
             not breakdown or breakdown["attempts"]):
-            findings.append("packed steady-state requires seeks without file opens/closes or legacy preparations")
+            findings.append("packed steady-state requires positioning without file opens/closes or legacy preparations")
+        if require_sequential and not skips:
+            findings.append("no redundant PRAP seeks skipped")
     animation_prefetch = None
     if len(samples)>=2 and all(all(type(s["STREAM"].get(k)) is int for k in ANIM_FIELDS) for s in samples):
         first,last=samples[0]["STREAM"],samples[-1]["STREAM"]
@@ -345,6 +373,8 @@ def main():
     expected.add_argument("--expect-rate",type=int)
     expected.add_argument("--expect-idle",action="store_true")
     p.add_argument("--require-pack",action="store_true",help="Require two persistent PRAP handles and no legacy frame opens")
+    p.add_argument("--require-sequential-pack",action="store_true",help="Require sequential PRAP mode and at least one avoided seek")
+    p.add_argument("--expect-frame-chunk-kib",type=int,choices=(8,16,32),help="Verify configured maximum animation frame read size")
     p.add_argument("--require-anim-prefetch",action="store_true",help="Require queued async actor requests and on-time presents in the interval")
     p.add_argument("--require-split",action="store_true",help="Require schema 2 and consistent open-phase data")
     p.add_argument("--expect-prefetch",action="store_true",help="Require active non-EOF compressed audio prefetch in every sample")

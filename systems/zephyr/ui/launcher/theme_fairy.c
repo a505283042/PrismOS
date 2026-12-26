@@ -17,6 +17,7 @@
 #include "prism_scene_view.h"
 #include "prism_fairy_diag.h"
 #include "prism_animation_pack.h"
+#include "prism_pack_cursor.h"
 #include <errno.h>
 #include <aster/icon.h>
 #include <src/misc/cache/instance/lv_image_cache.h>
@@ -27,7 +28,13 @@
 #endif
 
 #define FAIRY_ROOT "/SD:/prism/themes/fairy/"
-#define FRAME_CHUNK (32u*1024u)
+#ifndef PRISM_FAIRY_FRAME_CHUNK_KIB
+#define PRISM_FAIRY_FRAME_CHUNK_KIB 32
+#endif
+#if PRISM_FAIRY_FRAME_CHUNK_KIB != 8 && PRISM_FAIRY_FRAME_CHUNK_KIB != 16 && PRISM_FAIRY_FRAME_CHUNK_KIB != 32
+#error "Fairy frame chunk must be 8, 16 or 32 KiB"
+#endif
+#define FRAME_CHUNK (PRISM_FAIRY_FRAME_CHUNK_KIB*1024u)
 typedef struct {
     prism_actor_t clock;
     prism_bitmap_t buf[2];
@@ -35,6 +42,7 @@ typedef struct {
     unsigned front;
     aster_os_file_t pack;
     prism_pack_index_t pack_index;
+    prism_pack_cursor_t pack_cursor;
     bool packed;
     int shown_state,shown_frame;
 } fairy_slot_t;
@@ -84,7 +92,10 @@ void prism_fairy_diag(prism_fairy_diag_t *out){
     *out=counters;
     prism_bitmap_stats_t b=prism_bitmap_stats();
     out->ready=ready;out->night=ready&&night;out->playing=ready&&playing;
-    out->pack_live=0;
+    out->pack_live=0;out->pack_chunk_bytes=FRAME_CHUNK;
+#ifdef PRISM_FAIRY_SEQUENTIAL_READ
+    out->pack_sequential=1;
+#endif
     for(unsigned k=0;k<PRISM_ACTORS;k++)if(slots[k].packed)out->pack_live++;
 #ifdef PRISM_FAIRY_ASYNC_PREFETCH
     out->pending=false;
@@ -132,6 +143,7 @@ static bool open_pack(unsigned k){
     const prism_layer_t *l=prism_layout_actor(&layout,k);
     char path[PRISM_RESOURCE_PATH_MAX];uint8_t header[PRISM_PACK_HEADER];
     if(!l)return false;
+    (void)prism_pack_cursor_invalidate(&s->pack_cursor);
     int n=snprintf(path,sizeof(path),FAIRY_ROOT "%s.prap",l->day);
     if(n<0||(size_t)n>=sizeof(path))return false;
     aster_os_entry_t st={0};
@@ -144,6 +156,7 @@ static bool open_pack(unsigned k){
         s->packed=true;counters.pack_opens++;
         int got=aster_os_file_read(&s->pack,header,sizeof(header));
         ok=got==(int)sizeof(header)&&prism_pack_parse(&s->pack_index,header,sizeof(header),st.size,&scene.actors[k],k);
+        if(ok)prism_pack_cursor_position(&s->pack_cursor,PRISM_PACK_HEADER);
     }
     aster_service_files_unlock();
     return ok;
@@ -154,17 +167,35 @@ static void close_pack(fairy_slot_t *s){
     int r=aster_os_file_close(&s->pack);
     aster_service_files_unlock();
     s->packed=false;counters.pack_closes++;
+    (void)prism_pack_cursor_invalidate(&s->pack_cursor);
     if(r)counters.errors++;
 }
+/* Mount/teardown own the file outside worker lifetime; during steady
+ * state the worker (or cooperative UI path) is its sole cursor owner. */
+static void invalidate_pack(fairy_slot_t *s,prism_fairy_diag_t *diag){
+    if(prism_pack_cursor_invalidate(&s->pack_cursor))diag->pack_cursor_invalidations++;
+}
 static bool seek_pack_counted(fairy_slot_t *s,uint32_t offset,prism_fairy_diag_t *diag){
+#ifdef PRISM_FAIRY_SEQUENTIAL_READ
+    if(prism_pack_cursor_matches(&s->pack_cursor,offset)){
+        diag->pack_skips++;
+        return true;
+    }
+#endif
     uint32_t begin=aster_os_cycle_us();
     aster_service_files_lock();
     int r=aster_os_file_seek(&s->pack,offset,ASTER_OS_SEEK_SET);
     aster_service_files_unlock();
     prism_fairy_latency_record(&diag->pack_seek,begin,aster_os_cycle_us());
+    if(r)invalidate_pack(s,diag);
+    else prism_pack_cursor_position(&s->pack_cursor,offset);
     return !r;
 }
 static bool seek_pack(fairy_slot_t *s,uint32_t offset){return seek_pack_counted(s,offset,&counters);}
+static void pack_read_result(fairy_slot_t *s,size_t n,int got,prism_fairy_diag_t *diag){
+    if(prism_pack_cursor_read_result(&s->pack_cursor,n,got,s->pack_index.size))
+        diag->pack_cursor_invalidations++;
+}
 static bool initial_pack_frame(fairy_slot_t *s,prism_bitmap_t *buf,const prism_clip_t *c){
     uint32_t offset,size;
     if(!prism_pack_frame(&s->pack_index,s->clock.state,s->clock.frame,&offset,&size)||
@@ -175,6 +206,7 @@ static bool initial_pack_frame(fairy_slot_t *s,prism_bitmap_t *buf,const prism_c
         aster_service_files_lock();
         int got=aster_os_file_read(&s->pack,buf->pixels+done,n);
         aster_service_files_unlock();
+        pack_read_result(s,n,got,&counters);
         if(got<=0||(size_t)got>n)return false;
         done+=(size_t)got;
     }
@@ -202,7 +234,11 @@ static int close_frame_file(void){
     return r;
 }
 static void cancel_frame(void){
-    if(pending.open){counters.cancels++;(void)close_frame_file();}
+    if(pending.open){
+        counters.cancels++;
+        if(pending.packed)invalidate_pack(&slots[pending.slot],&counters);
+        (void)close_frame_file();
+    }
     memset(&pending,0,sizeof(pending));
 }
 static bool start_frame(unsigned k){
@@ -262,6 +298,7 @@ static bool pump_frame(void){
     aster_service_files_unlock();
     prism_fairy_latency_record(&counters.read_lock,lock_begin,io_begin);
     prism_fairy_latency_record(&counters.read_io,io_begin,io_end);
+    if(pending.packed)pack_read_result(s,n,got,&counters);
     if(got<=0||(size_t)got>n){cancel_frame();return false;}
     counters.reads++;counters.read_bytes+=(uint32_t)got;
     if((uint32_t)got>counters.max_read)counters.max_read=(uint32_t)got;
@@ -312,6 +349,7 @@ static bool read_preload(unsigned k,fairy_prefetch_t *j){
         aster_service_files_unlock();
         prism_fairy_latency_record(&d->read_lock,lock_begin,io_begin);
         prism_fairy_latency_record(&d->read_io,io_begin,io_end);
+        if(s->packed)pack_read_result(s,n,got,d);
         if(got<=0||(size_t)got>n)break;
         done+=(size_t)got;d->reads++;d->read_bytes+=(uint32_t)got;
         if((uint32_t)got>d->max_read)d->max_read=(uint32_t)got;
@@ -324,7 +362,11 @@ static bool read_preload(unsigned k,fairy_prefetch_t *j){
         aster_service_files_lock();closed=aster_os_file_close(&file);aster_service_files_unlock();
         prism_fairy_latency_record(&d->close,begin,aster_os_cycle_us());
     }
-    return !closed&&done==j->size&&!prism_frame_cancelled(&j->mailbox);
+    bool cancelled=prism_frame_cancelled(&j->mailbox);
+    /* A completed read remains physically positioned even if the UI discards
+     * it after publication. Cancelled partial reads explicitly invalidate. */
+    if(s->packed&&cancelled&&done<j->size)invalidate_pack(s,d);
+    return !closed&&done==j->size&&!cancelled;
 }
 static void preload_main(void *unused){
     (void)unused;
@@ -347,6 +389,8 @@ static void merge_latency(prism_fairy_latency_t *to,const prism_fairy_latency_t 
 static void retire_preload(fairy_prefetch_t *j){
     const prism_fairy_diag_t *d=&j->io;
     counters.reads+=d->reads;counters.read_bytes+=d->read_bytes;
+    counters.pack_skips+=d->pack_skips;
+    counters.pack_cursor_invalidations+=d->pack_cursor_invalidations;
     if(d->max_read>counters.max_read)counters.max_read=d->max_read;
 #define MERGE_LATENCY(field) merge_latency(&counters.field,&d->field)
     MERGE_LATENCY(pack_seek);MERGE_LATENCY(open);MERGE_LATENCY(open_lock);
