@@ -6,9 +6,9 @@
 int main(int argc,char **argv){
     assert(argc==2);uint8_t b[PRISM_SCENE_SIZE];FILE *f=fopen(argv[1],"rb");assert(f);
     assert(fread(b,1,sizeof(b),f)==sizeof(b));assert(fgetc(f)==EOF);fclose(f);
-    prism_scene_t scene;assert(prism_scene_parse(&scene,b,sizeof(b)));assert(!prism_scene_parse(&scene,b,sizeof(b)-1));
-    uint8_t save=b[20],save_hi=b[21];b[20]=0;b[21]=0;assert(!prism_scene_parse(&scene,b,sizeof(b)));b[20]=save;b[21]=save_hi;
-    assert(prism_scene_parse(&scene,b,sizeof(b)));
+    prism_scene_t scene;assert(prism_prac_parse(&scene,b,sizeof(b)));assert(!prism_prac_parse(&scene,b,sizeof(b)-1));
+    uint8_t save=b[20],save_hi=b[21];b[20]=0;b[21]=0;assert(!prism_prac_parse(&scene,b,sizeof(b)));b[20]=save;b[21]=save_hi;
+    assert(prism_prac_parse(&scene,b,sizeof(b)));
     prism_actor_t a,p;prism_actor_init(&a,&scene.actors[0],0);prism_actor_init(&p,&scene.actors[1],0);
     assert(a.def->fps==10&&p.def->fps==8);assert(prism_actor_tick(&a,100));assert(!prism_actor_tick(&p,100));assert(prism_actor_tick(&p,125));
     assert(prism_actor_select(&a,PR_SLEEP,1000));assert(a.def->clips[PR_SLEEP].count==21);

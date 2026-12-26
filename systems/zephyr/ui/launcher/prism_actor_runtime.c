@@ -3,7 +3,7 @@
 #include <string.h>
 static uint16_t u16(const uint8_t *p){return (uint16_t)(p[0]|((uint16_t)p[1]<<8));}
 static int16_t i16(const uint8_t *p){uint16_t v=u16(p);return (int16_t)(v<=32767?v:(int32_t)v-65536);}
-bool prism_scene_parse(prism_scene_t *out,const uint8_t *p,size_t n){
+bool prism_prac_parse(prism_scene_t *out,const uint8_t *p,size_t n){
     if(!out||!p||n!=PRISM_SCENE_SIZE||memcmp(p,"PRAC",4)||u16(p+4)!=1||u16(p+6)!=460||u16(p+8)!=460||p[10]!=2||p[11]!=5)return false;
     prism_scene_t s={0};
     for(unsigned k=0;k<PRISM_ACTORS;k++){

@@ -31,7 +31,7 @@ typedef struct {
 } prism_layout_t;
 
 /* Invalid data never modifies out. Record order is back to front. */
-bool prism_layout_parse(prism_layout_t *out,const uint8_t *data,size_t size);
+bool prism_prsc_parse(prism_layout_t *out,const uint8_t *data,size_t size);
 void prism_layout_default(prism_layout_t *out,const prism_scene_t *scene);
 bool prism_layer_visible(const prism_layer_t *layer,bool night);
 const char *prism_layer_asset(const prism_layer_t *layer,bool night);

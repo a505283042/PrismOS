@@ -11,7 +11,7 @@ static unsigned off(unsigned i){return PRISM_LAYOUT_HEADER+i*PRISM_LAYOUT_RECORD
 static void reset(void){memcpy(raw,original,n);}
 static void bad(prism_layout_t *layout){
     prism_layout_t before=*layout;
-    assert(!prism_layout_parse(layout,raw,n));
+    assert(!prism_prsc_parse(layout,raw,n));
     assert(!memcmp(layout,&before,sizeof(*layout)));
     reset();
 }
@@ -19,7 +19,7 @@ int main(int argc,char **argv){
     assert(argc==2);
     FILE *f=fopen(argv[1],"rb");assert(f);n=fread(raw,1,sizeof(raw),f);assert(fgetc(f)==EOF);fclose(f);
     memcpy(original,raw,n);
-    prism_layout_t v;assert(prism_layout_parse(&v,raw,n));
+    prism_layout_t v;assert(prism_prsc_parse(&v,raw,n));
     assert(v.count==5&&v.overlay_bytes==48*32*3);
     assert(v.layers[0].kind==PR_LAYER_BACKGROUND);
     assert(!strcmp(prism_layer_asset(&v.layers[0],false),"sky.asti"));
@@ -29,7 +29,7 @@ int main(int argc,char **argv){
     assert(!strcmp(prism_layout_actor(&v,1)->day,"a1"));
     assert(!prism_layer_visible(&v.layers[4],false)&&prism_layer_visible(&v.layers[4],true));
     assert(!strcmp(prism_layer_asset(&v.layers[4],true),"light.asti"));
-    assert(!prism_layout_parse(&v,raw,n-1));
+    assert(!prism_prsc_parse(&v,raw,n-1));
     raw[4]=2;bad(&v);
     raw[11]=1;bad(&v);
     raw[off(0)]=PR_LAYER_IMAGE;bad(&v);

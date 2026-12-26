@@ -35,7 +35,7 @@ static bool rect(const prism_layer_t *l){
     return l->w&&l->h&&l->w<=PRISM_SCREEN&&l->h<=PRISM_SCREEN&&
         l->x<PRISM_SCREEN&&l->y<PRISM_SCREEN&&(int)l->x+l->w>0&&(int)l->y+l->h>0;
 }
-bool prism_layout_parse(prism_layout_t *out,const uint8_t *p,size_t n){
+bool prism_prsc_parse(prism_layout_t *out,const uint8_t *p,size_t n){
     if(!out||!p||n<PRISM_LAYOUT_HEADER||n>PRISM_LAYOUT_MAX||
        memcmp(p,"PRSC",4)||u16(p+4)!=1||u16(p+6)!=PRISM_SCREEN||u16(p+8)!=PRISM_SCREEN||
        p[10]<3||p[10]>PRISM_LAYER_MAX||p[11]||u32(p+12)||

@@ -77,13 +77,13 @@ static int read_blob(const char *path,void *buf,size_t capacity,size_t *actual,c
 bool prism_scene_read_cancel(const char *root,prism_scene_t *scene,prism_layout_t *layout,const atomic_bool *cancel){
     char path[PRISM_RESOURCE_PATH_MAX];uint8_t raw[PRISM_LAYOUT_MAX];size_t n=0;
     if(!prism_scene_path(path,sizeof(path),root,"scene.prac")||
-       read_blob(path,raw,PRISM_SCENE_SIZE,&n,cancel)||!prism_scene_parse(scene,raw,n)){
+       read_blob(path,raw,PRISM_SCENE_SIZE,&n,cancel)||!prism_prac_parse(scene,raw,n)){
         aster_service_logf(2,"scene: invalid scene.prac");return false;
     }
     if(!prism_scene_path(path,sizeof(path),root,"scene.prsc"))return false;
     int status=read_blob(path,raw,sizeof(raw),&n,cancel);
     if(status==-ENOENT){prism_layout_default(layout,scene);return true;}
-    if(status||!prism_layout_parse(layout,raw,n)){
+    if(status||!prism_prsc_parse(layout,raw,n)){
         aster_service_logf(2,"scene: invalid scene.prsc");return false;
     }
     return true;

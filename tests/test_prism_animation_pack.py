@@ -32,7 +32,7 @@ int main(int argc,char **argv){
     assert(argc==3);
     uint8_t scene_raw[128],header[PRISM_PACK_HEADER];prism_scene_t scene;
     FILE *f=fopen(argv[1],"rb");assert(f && fread(scene_raw,1,128,f)==128);fclose(f);
-    assert(prism_scene_parse(&scene,scene_raw,128));
+    assert(prism_prac_parse(&scene,scene_raw,128));
     f=fopen(argv[2],"rb");assert(f && fread(header,1,sizeof(header),f)==sizeof(header));
     assert(!fseek(f,0,SEEK_END));long size=ftell(f);fclose(f);
     prism_pack_index_t v;uint32_t off,n;
