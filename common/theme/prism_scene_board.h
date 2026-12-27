@@ -8,10 +8,15 @@
  * allocation; zero weight exports a clip but excludes autonomous playback. */
 #define PRISM_ACTION_MAX 32u
 #define PRISM_ACTION_HEADER 16u
-#define PRISM_ACTION_RECORD 20u
+#define PRISM_ACTION_RECORD_V1 20u
+#define PRISM_ACTION_RECORD 26u
 #define PRISM_ACTION_FILE_MAX (PRISM_ACTION_HEADER+PRISM_ACTION_MAX*PRISM_ACTION_RECORD)
 enum { PRISM_ACTION_RESPOND=1, PRISM_ACTION_SIGNAL=2 };
-typedef struct { uint16_t x,y,w,h,frames,fps,weight,repeats,cooldown,flags; } prism_action_clip_t;
+enum { PRISM_EV_IDLE=1, PRISM_EV_PEER=2, PRISM_EV_TAP=4,
+       PRISM_EV_PLAY=8, PRISM_EV_STOP=16, PRISM_EV_DAWN=32, PRISM_EV_NIGHT=64,
+       PRISM_EV_ALL=127 };
+enum { PRISM_COND_DAY=1, PRISM_COND_NIGHT=2, PRISM_COND_IDLE=4, PRISM_COND_PLAYING=8 };
+typedef struct { uint16_t x,y,w,h,frames,fps,weight,repeats,cooldown,flags,events,conditions,priority; } prism_action_clip_t;
 typedef struct {
     uint16_t slot,id,count,interval,chance;
     prism_action_clip_t clips[PRISM_ACTION_MAX];
@@ -19,13 +24,16 @@ typedef struct {
 typedef struct {
     uint32_t rng,wait_ms,elapsed_ms,last_ms,cooldown[PRISM_ACTION_MAX];
     unsigned active;
-    bool initialized,peer_pending;
+    bool initialized;
 } prism_action_state_t;
 bool prism_action_parse(const uint8_t *,size_t,unsigned,unsigned,prism_action_catalog_t *);
 bool prism_action_sprite(const prism_action_catalog_t *,unsigned,prism_scene_sprite_t *);
 void prism_action_reset(prism_action_state_t *,uint32_t);
 unsigned prism_action_tick(prism_action_state_t *,const prism_action_catalog_t *,
     uint32_t now,bool idle,bool permitted,bool peer,bool *signal);
+
+unsigned prism_behavior_tick(prism_action_state_t *,const prism_action_catalog_t *,
+    uint32_t now,bool night,bool playing,bool permitted,unsigned events,bool *signal);
 
 /* PAL runtime normal-pressure playback cadence. Keep static clips static;
  * old on-disk packs remain compatible without re-export. */

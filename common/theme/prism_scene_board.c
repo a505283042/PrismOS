@@ -114,7 +114,7 @@ static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_wea
         while(i<begin+3 && !(plan.sprite_mask&(1u<<i)))i++;
         if(i==begin+3)return -1;
         const prism_scene_sprite_t *a=&m->sprites[i];uint32_t t=elapsed;
-        if(i==begin && s->action_id[k]){a=&s->action_sprite[k];t=s->action_elapsed[k];}
+        if(s->action_id[k]){a=&s->action_sprite[k];t=s->action_elapsed[k];}
         if(a->lit || a->occluder || a->motion!=PRISM_MOTION_STILL)return -1;
         uint32_t frame=prism_scene_frame_at(a,t);
         prism_board_surface_t *front=&s->surfaces[k+1][s->shown[k+1]];
@@ -171,7 +171,7 @@ int prism_board_scene_render(prism_board_scene_t *s,unsigned bank,unsigned minut
     for (unsigned i=0;i<m->sprite_count;i++) {
         const prism_scene_sprite_t *a=&m->sprites[i];
         uint32_t actor_elapsed=elapsed;
-        if (i<6 && i%3==0 && s->action_id[i/3]) {
+        if (i<6 && (plan.sprite_mask & (1u<<i)) && s->action_id[i/3]) {
             a=&s->action_sprite[i/3]; actor_elapsed=s->action_elapsed[i/3];
         }
         prism_board_scene_cache_t *c=&s->cache[i];
@@ -366,28 +366,35 @@ int prism_board_scene_replace_actor(prism_board_scene_t *s,prism_scene_manifest_
  * record before exposing it; missing/malformed sidecars leave basic states. */
 bool prism_action_parse(const uint8_t *data,size_t n,unsigned slot,unsigned id,prism_action_catalog_t *out)
 {
-    if (!data || !out || n<PRISM_ACTION_HEADER || memcmp(data,"PAD1",4) ||
-        read16(data+4)!=1 || read16(data+6)!=slot || read16(data+8)!=id ||
+    if (!data || !out || n<PRISM_ACTION_HEADER ||
+        read16(data+6)!=slot || read16(data+8)!=id ||
         slot<1 || slot>2 || !id || id>PRISM_BOARD_LIBRARY_MAX) return false;
+    bool v2=!memcmp(data,"PAD2",4) && read16(data+4)==2;
+    if (!v2 && (memcmp(data,"PAD1",4) || read16(data+4)!=1)) return false;
+    unsigned record=v2?PRISM_ACTION_RECORD:PRISM_ACTION_RECORD_V1;
     unsigned count=read16(data+10),interval=read16(data+12),chance=read16(data+14);
-    if (!count || count>PRISM_ACTION_MAX || n!=PRISM_ACTION_HEADER+count*PRISM_ACTION_RECORD ||
+    if (!count || count>PRISM_ACTION_MAX || n!=PRISM_ACTION_HEADER+count*record ||
         interval<1 || interval>120 || chance>100) return false;
     for (unsigned i=0;i<count;i++) {
-        const uint8_t *p=data+PRISM_ACTION_HEADER+i*PRISM_ACTION_RECORD;
+        const uint8_t *p=data+PRISM_ACTION_HEADER+i*record;
         unsigned x=read16(p),y=read16(p+2),w=read16(p+4),h=read16(p+6);
         unsigned frames=read16(p+8),fps=read16(p+10);
         if (!w || !h || w>256 || h>256 || x>460-w || y>460-h ||
             !frames || frames>PRISM_SCENE_MAX_FRAMES || !fps || fps>PRISM_SCENE_MAX_FPS ||
             read16(p+12)>100 || !read16(p+14) || read16(p+14)>5 ||
             read16(p+16)>600 || read16(p+18)>3) return false;
+        if (v2 && (read16(p+20)>PRISM_EV_ALL || read16(p+22)>15 ||
+            !(read16(p+22)&3) || !(read16(p+22)&12) || read16(p+24)>15)) return false;
     }
     memset(out,0,sizeof(*out));out->slot=slot;out->id=id;out->count=count;
     out->interval=interval;out->chance=chance;
     for (unsigned i=0;i<count;i++) {
-        const uint8_t *p=data+PRISM_ACTION_HEADER+i*PRISM_ACTION_RECORD;
+        const uint8_t *p=data+PRISM_ACTION_HEADER+i*record;
         out->clips[i]=(prism_action_clip_t){read16(p),read16(p+2),read16(p+4),
             read16(p+6),read16(p+8),read16(p+10),read16(p+12),read16(p+14),
-            read16(p+16),read16(p+18)};
+            read16(p+16),read16(p+18),
+            v2?read16(p+20):PRISM_EV_IDLE|((read16(p+18)&PRISM_ACTION_RESPOND)?PRISM_EV_PEER:0),
+            v2?read16(p+22):PRISM_COND_DAY|PRISM_COND_IDLE,v2?read16(p+24):0};
     }
     return true;
 }
@@ -411,47 +418,71 @@ static uint32_t random32(prism_action_state_t *s)
 {
     uint32_t x=s->rng?s->rng:1;x^=x<<13;x^=x>>17;x^=x<<5;return s->rng=x;
 }
-unsigned prism_action_tick(prism_action_state_t *s,const prism_action_catalog_t *c,
-    uint32_t now,bool idle,bool permitted,bool peer,bool *signal)
+static bool eligible(const prism_action_clip_t *a,unsigned context)
+{
+    return (a->conditions & context)==context;
+}
+static void finish_action(prism_action_state_t *s,const prism_action_catalog_t *c)
+{
+    if (s->active) s->cooldown[s->active-1]=(uint32_t)c->clips[s->active-1].cooldown*1000u;
+    s->active=0;s->elapsed_ms=0;s->wait_ms=(uint32_t)c->interval*1000u;
+}
+unsigned prism_behavior_tick(prism_action_state_t *s,const prism_action_catalog_t *c,
+    uint32_t now,bool night,bool playing,bool permitted,unsigned events,bool *signal)
 {
     if (signal) *signal=false;
-    if (!s || !c || !c->count) return 0;
+    if (!s || !c || !c->count || c->count>PRISM_ACTION_MAX) return 0;
+    unsigned context=(night?PRISM_COND_NIGHT:PRISM_COND_DAY)|(playing?PRISM_COND_PLAYING:PRISM_COND_IDLE);
     uint32_t dt=s->initialized?now-s->last_ms:0;s->last_ms=now;
     if (!s->initialized) {s->initialized=true;s->wait_ms=(uint32_t)c->interval*1000u;}
-    if (!idle) {s->active=0;s->elapsed_ms=0;s->peer_pending=false;s->wait_ms=(uint32_t)c->interval*1000u;return 0;}
-    /* Scheduler time advances with visible permitted ticks, not audio wall time.
-     * On recovery never fast-forward an action across a long deferred window. */
+    if (s->active && !eligible(&c->clips[s->active-1],context)) finish_action(s,c);
     if (!permitted) return s->active;
     if (dt>200) dt=200;
     for (unsigned i=0;i<c->count;i++) s->cooldown[i]=s->cooldown[i]>dt?s->cooldown[i]-dt:0;
+    bool completed=false;
     if (s->active) {
         const prism_action_clip_t *a=&c->clips[s->active-1];
         s->elapsed_ms+=dt;
         uint32_t duration=((uint32_t)a->frames*a->repeats*1000u+a->fps-1u)/a->fps;
-        if (s->elapsed_ms<duration) return s->active;
-        s->cooldown[s->active-1]=(uint32_t)a->cooldown*1000u;s->active=0;s->elapsed_ms=0;
-        s->wait_ms=(uint32_t)c->interval*1000u;return 0;
+        if (s->elapsed_ms>=duration) {finish_action(s,c);completed=true;}
     }
-    if (peer) s->peer_pending=true;
-    bool response=s->peer_pending;
-    if (!response && s->wait_ms>dt) {s->wait_ms-=dt;return 0;}
-    s->peer_pending=false;s->wait_ms=(uint32_t)c->interval*1000u;
-    if (!response && random32(s)%100u>=c->chance) return 0;
+    events &= PRISM_EV_ALL & ~PRISM_EV_IDLE;
+    if (!s->active && !completed && !events && !playing) {
+        if (s->wait_ms>dt) s->wait_ms-=dt;
+        else {s->wait_ms=(uint32_t)c->interval*1000u;
+            if (random32(s)%100u<c->chance) events=PRISM_EV_IDLE;
+        }
+    }
+    if (!events) return s->active;
+    int best=s->active?(int)c->clips[s->active-1].priority:-1;
     unsigned total=0;
-    for (unsigned i=0;i<c->count;i++)
-        if (!s->cooldown[i] && (!response || (c->clips[i].flags&PRISM_ACTION_RESPOND))) total+=c->clips[i].weight;
-    if (!total) return 0;
+    for (unsigned i=0;i<c->count;i++) {
+        const prism_action_clip_t *a=&c->clips[i];
+        if (s->cooldown[i] || !a->weight || !eligible(a,context) || !(a->events&events)
+            || (s->active && a->priority<=c->clips[s->active-1].priority)) continue;
+        if ((int)a->priority>best) {best=a->priority;total=0;}
+        if ((int)a->priority==best) total+=a->weight;
+    }
+    if (!total) return s->active;
     unsigned pick=random32(s)%total;
     for (unsigned i=0;i<c->count;i++) {
-        if (s->cooldown[i] || (response && !(c->clips[i].flags&PRISM_ACTION_RESPOND))) continue;
-        if (pick<c->clips[i].weight) {
-            s->active=i+1;s->elapsed_ms=0;
-            if (signal) *signal=!response && (c->clips[i].flags&PRISM_ACTION_SIGNAL)!=0;
+        const prism_action_clip_t *a=&c->clips[i];
+        if (s->cooldown[i] || !a->weight || !eligible(a,context) || !(a->events&events) || a->priority!=best
+            || (s->active && a->priority<=c->clips[s->active-1].priority)) continue;
+        if (pick<a->weight) {
+            finish_action(s,c);s->active=i+1;
+            /* Peer-origin events cannot recursively trigger a new partner event. */
+            if (signal) *signal=!(events&PRISM_EV_PEER) && (a->flags&PRISM_ACTION_SIGNAL)!=0;
             return s->active;
         }
-        pick-=c->clips[i].weight;
+        pick-=a->weight;
     }
-    return 0;
+    return s->active;
+}
+unsigned prism_action_tick(prism_action_state_t *s,const prism_action_catalog_t *c,
+    uint32_t now,bool idle,bool permitted,bool peer,bool *signal)
+{
+    return prism_behavior_tick(s,c,now,!idle,false,permitted,peer?PRISM_EV_PEER:0,signal);
 }
 bool prism_board_scene_action(prism_board_scene_t *s,unsigned slot,unsigned id,
     const prism_scene_sprite_t *sprite,uint32_t elapsed)
@@ -459,9 +490,11 @@ bool prism_board_scene_action(prism_board_scene_t *s,unsigned slot,unsigned id,
     if (!s || slot<1 || slot>2 || (id && (!sprite || sprite->slot!=slot))) return false;
     unsigned k=slot-1,i=k*3;
     if (s->action_id[k]!=id) {
-        drop(s,&s->cache[i].pixels,s->cache[i].bytes);
-        memset(&s->cache[i],0,sizeof(s->cache[i]));
-        memset(&s->stamps[i],0,sizeof(s->stamps[i]));
+        for(unsigned q=i;q<i+3;q++) {
+            drop(s,&s->cache[q].pixels,s->cache[q].bytes);
+            memset(&s->cache[q],0,sizeof(s->cache[q]));
+            memset(&s->stamps[q],0,sizeof(s->stamps[q]));
+        }
         s->action_id[k]=id;
         if (id) s->action_sprite[k]=*sprite;
     }

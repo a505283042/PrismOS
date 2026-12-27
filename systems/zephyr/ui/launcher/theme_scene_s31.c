@@ -44,12 +44,13 @@ typedef struct {
     uint32_t elapsed, choices[2], previous[2];
     prism_action_catalog_t actions[2];
     prism_action_state_t behavior[2];
-    bool peer[2];
+    bool peer[2], context_valid, last_night, last_playing;
     uint32_t action_starts[2],action_fallbacks;
     uint8_t action_file[PRISM_ACTION_FILE_MAX];
 } scene_job_t;
 static scene_job_t *job;
 static atomic_int phase;
+static atomic_uint behavior_taps;
 static atomic_bool stop, allow_prefetch;
 static aster_os_task_t worker;
 static bool ready,want_show,launch_queued,quarantined;
@@ -238,6 +239,7 @@ static void load_actions(scene_job_t *j,unsigned slot,unsigned id)
 }
 static void reset_behavior(scene_job_t *j)
 {
+    j->context_valid=false;atomic_store(&behavior_taps,0);
     for (unsigned k=0;k<2;k++) {
         prism_board_scene_action(&j->renderer,k+1,0,NULL,0);
         prism_action_reset(&j->behavior[k],aster_os_uptime32()^(j->choices[k]*65537u+k+1u));
@@ -249,15 +251,24 @@ static int render_behavior(scene_job_t *j)
     const uint32_t active[2]={1,1};
     prism_scene_plan_t plan;
     if (!prism_scene_plan_selected(&j->manifest,j->minute,PRISM_WEATHER_UNKNOWN,j->playing,active,&plan)) return -1;
-    bool idle=!j->playing && !(j->manifest.night_mask & (1u<<plan.period));
+    bool night=(j->manifest.night_mask & (1u<<plan.period))!=0;
+    bool idle=!j->playing && !night;
+    unsigned events=0,taps=atomic_exchange(&behavior_taps,0);
+    if(j->context_valid) {
+        if(j->last_playing!=j->playing) events|=j->playing?PRISM_EV_PLAY:PRISM_EV_STOP;
+        if(j->last_night!=night) events|=night?PRISM_EV_NIGHT:PRISM_EV_DAWN;
+    }
+    j->context_valid=true;j->last_night=night;j->last_playing=j->playing;
     bool permit=aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION);
-    if (!permit && idle) {aster_audio_qos_note_defer();return 0;}
+    if (!permit && idle) aster_audio_qos_note_defer();
     bool signals[2]={false,false};
     for (unsigned k=0;k<2;k++) {
         unsigned old=j->renderer.action_id[k];
-        unsigned id=prism_action_tick(&j->behavior[k],&j->actions[k],j->elapsed,idle,permit,j->peer[k],&signals[k]);
+        unsigned input=events | (j->peer[k]?PRISM_EV_PEER:0) | ((taps&(1u<<k))?PRISM_EV_TAP:0);
+        unsigned id=prism_behavior_tick(&j->behavior[k],&j->actions[k],j->elapsed,night,j->playing,permit,input,&signals[k]);
         prism_scene_sprite_t sprite;
         j->peer[k]=false;
+        if (!permit && idle) continue;
         if (id && (!prism_action_sprite(&j->actions[k],id,&sprite) ||
             (id!=old && !asset_check(NULL,sprite.path,sprite.bytes)))) {
             j->behavior[k].active=0;j->behavior[k].elapsed_ms=0;
@@ -270,7 +281,8 @@ static int render_behavior(scene_job_t *j)
         if (id!=old) aster_service_logf(3,"scene-action: slot=%u clip=%u peer=%u",k+1,id,(unsigned)signals[k]);
     }
     /* Deliver one hop on the next permitted tick, no reciprocal response loop. */
-    if (idle) {j->peer[0]=signals[1];j->peer[1]=signals[0];}
+    if (!permit && idle) return 0;
+    j->peer[0]=signals[1];j->peer[1]=signals[0];
     bool optional=j->renderer.action_id[0] || j->renderer.action_id[1];
     int rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
                     PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
@@ -406,6 +418,7 @@ static int prepare(void)
     job=psram_alloc(NULL,sizeof(*job));
     if (!job) return -1;
     memset(job,0,sizeof(*job));
+    atomic_store(&behavior_taps,0);
     started=aster_os_uptime32(); sample(job,0,0);
     memcpy(job->choices,selected,sizeof(selected));
     atomic_store(&allow_prefetch,false);
@@ -878,6 +891,11 @@ static void update_clock(void)
 }
 /* Exactly the original Fairy display model: immutable background image and
  * independent actor image objects. No full-screen software canvas on PAL. */
+static void behavior_tap(lv_event_t *e)
+{
+    unsigned slot=(unsigned)(uintptr_t)lv_event_get_user_data(e);
+    if(ready && slot>=1 && slot<=2) atomic_fetch_or(&behavior_taps,1u<<(slot-1));
+}
 static bool publish_layers(bool initial)
 {
     prism_board_scene_t *r=&job->renderer;
@@ -888,7 +906,10 @@ static bool publish_layers(bool initial)
         if(initial) {
             layer_image[k]=lv_image_create(root);
             if(!layer_image[k])return false;
-            lv_obj_clear_flag(layer_image[k],LV_OBJ_FLAG_CLICKABLE);
+            if(k) {
+                lv_obj_add_flag(layer_image[k],LV_OBJ_FLAG_CLICKABLE);
+                lv_obj_add_event_cb(layer_image[k],behavior_tap,LV_EVENT_CLICKED,(void *)(uintptr_t)k);
+            } else lv_obj_clear_flag(layer_image[k],LV_OBJ_FLAG_CLICKABLE);
         } else if(layer_front[k]==bank)continue;
         if(!initial)lv_image_cache_drop(&layer_desc[k][layer_front[k]]);
         lv_image_dsc_t *d=&layer_desc[k][bank];
@@ -970,6 +991,7 @@ static void hide(aster_ui_hide_reason_t reason)
 {
     (void)reason;
     ready=want_show=launch_queued=false;
+    atomic_store(&behavior_taps,0);
     atomic_store(&allow_prefetch,false);
     prism_anim_end(&governor,aster_os_uptime_ms());
     atomic_store(&stop,true);

@@ -25,6 +25,30 @@ int main(int argc,char **argv) {
     for(unsigned t=1200;t<2000;t+=200)assert(!prism_action_tick(&b[0],&cat[0],t,true,true,false,&sig));
     assert(prism_action_tick(&b[0],&cat[0],2000,true,true,false,&sig)==1&&sig);
     assert(prism_action_tick(&b[1],&cat[1],2000,true,true,true,&sig)==1&&!sig);
+    /* PAD2: low idle/tap, high tap, music, peer/night. */
+    uint8_t v2[16+4*26]={ 'P','A','D','2',2,0,1,0,1,0,4,0,1,0,100,0 };
+    const unsigned event[4]={PRISM_EV_IDLE,PRISM_EV_TAP,PRISM_EV_PLAY,PRISM_EV_PEER|PRISM_EV_NIGHT};
+    const unsigned cond[4]={5,5,9,6},priority[4]={1,9,8,10};
+    for(unsigned i=0;i<4;i++){
+        uint8_t *p=v2+16+i*26;
+        const unsigned values[13]={0,0,2,2,8,10,100,1,2,2,event[i],cond[i],priority[i]};
+        for(unsigned k=0;k<13;k++){p[k*2]=values[k]&255;p[k*2+1]=values[k]>>8;}
+    }
+    prism_action_catalog_t c2;prism_action_state_t state;prism_action_reset(&state,42);
+    assert(prism_action_parse(v2,sizeof(v2),1,1,&c2));
+    v2[40]=16;assert(!prism_action_parse(v2,sizeof(v2),1,1,&c2));v2[40]=1;
+    assert(!prism_behavior_tick(&state,&c2,0,false,false,true,0,&sig));
+    for(unsigned t=200;t<1000;t+=200)assert(!prism_behavior_tick(&state,&c2,t,false,false,true,0,&sig));
+    assert(prism_behavior_tick(&state,&c2,1000,false,false,true,0,&sig)==1&&sig);
+    assert(prism_behavior_tick(&state,&c2,1100,false,false,false,PRISM_EV_TAP,&sig)==1&&!sig);
+    assert(prism_behavior_tick(&state,&c2,1200,false,false,true,PRISM_EV_TAP,&sig)==2&&sig);
+    assert(state.cooldown[0]>0);
+    assert(prism_behavior_tick(&state,&c2,1300,false,false,true,PRISM_EV_TAP,&sig)==2&&!sig);
+    assert(prism_behavior_tick(&state,&c2,1400,false,true,true,PRISM_EV_PLAY,&sig)==3&&sig);
+    assert(!prism_behavior_tick(&state,&c2,1500,true,true,true,PRISM_EV_NIGHT,&sig));
+    assert(prism_behavior_tick(&state,&c2,1600,true,false,true,PRISM_EV_PEER,&sig)==4&&!sig);
+    assert(!prism_behavior_tick(&state,&c2,1700,false,false,true,PRISM_EV_DAWN,&sig));
+    puts("PASS: PAD2 context, event, priority, cooldown, pressure and one-hop signal");
     const prism_board_scene_io_t io={NULL,alloc,release,read_range,checkpoint};
     prism_board_scene_t s;uint32_t choices[2]={1,1};assert(prism_board_scene_init(&s,&m,&io));
     assert(prism_board_scene_render(&s,0,600,PRISM_WEATHER_UNKNOWN,false,choices,0)==1);
@@ -32,6 +56,8 @@ int main(int argc,char **argv) {
     assert(prism_board_scene_render(&s,1,600,PRISM_WEATHER_UNKNOWN,false,choices,0)==1);
     assert(pixel(s.canvas[1],320,300)==0x07e1);assert(pixel(s.canvas[1],360,300)==0x07e2);
     assert(pixel(s.canvas[0],320,300)==color(1,1,0));
+    assert(prism_board_scene_render(&s,0,600,PRISM_WEATHER_UNKNOWN,true,choices,0)==1);
+    assert(pixel(s.canvas[0],320,300)==0x07e1);
     assert(prism_action_tick(&b[0],&cat[0],2200,true,true,false,&sig)==1);
     uint32_t elapsed=b[0].elapsed_ms;
     assert(prism_action_tick(&b[0],&cat[0],10000,true,false,false,&sig)==1&&b[0].elapsed_ms==elapsed);
