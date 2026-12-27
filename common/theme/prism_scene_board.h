@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef PRISM_SCENE_BOARD_H
+#define PRISM_SCENE_BOARD_H
+#include "prism_theme_scene.h"
+#include "prism_2d.h"
+
+#define PRISM_BOARD_SCENE_LIMIT (3u * 1024u * 1024u)
+typedef struct {
+    void *ctx;
+    void *(*alloc)(void *, size_t);
+    void (*release)(void *, void *);
+    bool (*read)(void *, const char *, uint32_t, uint32_t, uint8_t *, size_t);
+    bool (*checkpoint)(void *);
+} prism_board_scene_io_t;
+typedef struct {
+    uint8_t *pixels;
+    uint32_t bytes, frame;
+    bool valid;
+} prism_board_scene_cache_t;
+typedef struct {
+    const prism_scene_manifest_t *manifest;
+    prism_board_scene_io_t io;
+    uint8_t *background, *canvas[2];
+    prism_board_scene_cache_t cache[PRISM_SCENE_MAX_SPRITES];
+    prism_2d_layer_t layers[PRISM_SCENE_MAX_SPRITES];
+    prism_2d_stamp_t stamps[PRISM_SCENE_MAX_SPRITES];
+    uint32_t live, peak, period, mask;
+    const char *sky;
+    bool valid;
+} prism_board_scene_t;
+/* Single worker owns all mutable renderer state. The owner may display only
+ * a completed canvas; never request a write to the displayed bank. */
+bool prism_board_scene_init(prism_board_scene_t *, const prism_scene_manifest_t *,
+                            const prism_board_scene_io_t *);
+void prism_board_scene_drop(prism_board_scene_t *);
+/* -1 error (discard context), 0 unchanged, 1 complete candidate.
+ * No partial canvas is ever eligible for display. */
+int prism_board_scene_render(prism_board_scene_t *, unsigned bank, unsigned minute,
+                             prism_scene_weather_t, bool playing, const uint32_t choices[2],
+                             uint32_t elapsed);
+#endif

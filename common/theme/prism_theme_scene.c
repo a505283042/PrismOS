@@ -520,11 +520,11 @@ static bool timeline(reader_t *r, prism_scene_manifest_t *m)
     return false;
 }
 
-bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *out)
+bool prism_scene_parse_scratch(const void *bytes, size_t len, prism_scene_manifest_t *out, prism_scene_manifest_t *m)
 {
-    if (!bytes || !out || !len || len > PRISM_SCENE_MAX_BYTES) return false;
+    if (!bytes || !out || !m || m == out || !len || len > PRISM_SCENE_MAX_BYTES) return false;
     reader_t r = {.p = bytes, .end = (const unsigned char *)bytes + len};
-    prism_scene_manifest_t m = {0};
+    memset(m, 0, sizeof(*m));
     unsigned seen = 0;
     uint32_t value;
     if (!take(&r, '{')) return false;
@@ -532,14 +532,14 @@ bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *ou
         char key[16];
         if (!string(&r, key, sizeof(key)) || !take(&r, ':')) return false;
         if (!strcmp(key, "schema")) {
-            if (!mark(&seen, 1u) || !number(&r, &m.schema) || m.schema != 2u) return false;
+            if (!mark(&seen, 1u) || !number(&r, &m->schema) || m->schema != 2u) return false;
         } else if (!strcmp(key, "kind")) {
             if (!mark(&seen, 2u) || !named(&r, "desktop-scene")) return false;
         } else if (!strcmp(key, "id")) {
-            if (!mark(&seen, 4u) || !string(&r, m.id, sizeof(m.id)) || !prism_scene_valid_id(m.id)) return false;
+            if (!mark(&seen, 4u) || !string(&r, m->id, sizeof(m->id)) || !prism_scene_valid_id(m->id)) return false;
         } else if (!strcmp(key, "version")) {
-            if (!mark(&seen, 8u) || !number(&r, &m.version) || !m.version ||
-                m.version > INT32_MAX) return false;
+            if (!mark(&seen, 8u) || !number(&r, &m->version) || !m->version ||
+                m->version > INT32_MAX) return false;
         } else if (!strcmp(key, "board")) {
             if (!mark(&seen, 16u) || !named(&r, "fakepod-s31")) return false;
         } else if (!strcmp(key, "width")) {
@@ -547,17 +547,17 @@ bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *ou
         } else if (!strcmp(key, "height")) {
             if (!mark(&seen, 64u) || !number(&r, &value) || value != PRISM_SCENE_HEIGHT) return false;
         } else if (!strcmp(key, "sky")) {
-            if (!mark(&seen, 128u) || !backgrounds(&r, &m)) return false;
+            if (!mark(&seen, 128u) || !backgrounds(&r, m)) return false;
         } else if (!strcmp(key, "layers")) {
-            if (!mark(&seen, 256u) || !sprites(&r, &m)) return false;
+            if (!mark(&seen, 256u) || !sprites(&r, m)) return false;
         } else if (!strcmp(key, "ui")) {
-            if (!mark(&seen, 512u) || !ui(&r, &m)) return false;
+            if (!mark(&seen, 512u) || !ui(&r, m)) return false;
         } else if (!strcmp(key, "timeline")) {
-            if (!mark(&seen, 2048u) || !timeline(&r, &m)) return false;
+            if (!mark(&seen, 2048u) || !timeline(&r, m)) return false;
         } else if (!strcmp(key, "weather_sky")) {
-            if (!mark(&seen, 4096u) || !weather_backgrounds(&r, &m)) return false;
+            if (!mark(&seen, 4096u) || !weather_backgrounds(&r, m)) return false;
         } else if (!strcmp(key, "lighting")) {
-            if (!mark(&seen, 1024u) || !lighting(&r, &m)) return false;
+            if (!mark(&seen, 1024u) || !lighting(&r, m)) return false;
         } else return false;
         if (take(&r, '}')) {
             space(&r);
@@ -567,16 +567,22 @@ bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *ou
             } else {
                 if (!(seen & 128u)) return false;
                 static const uint32_t starts[] = {300u,480u,720u,1020u,1200u};
-                m.period_count = PRISM_SCENE_LEGACY_PERIODS;
-                memcpy(m.period_start, starts, sizeof(starts));
-                m.night_mask = 1u << PRISM_SCENE_NIGHT;
+                m->period_count = PRISM_SCENE_LEGACY_PERIODS;
+                memcpy(m->period_start, starts, sizeof(starts));
+                m->night_mask = 1u << PRISM_SCENE_NIGHT;
             }
-            if (!budget(&m)) return false;
-            *out = m;
+            if (!budget(m)) return false;
+            *out = *m;
             return true;
         }
     } while (take(&r, ','));
     return false;
+}
+
+bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *out)
+{
+    prism_scene_manifest_t scratch;
+    return prism_scene_parse_scratch(bytes, len, out, &scratch);
 }
 
 const char *prism_scene_background(const prism_scene_manifest_t *m,

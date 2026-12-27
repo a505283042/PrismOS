@@ -1,0 +1,510 @@
+/* SPDX-License-Identifier: MIT */
+/* S31 experiment: single worker, two detached canvases, UI-owner publication.
+ * Never enable the native synchronous adapter on this board. */
+#include "ui_theme.h"
+#include "ui_shell.h"
+#include "ui_shell_input.h"
+#include "ui_shell_lifecycle.h"
+#include "ui_shell_settings.h"
+#include "ui_shell_state.h"
+#include "ui_lvgl.h"
+#include "ui_font.h"
+#include "gesture.h"
+#include "aster_device.h"
+#include "aster_player_service.h"
+#include "aster_audio_io_qos.h"
+#include "prism_scene_board.h"
+#include <src/misc/cache/instance/lv_image_cache.h>
+#include <esp_heap_caps.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdatomic.h>
+
+#define SCENE_ROOT "/SD:/aster/themes/prism.fairy/"
+enum { MAX_ROWS=6, ROW_H=48, NAV_H=40, GAP=8 };
+enum { JOB_IDLE, JOB_REQUEST, JOB_READY, JOB_UNCHANGED, JOB_FAILED };
+typedef struct {
+    aster_os_file_t file;
+    char path[PRISM_SCENE_PATH_BYTES];
+    uint32_t total, offset;
+} stream_t;
+typedef struct {
+    stream_t streams[2]; /* bounded handles, worker exclusive */
+    unsigned victim;
+    prism_scene_manifest_t manifest;
+    prism_board_scene_t renderer;
+    unsigned minute, bank;
+    bool playing;
+    uint32_t elapsed, choices[2];
+} scene_job_t;
+static scene_job_t *job;
+static atomic_int phase;
+static atomic_bool stop;
+static aster_os_task_t worker;
+static bool ready,want_show,launch_queued,quarantined;
+static unsigned front;
+static uint32_t last_request, started, live, frames;
+static lv_obj_t *root,*image,*clock_label,*date_label,*status_label,*brand,*catalog,*notice;
+static lv_image_dsc_t desc[2];
+static struct { uint32_t bg,fg,surface,accent; } layout;
+static char row_ids[MAX_ROWS][64],pending_id[64];
+static int page,page_delta,list_width,list_height;
+static uint32_t clock_updated;
+
+static void *psram_alloc(void *ctx,size_t n)
+{ (void)ctx; return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT); }
+static void psram_free(void *ctx,void *p) { (void)ctx; heap_caps_free(p); }
+static bool checkpoint(void *ctx)
+{
+    (void)ctx;
+    if (!aster_audio_io_qos_wait(&stop)) return false;
+    aster_audio_io_qos_yield();
+    return !atomic_load(&stop);
+}
+static bool path_for(char out[128],const char *relative)
+{
+    int n=snprintf(out,128,SCENE_ROOT "%s",relative);
+    return n>0 && n<128;
+}
+static bool stat_size(const char *relative,uint64_t *size)
+{
+    char path[128]; aster_os_entry_t entry={0};
+    if (!path_for(path,relative) || !checkpoint(NULL)) return false;
+    aster_service_files_lock();
+    int rc=aster_os_stat(path,&entry);
+    aster_service_files_unlock();
+    if (rc || entry.type!=ASTER_OS_FILE) return false;
+    *size=entry.size; return true;
+}
+static bool asset_check(void *ctx,const char *relative,uint32_t size)
+{
+    (void)ctx; uint64_t actual;
+    return stat_size(relative,&actual) && actual==size;
+}
+static void close_stream(stream_t *stream)
+{
+    if (stream->file.handle) {
+        aster_service_files_lock();
+        (void)aster_os_file_close(&stream->file);
+        aster_service_files_unlock();
+    }
+    memset(stream,0,sizeof(*stream));
+}
+static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t offset,
+                       uint8_t *pixels,size_t n)
+{
+    scene_job_t *j=ctx;
+    char path[128]; aster_os_entry_t entry={0}; stream_t local={0}, *stream=&local;
+    if (!pixels || !n || offset>total || n>total-offset ||
+        !path_for(path,relative) || !checkpoint(NULL)) return false;
+    if (j && total>n && !strncmp(relative,"layers/",7)) {
+        /* Keep at most two streamed actor/layer files open. Alternating
+         * person/pet frames do not repeatedly traverse the FAT directory. */
+        for (unsigned i=0;i<2;i++)
+            if (j->streams[i].file.handle && j->streams[i].total==total &&
+                !strcmp(j->streams[i].path,relative)) { stream=&j->streams[i]; break; }
+        if (stream==&local) {
+            stream=&j->streams[j->victim++%2u];
+            close_stream(stream);
+        }
+    }
+    bool ok=true;
+    if (!stream->file.handle) {
+        aster_service_files_lock();
+        ok=!aster_os_stat(path,&entry) && entry.type==ASTER_OS_FILE &&
+            entry.size==total && !aster_os_file_open(&stream->file,path,ASTER_OS_READ);
+        aster_service_files_unlock();
+        if (ok) { snprintf(stream->path,sizeof(stream->path),"%s",relative); stream->total=total; }
+    }
+    if (ok && stream->offset!=offset) {
+        aster_service_files_lock();
+        ok=!aster_os_file_seek(&stream->file,offset,ASTER_OS_SEEK_SET);
+        aster_service_files_unlock();
+        if (ok) stream->offset=offset;
+    }
+    size_t done=0;
+    while(ok && done<n) {
+        if (!checkpoint(NULL)) { ok=false; break; }
+        size_t chunk=n-done;
+        if (chunk>ASTER_AUDIO_QOS_CHUNK) chunk=ASTER_AUDIO_QOS_CHUNK;
+        aster_service_files_lock();
+        int got=aster_os_file_read(&stream->file,pixels+done,chunk);
+        aster_service_files_unlock();
+        if (got<=0 || (size_t)got>chunk) { ok=false; break; }
+        done+=(size_t)got; stream->offset+=(uint32_t)got;
+    }
+    if (stream==&local || !ok || atomic_load(&stop)) close_stream(stream);
+    return ok && done==n && !atomic_load(&stop);
+}
+static bool load_manifest(scene_job_t *j)
+{
+    uint64_t n;
+    if (!stat_size("manifest.json",&n) || !n || n>PRISM_SCENE_MAX_BYTES) return false;
+    uint8_t *bytes=psram_alloc(NULL,(size_t)n);
+    prism_scene_manifest_t *scratch=psram_alloc(NULL,sizeof(*scratch));
+    bool ok=bytes && scratch && read_range(NULL,"manifest.json",(uint32_t)n,0,bytes,(size_t)n) &&
+        prism_scene_parse_scratch(bytes,(size_t)n,&j->manifest,scratch) &&
+        !strcmp(j->manifest.id,"prism.fairy");
+    psram_free(NULL,bytes); psram_free(NULL,scratch);
+    if (!ok || !prism_scene_check_assets(&j->manifest,asset_check,NULL)) return false;
+    for (unsigned i=0;i<2;i++) j->choices[i]=j->manifest.actor_count[i]?1u:0u;
+    const prism_board_scene_io_t io={j,psram_alloc,psram_free,read_range,checkpoint};
+    return prism_board_scene_init(&j->renderer,&j->manifest,&io);
+}
+static void worker_main(void *context)
+{
+    scene_job_t *j=context;
+    bool loaded=load_manifest(j);
+    if (!loaded) { atomic_store(&phase,JOB_FAILED); return; }
+    while(!atomic_load(&stop)) {
+        if (atomic_load(&phase)!=JOB_REQUEST) { aster_os_sleep_ms(5); continue; }
+        int rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
+                                         j->playing,j->choices,j->elapsed);
+        atomic_store(&phase,rc<0?JOB_FAILED:rc?JOB_READY:JOB_UNCHANGED);
+        if (rc<0) break;
+    }
+    for (unsigned i=0;i<2;i++) close_stream(&j->streams[i]);
+}
+static bool reap(void)
+{
+    if (worker.handle && aster_os_task_join(&worker,0)) return false;
+    if (job) { prism_board_scene_drop(&job->renderer); psram_free(NULL,job); job=NULL; }
+    atomic_store(&phase,JOB_IDLE);
+    return true;
+}
+static void stop_worker(void)
+{
+    atomic_store(&stop,true);
+    if (!quarantined) (void)reap();
+}
+static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
+{
+    aster_time_info_t t={.size=sizeof(t),.version=1};
+    j->minute=(!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60)?t.hour*60u+t.minute:480u;
+    aster_player_info_t player={.size=sizeof(player),.version=1};
+    j->playing=!aster_player_service_info(&player) && player.state==ASTER_PLAYER_PLAYING;
+    j->bank=bank; j->elapsed=elapsed;
+}
+static int prepare(void)
+{
+    if (quarantined || !aster_ui_shell_storage_mounted()) return -1;
+    if (atomic_load(&stop) && !reap()) return 0;
+    if (job) {
+        int p=atomic_load(&phase);
+        return p==JOB_READY?1:p==JOB_FAILED?-1:0;
+    }
+    job=psram_alloc(NULL,sizeof(*job));
+    if (!job) return -1;
+    memset(job,0,sizeof(*job));
+    started=aster_os_uptime32(); sample(job,0,0);
+    atomic_store(&stop,false); atomic_store(&phase,JOB_REQUEST);
+    const aster_os_task_config_t cfg={.name="prism_scene",.stack_bytes=6144,
+        .priority=14,.core=-1};
+    if (aster_os_task_start(&worker,&cfg,worker_main,job)) { stop_worker(); return -1; }
+    return 0;
+}
+static void cancel_prepare(void)
+{
+    /* Shell polls this on inactive routes, including during regular ticks.
+     * Do not cancel the active route's own remount / animation worker. */
+    if (!ready && !want_show && !quarantined && job) stop_worker();
+}
+static bool drain(void)
+{
+    if (aster_device_has(ASTER_DEVICE_METHOD_display_flush_drain_checked))
+        return aster_device_display_flush_drain_checked()==0;
+    aster_device_display_flush_drain(); return true;
+}
+static lv_obj_t *label(lv_obj_t *parent, const char *text, unsigned px, int width)
+{
+    lv_obj_t *obj = lv_label_create(parent);
+    if (!obj) return NULL;
+    aster_ui_font_warm(px, text);
+    lv_obj_set_style_text_font(obj, aster_ui_font(px), 0);
+    lv_obj_set_style_text_color(obj, lv_color_hex(layout.fg), 0);
+    lv_obj_set_width(obj, width);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_DOTS);
+    lv_label_set_text(obj, text);
+    return obj;
+}
+
+static void on_flux(lv_event_t *event)
+{
+    (void)event;
+    (void)aster_ui_shell_theme_request_id("flux");
+}
+
+static void on_settings(lv_event_t *event)
+{
+    (void)event;
+    if (ready && !pending_id[0] && !launch_queued)
+        aster_qpanel_open_settings();
+}
+
+static void on_launch(lv_event_t *event)
+{
+    const char *id = lv_event_get_user_data(event);
+    if (!launch_queued && !pending_id[0] && id && id[0])
+        snprintf(pending_id, sizeof(pending_id), "%s", id);
+}
+
+static void on_page(lv_event_t *event)
+{
+    if (!launch_queued && !pending_id[0])
+        page_delta = (int)(intptr_t)lv_event_get_user_data(event);
+}
+
+static bool button(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
+                   lv_event_cb_t cb, void *data)
+{
+    lv_obj_t *obj = lv_button_create(parent);
+    if (!obj) return false;
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(layout.surface), 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(layout.accent), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(obj, 10, 0);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *caption = label(obj, text, 16, w - 12);
+    if (!caption) return false;
+    lv_obj_center(caption);
+    lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, data);
+    return true;
+}
+
+/* Only a bounded window of the live catalogue is instantiated. Each row
+ * owns its ID; we never launch a stale index or accept an ID from JSON. */
+static bool render_catalog(void)
+{
+    if (!catalog) return false;
+    lv_obj_clean(catalog);
+    notice = NULL;
+    memset(row_ids, 0, sizeof(row_ids));
+    int rows = (list_height - NAV_H) / ROW_H;
+    if (rows < 1) return false;
+    if (rows > MAX_ROWS) rows = MAX_ROWS;
+    int count = aster_ui_shell_catalog_count();
+    if (count < 0) count = 0;
+    if (count > ASTER_SERVICE_MAX_APPS) count = ASTER_SERVICE_MAX_APPS;
+    int pages = count ? (count + rows - 1) / rows : 1;
+    if (page < 0) page = 0;
+    if (page >= pages) page = pages - 1;
+    if (!count) {
+        lv_obj_t *empty = label(catalog, "No installed apps", 16, list_width);
+        if (!empty) return false;
+        lv_obj_set_pos(empty, 0, 6);
+    }
+    for (int i = 0; i < rows && page * rows + i < count; ++i) {
+        aster_service_app_t app = {0};
+        if (!aster_ui_shell_catalog_snapshot(page * rows + i, &app)) continue;
+        app.id[sizeof(app.id) - 1] = 0;
+        app.name[sizeof(app.name) - 1] = 0;
+        if (!app.id[0]) continue;
+        snprintf(row_ids[i], sizeof(row_ids[i]), "%s", app.id);
+        if (!button(catalog, app.name[0] ? app.name : app.id, 0, i * ROW_H,
+                    list_width, ROW_H - GAP, on_launch, row_ids[i]))
+            return false;
+    }
+    int y = list_height - NAV_H;
+    char caption[32];
+    snprintf(caption, sizeof(caption), "%d / %d", page + 1, pages);
+    notice = label(catalog, caption, 16, list_width - 128);
+    if (!notice) return false;
+    lv_obj_set_pos(notice, 64, y + 10);
+    if (page > 0 && !button(catalog, "<", 0, y, 56, NAV_H - 4,
+                            on_page, (void *)(intptr_t)-1))
+        return false;
+    if (page + 1 < pages &&
+        !button(catalog, ">", list_width - 56, y, 56, NAV_H - 4,
+                on_page, (void *)(intptr_t)1))
+        return false;
+    aster_ui_shell_catalog_ack();
+    return true;
+}
+
+static void on_apps(lv_event_t *event)
+{
+    (void)event;
+    if (!catalog || launch_queued || pending_id[0]) return;
+    if (lv_obj_has_flag(catalog, LV_OBJ_FLAG_HIDDEN))
+        lv_obj_remove_flag(catalog, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
+}
+
+static lv_obj_t *scene_label(const char *value,unsigned px,prism_scene_ui_slot_t slot)
+{
+    const prism_scene_rect_t *r=&job->manifest.ui[slot];
+    lv_obj_t *obj=label(root,value,px,r->width);
+    if (!obj) return NULL;
+    lv_obj_set_pos(obj,r->x,r->y); lv_obj_set_size(obj,r->width,r->height);
+    lv_label_set_long_mode(obj,LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_style_text_align(obj,LV_TEXT_ALIGN_LEFT,0);
+    return obj;
+}
+static void colors(void)
+{
+    uint32_t c=(job->manifest.night_mask & (1u<<job->renderer.period))?
+        job->manifest.night_text:job->manifest.day_text;
+    lv_obj_t *labels[]={clock_label,date_label,status_label,brand};
+    for(unsigned i=0;i<4;i++) lv_obj_set_style_text_color(labels[i],lv_color_hex(c),0);
+}
+static void update_clock(void)
+{
+    uint32_t now=aster_os_uptime32();
+    if (now-clock_updated<500u) return;
+    clock_updated=now;
+    aster_time_info_t t={.size=sizeof(t),.version=1};
+    if (!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60) {
+        char text[32]; snprintf(text,sizeof(text),"%02u:%02u",(unsigned)t.hour,(unsigned)t.minute);
+        if (strcmp(lv_label_get_text(clock_label),text)) lv_label_set_text(clock_label,text);
+        snprintf(text,sizeof(text),"%04d-%02u-%02u",(int)t.year,(unsigned)t.month,(unsigned)t.day);
+        if (strcmp(lv_label_get_text(date_label),text)) lv_label_set_text(date_label,text);
+    }
+}
+static bool show(void)
+{
+    if (ready) return true;
+    int p=prepare();
+    if (p<0) return false;
+    if (!p) { want_show=true; return true; }
+    if (aster_ui_lvgl_width()!=460 || aster_ui_lvgl_height()!=460) return false;
+    const prism_scene_manifest_t *m=&job->manifest;
+    layout.bg=m->panel_bg; layout.fg=m->panel_fg; layout.surface=m->panel_surface; layout.accent=m->panel_accent;
+    aster_ui_shell_input_prepare_show();
+    aster_ui_fonts_prepare(460,460,"Scene");
+    aster_ui_shell_clear_for_show();
+    root=lv_obj_create(aster_ui_lvgl_screen());
+    if (!root) return false;
+    lv_obj_remove_style_all(root); lv_obj_set_size(root,460,460); lv_obj_set_pos(root,0,0);
+    lv_obj_clear_flag(root,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(root,lv_color_hex(layout.bg),0);
+    lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);
+    image=lv_image_create(root); if (!image) return false;
+    lv_obj_set_pos(image,0,0); lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
+    for (unsigned i=0;i<2;i++)
+        desc[i]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
+           .w=460,.h=460,.stride=920},.data_size=PRISM_SCENE_BG_BYTES,.data=job->renderer.canvas[i]};
+    front=job->bank; lv_image_set_src(image,&desc[front]);
+    brand=scene_label("FakePod",24,PRISM_UI_BRAND);
+    clock_label=scene_label("--:--",48,PRISM_UI_CLOCK);
+    date_label=scene_label("",20,PRISM_UI_DATE);
+    status_label=scene_label("Scene",14,PRISM_UI_STATUS);
+    if (!brand || !clock_label || !date_label || !status_label) return false;
+    const prism_scene_rect_t *panel=&m->ui[PRISM_UI_CATALOG];
+    list_width=panel->width; list_height=panel->height;
+    catalog=lv_obj_create(root); if (!catalog) return false;
+    lv_obj_remove_style_all(catalog); lv_obj_clear_flag(catalog,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(catalog,panel->x,panel->y); lv_obj_set_size(catalog,list_width,list_height);
+    lv_obj_set_style_bg_color(catalog,lv_color_hex(layout.bg),0);
+    lv_obj_set_style_bg_opa(catalog,LV_OPA_COVER,0);
+    if (!render_catalog()) return false;
+    lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN);
+    const prism_scene_rect_t *apps=&m->ui[PRISM_UI_APPS],*settings=&m->ui[PRISM_UI_SETTINGS],
+        *rescue=&m->ui[PRISM_UI_RESCUE];
+    if (!button(root,"APP",apps->x,apps->y,apps->width,apps->height,on_apps,NULL) ||
+        !button(root,"设置",settings->x,settings->y,settings->width,settings->height,on_settings,NULL) ||
+        !button(root,"FLUX",rescue->x,rescue->y,rescue->width,rescue->height,on_flux,NULL)) return false;
+    colors(); update_clock(); ready=true; want_show=false;
+    live=job->renderer.live; frames=1; last_request=aster_os_uptime32();
+    atomic_store(&phase,JOB_IDLE);
+    aster_ui_shell_settings_on_show(); aster_ui_shell_volume_discard_pending();
+    aster_service_logf(3,"scene-s31: mounted bytes=%u prepare_ms=%u", (unsigned)live,
+                       (unsigned)(last_request-started));
+    return true;
+}
+static void hide(aster_ui_hide_reason_t reason)
+{
+    (void)reason;
+    ready=want_show=launch_queued=false;
+    atomic_store(&stop,true);
+    if (root && !drain()) {
+        quarantined=true; aster_ui_shell_theme_report_display_error(); return;
+    }
+    if (root) { aster_ui_shell_input_prepare_hide(); aster_ui_shell_clear_for_hide(); }
+    for (unsigned i=0;i<2;i++) if(desc[i].data) lv_image_cache_drop(&desc[i]);
+    memset(desc,0,sizeof(desc));
+    root=image=clock_label=date_label=status_label=brand=catalog=notice=NULL;
+    pending_id[0]=0; page=page_delta=0; frames=live=0;
+    stop_worker(); /* nonblocking: reap after the worker exits, never free live storage */
+}
+static void touch(const aster_touch_evt_t *e)
+{
+    bool down=e->action!=ASTER_TOUCH_UP;
+    aster_gest_t g=aster_gesture_feed(e->x,e->y,down,aster_qpanel_allow(true),aster_ui_lvgl_height());
+    aster_ui_lvgl_pointer(e->x,e->y,down);
+    if(aster_qpanel_on_gesture(g,ASTER_QPANEL_OVER_LAUNCHER))
+        lv_indev_wait_release(aster_ui_lvgl_indev());
+}
+static void reset_drag(void) {}
+static int init(void) { return 0; }
+static void request_show(void) { want_show=true; }
+static void show_page(int dir) { (void)dir; if(catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN); }
+static void step_page(int dir) { if(dir) page_delta=dir>0?1:-1; }
+static bool visible(void) { return ready; }
+static bool can_switch(void) { return ready && !pending_id[0] && !launch_queued && !quarantined; }
+static uint32_t idle_wait(void) { return 20; }
+static void palette(aster_qpanel_palette_t *out)
+{ *out=(aster_qpanel_palette_t){.bg=layout.bg,.fg=layout.fg,.dim=layout.fg,.surface=layout.surface,.accent=layout.accent}; }
+static void stats(uint32_t *bakes,uint32_t *hits,uint32_t *bytes)
+{ *bakes=frames; *hits=0; *bytes=live; }
+static void power_error(void) { if(notice) lv_label_set_text(notice,"Power error"); }
+static void tick(void)
+{
+    if (quarantined || aster_ui_shell_boot_frame_consumed(ready)) return;
+    if (!ready && want_show) {
+        if (!show()) { hide(ASTER_UI_HIDE_REFRESH); aster_ui_shell_theme_report_mount_failure(); }
+        return;
+    }
+    if (!ready) return;
+    if (!aster_ui_shell_storage_mounted() || atomic_load(&phase)==JOB_FAILED) {
+        aster_ui_shell_theme_report_mount_failure(); return;
+    }
+    aster_ui_shell_input_poll(touch,reset_drag);
+    aster_launcher_power_tick();
+    if (aster_ui_shell_power_is_off()) return;
+    if (aster_ui_fonts_poll()) lv_obj_invalidate(aster_ui_lvgl_screen());
+    if (!launch_queued && !pending_id[0] && !aster_qpanel_is_open() &&
+        !aster_ui_shell_settings_pages_open() && !aster_ui_shell_input_contacts_down() &&
+        (page_delta || aster_ui_shell_catalog_dirty())) {
+        page+=page_delta; page_delta=0;
+        if (!render_catalog()) { aster_ui_shell_theme_report_mount_failure(); return; }
+    }
+    if (pending_id[0]) {
+        aster_service_app_t record;
+        if (!aster_qpanel_is_open() && !aster_ui_shell_settings_pages_open() &&
+            aster_ui_shell_catalog_find(pending_id,&record))
+            launch_queued=aster_ui_shell_app_start(pending_id)==0;
+        pending_id[0]=0;
+    }
+    bool covered=launch_queued || aster_qpanel_is_open() || aster_ui_shell_settings_pages_open() ||
+        aster_ui_shell_input_contacts_down() || !lv_obj_has_flag(catalog,LV_OBJ_FLAG_HIDDEN);
+    int p=atomic_load(&phase);
+    if (!covered && p==JOB_READY) {
+        if (!drain()) { quarantined=true; atomic_store(&stop,true); aster_ui_shell_theme_report_display_error(); return; }
+        lv_image_cache_drop(&desc[front]);
+        front=job->bank; lv_image_set_src(image,&desc[front]); colors();
+        frames++; live=job->renderer.live; atomic_store(&phase,JOB_IDLE);
+    } else if(p==JOB_UNCHANGED) atomic_store(&phase,JOB_IDLE);
+    uint32_t now=aster_os_uptime32();
+    /* 5 fps ceiling on hardware; defer new animation work under PCM pressure.
+     * Worker additionally checks load pressure before every read/strip. */
+    if (!covered && atomic_load(&phase)==JOB_IDLE && now-last_request>=200u) {
+        if (aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)) {
+            sample(job,front^1u,now-started);
+            last_request=now; atomic_store(&phase,JOB_REQUEST);
+        } else aster_audio_qos_note_defer();
+    }
+    update_clock();
+    aster_ui_shell_settings_flush_brightness(); aster_ui_shell_volume_flush();
+    aster_ui_shell_settings_tick(); aster_ui_lvgl_pump();
+}
+const aster_ui_theme_t prism_ui_theme_scene_s31={
+    .id="prism.scene",.name="Scene Engine (S31)",.init=init,.show=show,.hide=hide,
+    .request_show=request_show,.show_page=show_page,.step_page=step_page,.tick=tick,
+    .idle_wait_ms=idle_wait,.is_visible=visible,.can_switch=can_switch,.palette=palette,
+    .art_stats=stats,.power_error=power_error,.prepare=prepare,.cancel_prepare=cancel_prepare
+};

@@ -130,6 +130,9 @@ bool prism_scene_valid_id(const char *id);
 /* Only parsed manifests may be passed to subsequent APIs. No I/O or heap.
  * On failure parsing and planning leave the output unchanged. */
 bool prism_scene_parse(const void *bytes, size_t len, prism_scene_manifest_t *out);
+/* Caller-owned distinct scratch avoids a large task-stack allocation. */
+bool prism_scene_parse_scratch(const void *bytes, size_t len, prism_scene_manifest_t *out,
+                               prism_scene_manifest_t *scratch);
 /* Select one background, prioritizing an available rain/snow override.
  * Returned pointer belongs to the parsed manifest. NULL on invalid input. */
 const char *prism_scene_background(const prism_scene_manifest_t *manifest,

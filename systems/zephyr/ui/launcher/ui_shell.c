@@ -21,6 +21,9 @@ extern const aster_ui_theme_t prism_ui_theme_external_poc;
 extern const aster_ui_theme_t prism_ui_theme_scene_engine;
 #endif
 #endif
+#ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+extern const aster_ui_theme_t prism_ui_theme_scene_s31;
+#endif
 /* FLUX is permanent rescue. Fairy is last so unavailable assets never
  * shift the indices of other registered routes. Probe stays retired. */
 static const aster_ui_theme_t *const themes[] = {
@@ -31,6 +34,9 @@ static const aster_ui_theme_t *const themes[] = {
 #else
     &prism_ui_theme_external_poc,
 #endif
+#endif
+#ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+    &prism_ui_theme_scene_s31,
 #endif
 #ifdef PRISM_FAIRY_EXPERIMENT
     &aster_ui_theme_fairy,
@@ -150,6 +156,9 @@ static bool present_theme(void)
 static void persist_theme(void)
 {
     const char *id = active()->id;
+#ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+    if (active() == &prism_ui_theme_scene_s31) id = themes[0]->id;
+#endif
 #if defined(PRISM_FAIRY_EXPERIMENT)
     /* Experimental themes never become a persisted boot preference. */
     if (active() == &aster_ui_theme_fairy)
@@ -177,6 +186,9 @@ static void restore_preference(void)
             return;
         }
         int index = find_theme(id);
+#ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+        if (index >= 0 && themes[index] == &prism_ui_theme_scene_s31) index = 0;
+#endif
 #if defined(PRISM_FAIRY_EXPERIMENT)
         if (index >= 0 && themes[index] == &aster_ui_theme_fairy)
             index = 0;

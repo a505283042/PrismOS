@@ -79,3 +79,24 @@ if(PRISM_EXTERNAL_THEME_POC)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_PRISM_EXTERNAL_THEME_POC=1)
     message(STATUS "PrismOS external desktop POC enabled for FakePod S31")
 endif()
+
+# Independent board adapter; the native synchronous path remains forbidden.
+if(PRISM_ENABLE_S31_SCENE_BACKEND)
+    if(NOT CONFIG_ASTER_BOARD_FAKEPOD_S31 OR NOT CONFIG_IDF_TARGET_ESP32S31 OR
+       NOT CONFIG_ASTER_BOARD_ID STREQUAL "fakepod-s31" OR
+       NOT CONFIG_ASTER_DISPLAY_WIDTH EQUAL 460 OR NOT CONFIG_ASTER_DISPLAY_HEIGHT EQUAL 460)
+        message(FATAL_ERROR "S31 scene backend requires FakePod ESP32-S31 460x460")
+    endif()
+    if(NOT PRISM_ENABLE_AUDIO_PRIORITY_LOAD OR NOT PRISM_ENABLE_S31_AUDIO_QOS OR NOT PRISM_ENABLE_S31_PCM_BUFFER)
+        message(FATAL_ERROR "S31 scene backend requires explicit PCM buffer and audio QoS")
+    endif()
+    set(PRISM_THEME "${CMAKE_CURRENT_LIST_DIR}/../../../../common/theme")
+    set(PRISM_GFX "${CMAKE_CURRENT_LIST_DIR}/../../../../common/gfx")
+    target_sources(${COMPONENT_LIB} PRIVATE
+        "${UI}/launcher/theme_scene_s31.c"
+        "${PRISM_THEME}/prism_theme_scene.c"
+        "${PRISM_THEME}/prism_scene_board.c"
+        "${PRISM_GFX}/prism_2d.c")
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${PRISM_THEME}" "${PRISM_GFX}")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_PRISM_S31_SCENE_BACKEND=1)
+endif()
