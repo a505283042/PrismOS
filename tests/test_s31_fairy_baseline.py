@@ -42,6 +42,25 @@ def records(t=1000000, frames=10, theme="fairy", broken=False, schema=1):
 
 
 class Baseline(unittest.TestCase):
+    def test_stable_scene_capture(self):
+        def report(app,worker,ready,layered,live,require_scene=False,require_released=False):
+            seq=[]
+            for t in (1000000,3000000):
+                lines=records(t,10,theme="prism.scene")
+                lines=[l.replace("app=0",f"app={app}") if l.startswith("FAIRY THEME ") else l for l in lines]
+                lines.insert(-1,f"FAIRY SCENE ready={ready} worker={worker} layered={layered} live={live} peak={live} frames=5 prefetch=2 cache_hits=3 pressure=0 hold_ms=0")
+                seq+=lines
+            p=baseline.Parser();samples=[s for l in seq if (s:=p.feed(l)) is not None]
+            self.assertEqual(len(samples),2);self.assertEqual(samples[0]["SCENE"]["worker"],worker)
+            args=argparse.Namespace(label="stable",expect_theme="prism.scene",expect_rate=96000,
+                    require_stable_scene=require_scene,require_scene_released=require_released,
+                    expect_app="launcher" if require_scene else "foreground")
+            return baseline.summarize(samples,p.invalid,args)["result"]
+        self.assertEqual(report(0,1,1,1,600000,True),"CAPTURED")
+        self.assertEqual(report(0,1,1,0,600000,True),"REVIEW")
+        self.assertEqual(report(1,0,0,0,0,False,True),"CAPTURED")
+        self.assertEqual(report(1,1,0,1,0,False,True),"REVIEW")
+
     def test_pcm_optional_record_and_empty_gate(self):
         def capture(t,frames,empty,session=7,active=1):
             seq=records(t,frames)
@@ -352,4 +371,3 @@ int main(void) {
 
 if __name__=="__main__":
     unittest.main()
-

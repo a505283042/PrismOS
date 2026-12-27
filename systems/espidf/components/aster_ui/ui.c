@@ -884,6 +884,10 @@ static void fairy_stats_poll(void)
            (unsigned)i2s.apll, (unsigned long)i2s.mclk_multiple, (unsigned long)i2s.prime_frames,
            (unsigned long)i2s.drain_ms, (unsigned long)i2s.dma_bytes);
 #endif
+#ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+    extern void prism_scene_stable_diagnostics(void);
+    prism_scene_stable_diagnostics();
+#endif
     printf("FAIRY BASELINE end uptime_us=%llu\n", (unsigned long long)now);
 }
 #endif

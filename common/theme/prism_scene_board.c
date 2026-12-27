@@ -20,6 +20,9 @@ void prism_board_scene_drop(prism_board_scene_t *s)
         drop(s,&s->cache[i].pixels,s->cache[i].bytes);
     drop(s,&s->background,PRISM_SCENE_BG_BYTES);
     for (unsigned i=0;i<2;i++) drop(s,&s->canvas[i],PRISM_SCENE_BG_BYTES);
+    for (unsigned k=0;k<3;k++) for(unsigned b=0;b<2;b++)
+        drop(s,&s->surfaces[k][b].pixels,s->surfaces[k][b].capacity);
+    drop(s,&s->scratch,PRISM_BOARD_LAYER_SCRATCH);
     memset(s,0,sizeof(*s));
 }
 bool prism_board_scene_init(prism_board_scene_t *s, const prism_scene_manifest_t *m,
@@ -37,11 +40,116 @@ bool prism_board_scene_init(prism_board_scene_t *s, const prism_scene_manifest_t
     }
     return true;
 }
+bool prism_board_scene_init_layered(prism_board_scene_t *s,const prism_scene_manifest_t *m,
+                                    const prism_board_scene_io_t *io)
+{
+    if (!s || !m || !io || !io->alloc || !io->release || !io->read || !io->checkpoint ||
+        m->sprite_count!=6 || m->period_count!=2) return false;
+    memset(s,0,sizeof(*s));s->manifest=m;s->io=*io;s->layered=true;s->actor_mask=3;
+    s->scratch=take(s,PRISM_BOARD_LAYER_SCRATCH);
+    return s->scratch!=NULL;
+}
+static bool surface_match(const prism_board_surface_t *b,const char *path,uint32_t frame,
+                          uint32_t total,uint32_t x,uint32_t y,uint32_t w,uint32_t h)
+{
+    return b->valid && b->frame==frame && b->total==total && b->x==x && b->y==y &&
+        b->w==w && b->h==h && !strcmp(b->path,path);
+}
+/* PAL disk frames interleave RGB565+A8. LVGL RGB565A8 uses a color plane
+ * followed by an alpha plane (same layout as the original Fairy runtime).
+ * Convert in bounded chunks, never allocate a whole packed frame transient. */
+static bool surface_load(prism_board_scene_t *s,prism_board_surface_t *b,
+                         const char *path,uint32_t total,uint32_t frame,uint32_t frames,
+                         uint32_t x,uint32_t y,uint32_t w,uint32_t h,bool alpha)
+{
+    uint32_t pixels=w*h, bytes=pixels*(alpha?3u:2u);
+    b->valid=false;
+    if (!bytes || frame>=frames || total!=(uint64_t)bytes*frames) return false;
+    if (b->capacity!=bytes) {
+        drop(s,&b->pixels,b->capacity);b->capacity=0;
+        b->pixels=take(s,bytes);if(!b->pixels)return false;b->capacity=bytes;
+    }
+    if (!alpha) {
+        if (!s->io.read(s->io.ctx,path,total,0,b->pixels,bytes)) return false;
+    } else {
+        for (uint32_t at=0;at<pixels;) {
+            if (!s->io.checkpoint(s->io.ctx)) return false;
+            uint32_t n=pixels-at;
+            if(n>PRISM_BOARD_LAYER_SCRATCH/3)n=PRISM_BOARD_LAYER_SCRATCH/3;
+            if(!s->io.read(s->io.ctx,path,total,frame*bytes+at*3u,s->scratch,n*3u)) return false;
+            for(uint32_t i=0;i<n;i++) {
+                b->pixels[(at+i)*2u]=s->scratch[i*3u];
+                b->pixels[(at+i)*2u+1u]=s->scratch[i*3u+1u];
+                b->pixels[pixels*2u+at+i]=s->scratch[i*3u+2u];
+            }
+            at+=n;
+        }
+    }
+    b->bytes=bytes;b->frame=frame;b->frames=frames;b->total=total;
+    b->x=x;b->y=y;b->w=w;b->h=h;
+    snprintf(b->path,sizeof(b->path),"%s",path);b->valid=true;
+    return true;
+}
+static bool surface_stage(prism_board_scene_t *s,unsigned k,uint8_t *candidate,
+                          const char *path,uint32_t total,uint32_t frame,uint32_t frames,
+                          uint32_t x,uint32_t y,uint32_t w,uint32_t h)
+{
+    unsigned front=s->shown[k],back=front^1u;
+    prism_board_surface_t *a=&s->surfaces[k][front], *b=&s->surfaces[k][back];
+    if(surface_match(a,path,frame,total,x,y,w,h)) {*candidate=(uint8_t)front;return true;}
+    if(surface_match(b,path,frame,total,x,y,w,h))s->prefetch_hits++;
+    else if(!surface_load(s,b,path,total,frame,frames,x,y,w,h,k!=0))return false;
+    *candidate=(uint8_t)back;return true;
+}
+static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_weather_t weather,
+                          bool playing,const uint32_t choices[2],uint32_t elapsed)
+{
+    prism_scene_plan_t plan;const prism_scene_manifest_t *m=s->manifest;
+    if(!prism_scene_plan_selected(m,minute,weather,playing,choices,&plan))return -1;
+    const char *sky=prism_scene_background(m,plan.period,weather);
+    uint8_t next[3];memcpy(next,s->shown,sizeof(next));
+    if(!sky || !surface_stage(s,0,&next[0],sky,PRISM_SCENE_BG_BYTES,0,1,0,0,460,460))return -1;
+    for(unsigned k=0;k<2;k++) {
+        unsigned begin=k*3,i=begin;
+        while(i<begin+3 && !(plan.sprite_mask&(1u<<i)))i++;
+        if(i==begin+3)return -1;
+        const prism_scene_sprite_t *a=&m->sprites[i];uint32_t t=elapsed;
+        if(i==begin && s->action_id[k]){a=&s->action_sprite[k];t=s->action_elapsed[k];}
+        if(a->lit || a->occluder || a->motion!=PRISM_MOTION_STILL)return -1;
+        uint32_t frame=prism_scene_frame_at(a,t);
+        prism_board_surface_t *front=&s->surfaces[k+1][s->shown[k+1]];
+        /* Under pressure stagger same-clip reads; state/actor changes still
+         * publish promptly and atomically. No missed-frame queue. */
+        if(!(s->actor_mask&(1u<<k)) && front->valid && !strcmp(front->path,a->path))frame=front->frame;
+        if(!surface_stage(s,k+1,&next[k+1],a->path,a->bytes,frame,a->frames,
+                          a->x,a->y,a->width,a->height))return -1;
+    }
+    bool change=!s->valid || s->period!=plan.period || memcmp(next,s->shown,sizeof(next));
+    for(unsigned k=1;k<3;k++)if(next[k]!=s->shown[k])s->prefetch_attempted&=~(1u<<k);
+    memcpy(s->shown,next,sizeof(next));s->period=plan.period;s->mask=plan.sprite_mask;
+    s->sky=sky;s->valid=true;return change?1:0;
+}
+void prism_board_scene_prefetch(prism_board_scene_t *s)
+{
+    if(!s || !s->layered || !s->valid)return;
+    for(unsigned k=1;k<3;k++) {
+        prism_board_surface_t *a=&s->surfaces[k][s->shown[k]],*b=&s->surfaces[k][s->shown[k]^1u];
+        if(!a->valid || a->frames<2 || (s->prefetch_attempted&(1u<<k)))continue;
+        uint32_t next=(a->frame+1)%a->frames;
+        if(surface_match(b,a->path,next,a->total,a->x,a->y,a->w,a->h))continue;
+        s->prefetch_attempted|=1u<<k;
+        if(surface_load(s,b,a->path,a->total,next,a->frames,a->x,a->y,a->w,a->h,true))
+            s->prefetch_reads++;
+        return; /* at most one frame per worker opportunity */
+    }
+}
 int prism_board_scene_render(prism_board_scene_t *s,unsigned bank,unsigned minute,
                              prism_scene_weather_t weather,bool playing,const uint32_t choices[2],
                              uint32_t elapsed)
 {
-    if (!s || !s->manifest || bank>1 || !s->canvas[bank]) return -1;
+    if (!s || !s->manifest || bank>1) return -1;
+    if(s->layered)return render_layered(s,minute,weather,playing,choices,elapsed);
+    if(!s->canvas[bank])return -1;
     const prism_scene_manifest_t *m=s->manifest;
     prism_scene_plan_t plan;
     if (!prism_scene_plan_selected(m,minute,weather,playing,choices,&plan)) return -1;

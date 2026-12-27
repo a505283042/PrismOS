@@ -14,6 +14,7 @@
 #include "aster_player_service.h"
 #include "aster_audio_io_qos.h"
 #include "prism_scene_board.h"
+#include "prism_anim_governor.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
 #ifdef PRISM_SCENE_HOST_BACKEND
 #include "prism_scene_host.h"
@@ -37,8 +38,8 @@ typedef struct {
     unsigned victim;
     prism_scene_manifest_t manifest;
     prism_board_scene_t renderer;
-    unsigned minute, bank;
-    bool playing, selecting, dynamic;
+    unsigned minute, bank, background_choice;
+    bool playing, selecting, dynamic, hires, prefetching;
     uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
     prism_action_catalog_t actions[2];
@@ -49,13 +50,24 @@ typedef struct {
 } scene_job_t;
 static scene_job_t *job;
 static atomic_int phase;
-static atomic_bool stop;
+static atomic_bool stop, allow_prefetch;
 static aster_os_task_t worker;
 static bool ready,want_show,launch_queued,quarantined;
 static unsigned front;
 static uint32_t last_request, started, live, frames;
 static lv_obj_t *root,*image,*clock_label,*date_label,*status_label,*brand,*catalog,*notice;
-static lv_image_dsc_t desc[2];
+static lv_image_dsc_t desc[2], layer_desc[3][2];
+static lv_obj_t *layer_image[3];
+static uint8_t layer_front[3];
+static prism_anim_governor_t governor;
+static unsigned stagger, background_mode, shown_period;
+static uint32_t stable_peak,stable_hits,stable_reads;
+static bool stable_layered;
+static unsigned pressure(void)
+{
+    aster_audio_qos_snapshot_t q;aster_audio_qos_snapshot(&q);
+    return q.active?prism_anim_mode(q.mode):PR_ANIM_NORMAL;
+}
 /* UI-owned, remembered for this boot; no KV write or theme-ID change. */
 static uint32_t selected[2], actor_counts[2], queued_variant;
 static int queued_slot=-1;
@@ -89,7 +101,14 @@ static void psram_free(void *ctx,void *p) {
 }
 static bool checkpoint(void *ctx)
 {
-    (void)ctx;
+    scene_job_t *j=ctx;
+    if(j && j->prefetching) {
+        aster_audio_prefetch_window_t w={0};
+        return !atomic_load(&stop) && atomic_load(&phase)==JOB_IDLE &&
+            pressure()==PR_ANIM_NORMAL && atomic_load(&allow_prefetch) &&
+            aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION) &&
+            (!aster_audio_prefetch_window(&w) || !w.active || w.eof);
+    }
     if (!aster_audio_io_qos_wait(&stop)) return false;
     aster_audio_io_qos_yield();
     return !atomic_load(&stop);
@@ -129,7 +148,7 @@ static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t of
     scene_job_t *j=ctx;
     char path[128]; aster_os_entry_t entry={0}; stream_t local={0}, *stream=&local;
     if (!pixels || !n || offset>total || n>total-offset ||
-        !path_for(path,relative) || !checkpoint(NULL)) return false;
+        !path_for(path,relative) || !checkpoint(j)) return false;
     if (j && total>n && !strncmp(relative,"layers/",7)) {
         /* Keep at most two streamed actor/layer files open. Alternating
          * person/pet frames do not repeatedly traverse the FAT directory. */
@@ -157,9 +176,9 @@ static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t of
     }
     size_t done=0;
     while(ok && done<n) {
-        if (!checkpoint(NULL)) { ok=false; break; }
+        if (!checkpoint(j)) { ok=false; break; }
 #ifdef PRISM_SCENE_HOST_BACKEND
-        if (!prism_scene_host_read_delay(&stop) || !checkpoint(NULL)) { ok=false; break; }
+        if (!prism_scene_host_read_delay(&stop) || !checkpoint(j)) { ok=false; break; }
 #endif
         size_t chunk=n-done;
         if (chunk>ASTER_AUDIO_QOS_CHUNK) chunk=ASTER_AUDIO_QOS_CHUNK;
@@ -293,15 +312,24 @@ static bool load_manifest(scene_job_t *j)
         j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
     }
     const prism_board_scene_io_t io={j,psram_alloc,psram_free,read_range,checkpoint};
-    return prism_board_scene_init(&j->renderer,&j->manifest,&io);
+    return j->dynamic?prism_board_scene_init_layered(&j->renderer,&j->manifest,&io):
+        prism_board_scene_init(&j->renderer,&j->manifest,&io);
 }
 static void worker_main(void *context)
 {
     scene_job_t *j=context;
     bool loaded=load_manifest(j);
     if (!loaded) { atomic_store(&phase,JOB_FAILED); return; }
+    if(j->background_choice && j->manifest.period_count==2)
+        j->minute=j->manifest.period_start[j->background_choice-1u];
     while(!atomic_load(&stop)) {
-        if (atomic_load(&phase)!=JOB_REQUEST) { aster_os_sleep_ms(5); continue; }
+        if (atomic_load(&phase)!=JOB_REQUEST) {
+            if (atomic_load(&phase)==JOB_IDLE && j->dynamic && atomic_load(&allow_prefetch) &&
+                pressure()==PR_ANIM_NORMAL) {
+                j->prefetching=true;prism_board_scene_prefetch(&j->renderer);j->prefetching=false;
+            }
+            aster_os_sleep_ms(5); continue;
+        }
         int rc;
         if (j->dynamic) {
             if (j->selecting) {
@@ -327,7 +355,11 @@ static void worker_main(void *context)
 static bool reap(void)
 {
     if (worker.handle && aster_os_task_join(&worker,0)) return false;
-    if (job) { prism_board_scene_drop(&job->renderer); psram_free(NULL,job); job=NULL; }
+    if (job) {
+        prism_board_scene_drop(&job->renderer);psram_free(NULL,job);job=NULL;
+        stable_peak=stable_hits=stable_reads=0;stable_layered=false;
+        aster_service_logf(3,"scene-stable: released worker and pixel buffers");
+    }
     atomic_store(&phase,JOB_IDLE);
     return true;
 }
@@ -342,10 +374,15 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     j->minute=(!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60)?t.hour*60u+t.minute:480u;
     aster_player_info_t player={.size=sizeof(player),.version=1};
     j->playing=!aster_player_service_info(&player) && player.state==ASTER_PLAYER_PLAYING;
+    j->hires=j->playing && player.rate>=88200;
 #ifdef PRISM_SCENE_HOST_BACKEND
     if(host_minute>=0) j->minute=(unsigned)host_minute;
     if(host_playing>=0) j->playing=host_playing!=0;
 #endif
+    j->background_choice=background_mode;
+    if(j->background_choice && j->manifest.period_count==2)
+        j->minute=j->manifest.period_start[j->background_choice-1u];
+    atomic_store(&allow_prefetch,!j->playing);
     j->bank=bank; j->elapsed=elapsed;
 }
 static int prepare(void)
@@ -520,7 +557,8 @@ static void update_actor_panel(void)
     }
     const char *message=selection_failed?"资源加载失败，已保留原搭档":
         selection_active?"正在加载，音频优先":
-        queued_slot>=0?"等待资源调度":"选择人物或宠物";
+        queued_slot>=0?"等待资源调度":background_mode==1?"白天 · 选择搭档":
+        background_mode==2?"夜晚 · 选择搭档":"自动昼夜 · 选择搭档";
     aster_ui_font_warm(16,message);
     lv_label_set_text(actor_message,message);
 }
@@ -540,6 +578,12 @@ static void on_actor_step(lv_event_t *e)
     queued_variant=action>0?(current%count)+1u:current>1u?current-1u:count;
     selection_failed=false; update_actor_panel();
 }
+static void on_background(lv_event_t *e)
+{
+    if(!ready || !job || !job->dynamic)return;
+    background_mode=(unsigned)(uintptr_t)lv_event_get_user_data(e);
+    update_actor_panel();
+}
 static void on_actor_panel(lv_event_t *e)
 {
     (void)e;
@@ -550,7 +594,7 @@ static void on_actor_panel(lv_event_t *e)
         actor_panel=lv_obj_create(root);
         if (!actor_panel) return;
         lv_obj_remove_style_all(actor_panel);
-        lv_obj_set_pos(actor_panel,20,125); lv_obj_set_size(actor_panel,420,210);
+        lv_obj_set_pos(actor_panel,20,125); lv_obj_set_size(actor_panel,420,265);
         lv_obj_clear_flag(actor_panel,LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(actor_panel,lv_color_hex(layout.bg),0);
         lv_obj_set_style_bg_opa(actor_panel,LV_OPA_COVER,0);
@@ -566,7 +610,10 @@ static void on_actor_panel(lv_event_t *e)
         actor_message=label(actor_panel,"",16,400);
         if (!actor_message) goto fail;
         lv_obj_set_pos(actor_message,10,8);
-        if (!button(actor_panel,"关闭",150,163,120,40,on_actor_close,NULL)) goto fail;
+        if(job->dynamic && (!button(actor_panel,"自动",10,163,126,40,on_background,(void *)(uintptr_t)0) ||
+            !button(actor_panel,"白天",147,163,126,40,on_background,(void *)(uintptr_t)1) ||
+            !button(actor_panel,"夜晚",284,163,126,40,on_background,(void *)(uintptr_t)2)))goto fail;
+        if (!button(actor_panel,"关闭",150,213,120,40,on_actor_close,NULL)) goto fail;
     }
     if (catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(actor_panel,LV_OBJ_FLAG_HIDDEN);
@@ -608,6 +655,31 @@ static void update_clock(void)
         if (strcmp(lv_label_get_text(date_label),text)) lv_label_set_text(date_label,text);
     }
 }
+/* Exactly the original Fairy display model: immutable background image and
+ * independent actor image objects. No full-screen software canvas on PAL. */
+static bool publish_layers(bool initial)
+{
+    prism_board_scene_t *r=&job->renderer;
+    for(unsigned k=0;k<3;k++) {
+        unsigned bank=r->shown[k];
+        prism_board_surface_t *b=&r->surfaces[k][bank];
+        if(!b->valid)return false;
+        if(initial) {
+            layer_image[k]=lv_image_create(root);
+            if(!layer_image[k])return false;
+            lv_obj_clear_flag(layer_image[k],LV_OBJ_FLAG_CLICKABLE);
+        } else if(layer_front[k]==bank)continue;
+        if(!initial)lv_image_cache_drop(&layer_desc[k][layer_front[k]]);
+        lv_image_dsc_t *d=&layer_desc[k][bank];
+        *d=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,
+             .cf=k?LV_COLOR_FORMAT_RGB565A8:LV_COLOR_FORMAT_RGB565,
+             .w=b->w,.h=b->h,.stride=b->w*2u},.data_size=b->bytes,.data=b->pixels};
+        lv_image_set_src(layer_image[k],d);
+        lv_obj_set_pos(layer_image[k],b->x,b->y);
+        layer_front[k]=(uint8_t)bank;
+    }
+    return true;
+}
 static bool show(void)
 {
     if (ready) return true;
@@ -626,12 +698,17 @@ static bool show(void)
     lv_obj_clear_flag(root,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(root,lv_color_hex(layout.bg),0);
     lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);
-    image=lv_image_create(root); if (!image) return false;
-    lv_obj_set_pos(image,0,0); lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
-    for (unsigned i=0;i<2;i++)
-        desc[i]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
-           .w=460,.h=460,.stride=920},.data_size=PRISM_SCENE_BG_BYTES,.data=job->renderer.canvas[i]};
-    front=job->bank; lv_image_set_src(image,&desc[front]);
+    front=job->bank;
+    if(job->dynamic) {
+        if(!publish_layers(true))return false;
+    } else {
+        image=lv_image_create(root); if (!image) return false;
+        lv_obj_set_pos(image,0,0); lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
+        for (unsigned i=0;i<2;i++)
+            desc[i]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
+               .w=460,.h=460,.stride=920},.data_size=PRISM_SCENE_BG_BYTES,.data=job->renderer.canvas[i]};
+        lv_image_set_src(image,&desc[front]);
+    }
     brand=scene_label("FakePod",24,PRISM_UI_BRAND);
     clock_label=scene_label("--:--",48,PRISM_UI_CLOCK);
     date_label=scene_label("",20,PRISM_UI_DATE);
@@ -656,8 +733,11 @@ static bool show(void)
     if (!button(root,"APP",apps->x,apps->y,apps->width,apps->height,on_apps,NULL) ||
         !button(root,"设置",settings->x,settings->y,settings->width,settings->height,on_settings,NULL) ||
         !button(root,"FLUX",rescue->x,rescue->y,rescue->width,rescue->height,on_flux,NULL)) return false;
-    colors(); update_clock(); ready=true; want_show=false;
-    live=job->renderer.live; frames=1; last_request=aster_os_uptime32();
+    colors();shown_period=job->renderer.period;update_clock();ready=true;want_show=false;
+    live=job->renderer.live;frames=1;last_request=aster_os_uptime32();
+    stable_layered=job->dynamic;stable_peak=job->renderer.peak;
+    stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
+    stagger=0;prism_anim_begin(&governor,pressure(),aster_os_uptime_ms());
 #ifdef PRISM_SCENE_HOST_BACKEND
     host_peak=job->renderer.peak; host_period=job->renderer.period;
     memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
@@ -672,6 +752,8 @@ static void hide(aster_ui_hide_reason_t reason)
 {
     (void)reason;
     ready=want_show=launch_queued=false;
+    atomic_store(&allow_prefetch,false);
+    prism_anim_end(&governor,aster_os_uptime_ms());
     atomic_store(&stop,true);
     if (root && !drain()) {
         quarantined=true; aster_ui_shell_theme_report_display_error(); return;
@@ -679,6 +761,9 @@ static void hide(aster_ui_hide_reason_t reason)
     if (root) { aster_ui_shell_input_prepare_hide(); aster_ui_shell_clear_for_hide(); }
     for (unsigned i=0;i<2;i++) if(desc[i].data) lv_image_cache_drop(&desc[i]);
     memset(desc,0,sizeof(desc));
+    for(unsigned k=0;k<3;k++)for(unsigned b=0;b<2;b++)
+        if(layer_desc[k][b].data)lv_image_cache_drop(&layer_desc[k][b]);
+    memset(layer_desc,0,sizeof(layer_desc));memset(layer_image,0,sizeof(layer_image));
     root=image=clock_label=date_label=status_label=brand=catalog=notice=NULL;
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
     queued_slot=-1; selection_active=selection_failed=false;
@@ -736,12 +821,19 @@ static void tick(void)
     }
     bool covered=launch_queued || aster_qpanel_is_open() || aster_ui_shell_settings_pages_open() ||
         aster_ui_shell_input_contacts_down() || !lv_obj_has_flag(catalog,LV_OBJ_FLAG_HIDDEN);
+    prism_anim_update(&governor,pressure(),aster_os_uptime_ms());
     int p=atomic_load(&phase);
-    if (!covered && (p==JOB_READY || p==JOB_ROLLED_BACK)) {
+    if (!covered && !prism_anim_hold(governor.mode) && (p==JOB_READY || p==JOB_ROLLED_BACK)) {
         if (!drain()) { quarantined=true; atomic_store(&stop,true); aster_ui_shell_theme_report_display_error(); return; }
-        lv_image_cache_drop(&desc[front]);
-        front=job->bank; lv_image_set_src(image,&desc[front]); colors();
-        frames++; live=job->renderer.live;
+        if(job->dynamic) {
+            if(!publish_layers(false)){aster_ui_shell_theme_report_mount_failure();return;}
+        } else {
+            lv_image_cache_drop(&desc[front]);
+            front=job->bank;lv_image_set_src(image,&desc[front]);
+        }
+        if(shown_period!=job->renderer.period){colors();shown_period=job->renderer.period;}
+        frames++;live=job->renderer.live;
+        stable_peak=job->renderer.peak;stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
 #ifdef PRISM_SCENE_HOST_BACKEND
         host_peak=job->renderer.peak; host_period=job->renderer.period;
     memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
@@ -767,22 +859,38 @@ static void tick(void)
     uint32_t now=aster_os_uptime32();
     /* 5 fps ceiling on hardware; defer new animation work under PCM pressure.
      * Worker additionally checks load pressure before every read/strip. */
+    unsigned fps=prism_anim_target_fps(governor.mode,5);
+    /* Conservative 96k startup gate: at most two single-actor updates/sec,
+     * and no speculative reads. No animation work when warning/critical. */
+    if(job->hires && fps>2)fps=2;
     if (!covered && atomic_load(&phase)==JOB_IDLE && now-last_request>=200u) {
-        if (aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)) {
+        if (fps && now-last_request>=(1000u+fps-1u)/fps &&
+            aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)) {
             sample(job,front^1u,now-started);
             memcpy(job->choices,selected,sizeof(selected));
             job->selecting=queued_slot>=0;
+            job->renderer.actor_mask=job->selecting ||
+                (governor.mode==PR_ANIM_NORMAL && !job->hires)?3u:1u<<(stagger++&1u);
             if (job->selecting) {
                 memcpy(job->previous,selected,sizeof(selected));
                 job->choices[queued_slot]=queued_variant;
                 queued_slot=-1; selection_active=true; update_actor_panel();
             }
             last_request=now; atomic_store(&phase,JOB_REQUEST);
-        } else aster_audio_qos_note_defer();
+        } else if(!fps || governor.mode>=PR_ANIM_PROTECT)
+            aster_audio_qos_note_defer();
     }
     update_clock();
     aster_ui_shell_settings_flush_brightness(); aster_ui_shell_volume_flush();
     aster_ui_shell_settings_tick(); aster_ui_lvgl_pump();
+}
+void prism_scene_stable_diagnostics(void)
+{
+    printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
+           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu\n",
+           (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,
+           (unsigned)live,(unsigned)stable_peak,(unsigned)frames,(unsigned)stable_reads,
+           (unsigned)stable_hits,(unsigned)governor.mode,(unsigned long long)governor.hold_ms);
 }
 const aster_ui_theme_t prism_ui_theme_scene_s31={
     .id="prism.scene",.name="Scene Engine (S31)",.init=init,.show=show,.hide=hide,

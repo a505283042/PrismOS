@@ -18,6 +18,7 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+SCENE_KEYS = "ready worker layered live peak frames prefetch cache_hits pressure hold_ms"
 ADAPT_KEYS = "enabled active mode fps0 fps1 changes defers protect_ms hold_ms"
 QOS_KEYS = "active mode percent transitions protect warning critical load_waits anim_waits anim_defers timeouts"
 PCM_KEYS = "active capacity prime fill min empty empty_max_us fallback live_bytes"
@@ -76,10 +77,10 @@ class Parser:
                     raise ValueError("Incomplete snapshot")
                 return cur
             kind = line.split()[1]
-            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS", "ADAPT"):
+            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS", "ADAPT", "SCENE"):
                 return None
             record = fields(line)
-            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else ADAPT_KEYS if kind == "ADAPT" else KEYS[kind]
+            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else ADAPT_KEYS if kind == "ADAPT" else SCENE_KEYS if kind == "SCENE" else KEYS[kind]
             if not set(required.split()).issubset(record):
                 raise ValueError("Missing " + kind + " fields")
             for key in required.split():
@@ -108,6 +109,17 @@ def delta32(a, b):
 def summarize(samples, invalid, args):
     findings = []
     intervals = []
+    for sample in samples:
+        if getattr(args,"expect_app",None) and bool(sample["THEME"]["app"]) != (args.expect_app=="foreground"):
+            findings.append("unexpected APP foreground state")
+        if getattr(args,"require_stable_scene",False):
+            scene=sample.get("SCENE")
+            if not scene or not scene["ready"] or not scene["layered"] or not scene["worker"] or not 0<scene["live"]<=scene["peak"]<=3*1024*1024:
+                findings.append("stable layered scene absent or pixel budget exceeded")
+        if getattr(args,"require_scene_released",False):
+            scene=sample.get("SCENE")
+            if not scene or scene["ready"] or scene["worker"] or scene["live"]:
+                findings.append("scene worker or pixel surfaces not released")
     min_switches = getattr(args,"min_switches",None)
     require_app_entry = getattr(args,"require_app_entry",False)
     switch_count = delta32(samples[0]["THEME"]["switches"],samples[-1]["THEME"]["switches"]) if len(samples)>=2 else 0
@@ -517,7 +529,10 @@ def main():
     p.add_argument("--interval",type=float,default=5)
     p.add_argument("--timeout",type=float,default=8)
     p.add_argument("--label",default="baseline")
-    p.add_argument("--expect-theme",choices=("flux","fairy"))
+    p.add_argument("--expect-theme",choices=("flux","fairy","prism.scene"))
+    p.add_argument("--expect-app",choices=("launcher","foreground"))
+    p.add_argument("--require-stable-scene",action="store_true")
+    p.add_argument("--require-scene-released",action="store_true")
     expected=p.add_mutually_exclusive_group()
     expected.add_argument("--expect-rate",type=int)
     expected.add_argument("--expect-idle",action="store_true")
@@ -575,4 +590,3 @@ def main():
 
 if __name__=="__main__":
     raise SystemExit(main())
-

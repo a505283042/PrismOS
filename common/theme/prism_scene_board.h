@@ -40,6 +40,14 @@ typedef struct {
     uint32_t bytes, frame;
     bool valid;
 } prism_board_scene_cache_t;
+/* Stable PAL renderer: a static RGB565 background and two independent
+ * planar RGB565+A8 sprite surfaces. Only the worker writes inactive banks. */
+typedef struct {
+    uint8_t *pixels;
+    uint32_t capacity, bytes, frame, frames, total, x,y,w,h;
+    char path[PRISM_SCENE_PATH_BYTES];
+    bool valid;
+} prism_board_surface_t;
 typedef struct {
     const prism_scene_manifest_t *manifest;
     prism_board_scene_io_t io;
@@ -49,7 +57,11 @@ typedef struct {
     prism_2d_stamp_t stamps[PRISM_SCENE_MAX_SPRITES];
     uint32_t live, peak, period, mask;
     const char *sky;
-    bool valid;
+    bool valid, layered;
+    prism_board_surface_t surfaces[3][2];
+    uint8_t shown[3], *scratch;
+    unsigned actor_mask, prefetch_attempted;
+    uint32_t prefetch_reads,prefetch_hits;
     unsigned action_id[2];
     uint32_t action_elapsed[2];
     prism_scene_sprite_t action_sprite[2];
@@ -59,6 +71,10 @@ typedef struct {
 bool prism_board_scene_init(prism_board_scene_t *, const prism_scene_manifest_t *,
                             const prism_board_scene_io_t *);
 void prism_board_scene_drop(prism_board_scene_t *);
+bool prism_board_scene_init_layered(prism_board_scene_t *, const prism_scene_manifest_t *,
+                                   const prism_board_scene_io_t *);
+void prism_board_scene_prefetch(prism_board_scene_t *);
+#define PRISM_BOARD_LAYER_SCRATCH 8190u
 bool prism_board_scene_action(prism_board_scene_t *,unsigned slot,unsigned id,
     const prism_scene_sprite_t *,uint32_t elapsed);
 void prism_board_scene_action_recover(prism_board_scene_t *);
