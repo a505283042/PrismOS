@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "prism_scene_board.h"
 #include <string.h>
+#include <stdio.h>
 static uint8_t *take(prism_board_scene_t *s, uint32_t n)
 {
     if (!n || n > PRISM_BOARD_SCENE_LIMIT - s->live) return NULL;
@@ -136,4 +137,114 @@ int prism_board_scene_select(prism_board_scene_t *s,unsigned bank,unsigned minut
     memset(s->stamps,0,sizeof(s->stamps));
     rc=prism_board_scene_render(s,bank,minute,weather,playing,previous,elapsed);
     return rc==1?2:-1;
+}
+
+/* PAL/1: fixed 12-byte header, plus one fixed 48-byte PAC/1 descriptor
+ * per actor on disk. No allocation depends on catalogue length. */
+static unsigned read16(const uint8_t *p) { return p[0] | ((unsigned)p[1]<<8); }
+
+bool prism_board_library_header(const uint8_t *data,size_t n,uint32_t counts[2])
+{
+    if (!data || !counts || n!=PRISM_BOARD_LIBRARY_HEADER ||
+        memcmp(data,"PAL1",4) || read16(data+4)!=1 || read16(data+10))
+        return false;
+    unsigned a=read16(data+6), b=read16(data+8);
+    if (!a || !b || a>PRISM_BOARD_LIBRARY_MAX || b>PRISM_BOARD_LIBRARY_MAX) return false;
+    counts[0]=a; counts[1]=b; return true;
+}
+
+static bool actor_paths(const prism_scene_sprite_t *s,unsigned slot,unsigned id,unsigned state)
+{
+    static const char *const names[]={"idle","music","sleep"};
+    char expected[PRISM_SCENE_PATH_BYTES];
+    int n=snprintf(expected,sizeof(expected),"layers/ly-%u-%u-%s.rgb565a8",slot,id,names[state]);
+    return n>0 && (size_t)n<sizeof(expected) && !strcmp(s->path,expected);
+}
+
+bool prism_board_library_base(const prism_scene_manifest_t *m)
+{
+    /* PAL/1 intentionally supports the migrated 2-period Fairy scene.
+     * Existing ordinary schema-2 packages are unaffected. */
+    if (!m || m->schema!=2 || strcmp(m->id,"prism.fairy") ||
+        m->sprite_count!=6 || m->actor_count[0]!=1 || m->actor_count[1]!=1 ||
+        m->period_count!=2 || m->night_mask!=2) return false;
+    for (unsigned i=0;i<6;i++) {
+        const prism_scene_sprite_t *s=&m->sprites[i];
+        unsigned state=i%3,slot=i/3+1;
+        if (s->slot!=slot || s->variant!=1 || s->role!=PRISM_LAYER_CHARACTER ||
+            s->motion!=PRISM_MOTION_STILL || s->lit || s->occluder ||
+            s->periods!=(state==0?1u:state==1?3u:2u) || s->weather!=127 ||
+            s->when!=(state==1?PRISM_SCENE_PLAYING:PRISM_SCENE_IDLE) ||
+            !actor_paths(s,slot,1,state)) return false;
+    }
+    return true;
+}
+
+bool prism_board_library_actor(const uint8_t *data,size_t n,unsigned slot,unsigned id,
+                               prism_scene_sprite_t out[3])
+{
+    if (!data || !out || n!=PRISM_BOARD_ACTOR_BYTES || slot<1 || slot>2 ||
+        !id || id>PRISM_BOARD_LIBRARY_MAX || memcmp(data,"PAC1",4) ||
+        read16(data+4)!=1 || read16(data+6)!=slot ||
+        read16(data+8)!=id || read16(data+10)) return false;
+    /* Validate all fields before assigning output. */
+    for (unsigned i=0;i<3;i++) {
+        const uint8_t *p=data+12+i*12;
+        unsigned x=read16(p),y=read16(p+2),w=read16(p+4),h=read16(p+6);
+        unsigned frames=read16(p+8),fps=read16(p+10);
+        if (!w || !h || w>256 || h>256 || x>460-w || y>460-h ||
+            !frames || frames>PRISM_SCENE_MAX_FRAMES ||
+            (frames==1?fps!=0:(!fps || fps>PRISM_SCENE_MAX_FPS))) return false;
+    }
+    static const char *const names[]={"idle","music","sleep"};
+    for (unsigned i=0;i<3;i++) {
+        const uint8_t *p=data+12+i*12;
+        prism_scene_sprite_t *s=&out[i];
+        memset(s,0,sizeof(*s));
+        snprintf(s->path,sizeof(s->path),"layers/ly-%u-%u-%s.rgb565a8",slot,id,names[i]);
+        s->x=read16(p);s->y=read16(p+2);s->width=read16(p+4);s->height=read16(p+6);
+        s->frames=read16(p+8);s->fps=read16(p+10);s->bytes=s->width*s->height*3u*s->frames;
+        s->slot=slot;s->variant=1;s->role=PRISM_LAYER_CHARACTER;s->weather=127;
+        s->periods=i==0?1u:i==1?3u:2u;s->when=i==1?PRISM_SCENE_PLAYING:PRISM_SCENE_IDLE;
+        s->anchor_x=s->anchor_y=500;
+    }
+    return true;
+}
+
+static void evict(prism_board_scene_t *s,unsigned begin,unsigned end)
+{
+    for (unsigned i=begin;i<end;i++) {
+        drop(s,&s->cache[i].pixels,s->cache[i].bytes);
+        memset(&s->cache[i],0,sizeof(s->cache[i]));
+        memset(&s->stamps[i],0,sizeof(s->stamps[i]));
+    }
+    s->valid=false;
+}
+
+int prism_board_scene_replace_actor(prism_board_scene_t *s,prism_scene_manifest_t *m,
+        unsigned slot,const prism_scene_sprite_t candidate[3],unsigned bank,
+        unsigned minute,prism_scene_weather_t weather,bool playing,uint32_t elapsed)
+{
+    if (!s || !m || s->manifest!=m || !s->valid || slot<1 || slot>2 ||
+        m->sprite_count!=6 || bank>1) return -1;
+    const uint32_t choices[2]={1,1};
+    unsigned begin=(slot-1)*3;
+    prism_scene_sprite_t previous[3];
+    memcpy(previous,&m->sprites[begin],sizeof(previous));
+    if (candidate) {
+        memcpy(&m->sprites[begin],candidate,sizeof(previous));
+        uint32_t bound;
+        if (prism_scene_desktop_cache_for(m,PRISM_BOARD_SCENE_LIMIT-2u*PRISM_SCENE_BG_BYTES,&bound)) {
+            evict(s,begin,begin+3);
+            if (prism_board_scene_render(s,bank,minute,weather,playing,choices,elapsed)==1)
+                return 1;
+            /* A partial candidate render may have affected either cache. */
+            evict(s,0,m->sprite_count);s->sky=NULL;
+        }
+        memcpy(&m->sprites[begin],previous,sizeof(previous));
+    }
+    /* Preflight failed or render failed: publish a complete old selection.
+     * Force compose even if time/state and old frame are unchanged. */
+    s->valid=false;
+    return prism_board_scene_render(s,bank,minute,weather,playing,choices,elapsed)==1?2:-1;
 }

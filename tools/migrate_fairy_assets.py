@@ -174,12 +174,13 @@ def scan(root):
     return output
 
 
-def raw_actor(root, catalog, stage, name, slot, variant, fps=5):
+def raw_actor(root, catalog, stage, name, slot, variant, fps=5, mapping=None):
     from PIL import Image
     actions = catalog["characters"].get(name)
     require(actions is not None, f"Unknown character: {name}")
     # Explicit selection determines slot; do not infer pet/person visually.
-    mapping = ["stand", "joy", "sad"]
+    mapping = ["stand", "joy", "sad"] if mapping is None else mapping
+    require(len(mapping)==3, "Three state actions required")
     for action in mapping:
         require(action in actions, f"{name}: missing {action}; choose a complete actor")
     all_sizes = []

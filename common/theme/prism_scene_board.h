@@ -46,4 +46,19 @@ int prism_board_scene_select(prism_board_scene_t *, unsigned bank, unsigned minu
                              prism_scene_weather_t, bool playing,
                              const uint32_t previous[2], const uint32_t requested[2],
                              uint32_t elapsed);
+/* PAL/1 dynamic library: counts/ordinals are independent of the 6 active
+ * schema-2 sprites. Data is decoded on the resource worker only. */
+#define PRISM_BOARD_LIBRARY_MAX 128u
+#define PRISM_BOARD_LIBRARY_HEADER 12u
+#define PRISM_BOARD_ACTOR_BYTES 48u
+bool prism_board_library_header(const uint8_t *,size_t,uint32_t counts[2]);
+bool prism_board_library_base(const prism_scene_manifest_t *);
+bool prism_board_library_actor(const uint8_t *,size_t,unsigned slot,unsigned id,
+                               prism_scene_sprite_t out[3]);
+/* Candidate must be decoded using prism_board_library_actor and preflighted
+ * by the caller. NULL requests rollback without altering the old metadata.
+ * Only writes staging canvas; return 1 commit, 2 rollback, -1 fatal. */
+int prism_board_scene_replace_actor(prism_board_scene_t *,prism_scene_manifest_t *,
+        unsigned slot,const prism_scene_sprite_t candidate[3],unsigned bank,
+        unsigned minute,prism_scene_weather_t weather,bool playing,uint32_t elapsed);
 #endif

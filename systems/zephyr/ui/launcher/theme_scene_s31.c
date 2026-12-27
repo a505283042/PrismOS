@@ -38,7 +38,8 @@ typedef struct {
     prism_scene_manifest_t manifest;
     prism_board_scene_t renderer;
     unsigned minute, bank;
-    bool playing, selecting;
+    bool playing, selecting, dynamic;
+    uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
 } scene_job_t;
 static scene_job_t *job;
@@ -166,6 +167,43 @@ static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t of
     if (stream==&local || !ok || atomic_load(&stop)) close_stream(stream);
     return ok && done==n && !atomic_load(&stop);
 }
+/* Worker-only, bounded fixed descriptor and asset length preflight. */
+static bool load_actor(scene_job_t *j,unsigned slot,unsigned id,prism_scene_sprite_t candidate[3])
+{
+    char path[48];
+    uint8_t bytes[PRISM_BOARD_ACTOR_BYTES];
+    if (slot<1 || slot>2 || !id || id>j->library_counts[slot-1]) return false;
+    snprintf(path,sizeof(path),"actors/a-%u-%u.pac",slot,id);
+    if (!read_range(NULL,path,sizeof(bytes),0,bytes,sizeof(bytes)) ||
+        !prism_board_library_actor(bytes,sizeof(bytes),slot,id,candidate)) return false;
+    for (unsigned i=0;i<3;i++)
+        if (!asset_check(NULL,candidate[i].path,candidate[i].bytes)) return false;
+    return true;
+}
+
+static bool load_library(scene_job_t *j)
+{
+    uint64_t n;
+    if (!stat_size("actors/library.pal",&n)) return !atomic_load(&stop);
+    uint8_t bytes[PRISM_BOARD_LIBRARY_HEADER];
+    if (n!=sizeof(bytes) || !read_range(NULL,"actors/library.pal",sizeof(bytes),0,bytes,sizeof(bytes)) ||
+        !prism_board_library_header(bytes,sizeof(bytes),j->library_counts) ||
+        !prism_board_library_base(&j->manifest)) return false;
+    j->dynamic=true;
+    for (unsigned slot=1;slot<=2;slot++) {
+        prism_scene_sprite_t candidate[3];
+        uint32_t id=j->choices[slot-1];
+        if (!id || id>j->library_counts[slot-1]) id=1;
+        if (!load_actor(j,slot,id,candidate)) {
+            id=1;
+            if (!load_actor(j,slot,id,candidate)) return false;
+        }
+        memcpy(&j->manifest.sprites[(slot-1)*3],candidate,sizeof(candidate));
+        j->choices[slot-1]=id;
+    }
+    return true;
+}
+
 static bool load_manifest(scene_job_t *j)
 {
     uint64_t n;
@@ -176,9 +214,9 @@ static bool load_manifest(scene_job_t *j)
         prism_scene_parse_scratch(bytes,(size_t)n,&j->manifest,scratch) &&
         !strcmp(j->manifest.id,"prism.fairy");
     psram_free(NULL,bytes); psram_free(NULL,scratch);
-    if (!ok || !prism_scene_check_assets(&j->manifest,asset_check,NULL)) return false;
+    if (!ok || !load_library(j) || !prism_scene_check_assets(&j->manifest,asset_check,NULL)) return false;
     for (unsigned i=0;i<2;i++) {
-        uint32_t n=j->manifest.actor_count[i];
+        uint32_t n=j->dynamic?j->library_counts[i]:j->manifest.actor_count[i];
         j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
     }
     const prism_board_scene_io_t io={j,psram_alloc,psram_free,read_range,checkpoint};
@@ -191,7 +229,18 @@ static void worker_main(void *context)
     if (!loaded) { atomic_store(&phase,JOB_FAILED); return; }
     while(!atomic_load(&stop)) {
         if (atomic_load(&phase)!=JOB_REQUEST) { aster_os_sleep_ms(5); continue; }
-        int rc=j->selecting?
+        int rc;
+        if (j->dynamic) {
+            const uint32_t active[2]={1,1};
+            if (j->selecting) {
+                unsigned slot=j->choices[0]!=j->previous[0]?1u:2u;
+                prism_scene_sprite_t candidate[3];
+                bool ok=load_actor(j,slot,j->choices[slot-1],candidate);
+                rc=prism_board_scene_replace_actor(&j->renderer,&j->manifest,slot,
+                    ok?candidate:NULL,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,j->playing,j->elapsed);
+            } else rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
+                    PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
+        } else rc=j->selecting?
             prism_board_scene_select(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
                                      j->playing,j->previous,j->choices,j->elapsed):
             prism_board_scene_render(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
@@ -518,7 +567,7 @@ static bool show(void)
     lv_obj_add_flag(status_label,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(status_label,on_actor_panel,LV_EVENT_CLICKED,NULL);
     memcpy(selected,job->choices,sizeof(selected));
-    memcpy(actor_counts,m->actor_count,sizeof(actor_counts));
+    memcpy(actor_counts,job->dynamic?job->library_counts:m->actor_count,sizeof(actor_counts));
     queued_slot=-1; selection_active=selection_failed=false;
     const prism_scene_rect_t *panel=&m->ui[PRISM_UI_CATALOG];
     list_width=panel->width; list_height=panel->height;
