@@ -74,7 +74,7 @@
   "firmware_source": {
     "repository": "a505283042/PrismOS",
     "branch": "work/p1-4-2d11b-s31-scene-backend",
-    "revision": "6d7755034b2db3bb2ba6b87468bb40525e5cfdf6",
+    "revision": "6711071c0c6ce73a2a0d150e85e82f1435689e4c",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
