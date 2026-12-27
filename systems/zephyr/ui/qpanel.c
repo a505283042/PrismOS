@@ -35,7 +35,7 @@
 #include "wifi_settings.h"
 
 #include "aster_platform.h"
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 #include "aster_power.h"
 #include "ui_shell_input.h"
 #include "ui_shell_settings.h"
@@ -129,7 +129,7 @@ static uint8_t *s_snap;
  * the sheet and cleared with it -- never left behind for the next app. */
 static bool s_frozen;
 static bool s_exit_mode, s_exit_confirmed;
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 static lv_obj_t *s_settings_title, *s_brightness_label, *s_timeout_label;
 static uint32_t s_settings_power;
 #endif
@@ -298,7 +298,7 @@ static bool forget(void)
 
 	s_scrim = s_sheet = NULL;
 	s_exit_mode = false;
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 	s_settings_title = s_brightness_label = s_timeout_label = NULL;
 	s_settings_power = 0;
 #endif
@@ -926,7 +926,7 @@ static void on_bluetooth(lv_event_t *event)
 	aster_bluetooth_settings_open(s_sheet, aster_qpanel_dismiss);
 }
 
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 static void settings_error(const char *message)
 {
 	set_label(s_settings_title, message);
@@ -1063,7 +1063,7 @@ static void build(bool settings)
 	if (has_theme) {
 		h += QP_ROW_H;
 	}
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 	uint32_t modes = 0;
 	if (settings) {
 		aster_power_caps_t caps = {0};
@@ -1123,7 +1123,7 @@ static void build(bool settings)
 
 	row = mk_row(s_sheet, QP_TITLE_H);
 	l = mk_label(row, settings ? "设置" : "控制", s_pal.fg, 0);
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 	if (settings)
 		s_settings_title = l;
 #endif
@@ -1234,7 +1234,7 @@ static void build(bool settings)
 	s_dot_sd = mk_dot(row, QP_DOT_X, QP_ROW_Y + QP_DOT_DY);
 	s_sd_lbl = mk_label(row, "SD", s_pal.fg, 0);
 	lv_obj_set_pos(s_sd_lbl, QP_TXT_X, QP_ROW_Y);
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 	if (settings)
 		build_settings_rows(dw, modes);
 #endif
@@ -1403,7 +1403,7 @@ void aster_qpanel_open(aster_qpanel_host_t host)
 	                   aster_os_uptime32() - open_start - snap_ms);
 }
 
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 void aster_qpanel_open_settings(void)
 {
 	/* The only POC-supported geometry is 460x460. Never open over an
@@ -1471,7 +1471,7 @@ void aster_qpanel_force_close(void)
 
 void aster_qpanel_tick(void)
 {
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 	settings_dispatch();
 #endif
 	aster_launcher_power_tick();

@@ -115,7 +115,7 @@ bool aster_qpanel_is_open(void);
  * leaves the sheet closed. */
 void aster_qpanel_open(aster_qpanel_host_t host);
 
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 /* Expanded launcher-only settings, using the same owned overlay and
  * palette as quick controls. No guest frame or theme mutation on open. */
 void aster_qpanel_open_settings(void);

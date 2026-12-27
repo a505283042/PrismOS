@@ -18,7 +18,7 @@ void aster_ui_shell_settings_restore_brightness(uint8_t value);
 void aster_ui_shell_settings_sync_brightness(void);
 void aster_ui_shell_settings_request_brightness(int value);
 void aster_ui_shell_settings_flush_brightness(void);
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 /* Update only the brightness field of the existing saved FLUX state;
  * false means the live setting changed but could not be persisted. */
 bool aster_ui_shell_settings_save_brightness(void);

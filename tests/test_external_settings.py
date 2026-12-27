@@ -118,17 +118,37 @@ class ExternalSettingsTest(unittest.TestCase):
             shutil.copyfile(ROOT / "common/port/aster_power.h", folder / "aster_power.h")
             (folder / "test.c").write_text(HARNESS, encoding="utf-8")
             exe = folder / "test"
-            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                            "-DCONFIG_PRISM_EXTERNAL_THEME_POC=1", "-I", str(folder),
-                            str(folder / "test.c"),
-                            "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+            for flag in ("CONFIG_PRISM_EXTERNAL_THEME_POC", "CONFIG_PRISM_S31_SCENE_BACKEND"):
+                with self.subTest(backend=flag):
+                    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                    "-D" + flag + "=1", "-I", str(folder),
+                                    str(folder / "test.c"),
+                                    "-o", str(exe)], check=True)
+                    subprocess.run([str(exe)], check=True)
+
+    @unittest.skipUnless(shutil.which("cc"), "C compiler required")
+    def test_qpanel_settings_header_in_both_backends(self):
+        # Compile the actual public header with each independent feature.
+        # The board target must not need to enable the native/schema-1 route.
+        source = '#include "qpanel.h"\nvoid probe(void) { aster_qpanel_open_settings(); }\n'
+        for flag in ("CONFIG_PRISM_EXTERNAL_THEME_POC", "CONFIG_PRISM_S31_SCENE_BACKEND"):
+            with self.subTest(backend=flag):
+                subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                                "-D" + flag + "=1", "-I", str(UI),
+                                "-x", "c", "-fsyntax-only", "-"], input=source, text=True, check=True)
+        default = subprocess.run(["cc", "-std=c11", "-Werror=implicit-function-declaration",
+                                  "-I", str(UI), "-x", "c", "-fsyntax-only", "-"],
+                                 input=source, text=True, capture_output=True)
+        self.assertNotEqual(default.returncode, 0)
 
     def test_preview_entry_and_common_overlay_contract(self):
         # Structural guard, not an LVGL/touch or real USB exercise.
         theme = (LAUNCHER / "theme_external_poc.c").read_text(encoding="utf-8")
         panel = (UI / "qpanel.c").read_text(encoding="utf-8")
         self.assertIn('aster_qpanel_open_settings();', theme)
+        s31 = (LAUNCHER / 'theme_scene_s31.c').read_text(encoding='utf-8')
+        self.assertIn('aster_qpanel_open_settings();', s31)
+        self.assertNotIn('#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC', panel)
         self.assertIn('on_flux, NULL', theme)
         self.assertIn('build(false);', panel)
         self.assertIn('build(true);', panel)

@@ -72,7 +72,7 @@ void aster_ui_shell_settings_flush_brightness(void)
     }
 }
 
-#ifdef CONFIG_PRISM_EXTERNAL_THEME_POC
+#if defined(CONFIG_PRISM_EXTERNAL_THEME_POC) || defined(CONFIG_PRISM_S31_SCENE_BACKEND)
 bool aster_ui_shell_settings_save_brightness(void)
 {
     /* FLUX always saves its legacy eight-byte state when leaving for a
