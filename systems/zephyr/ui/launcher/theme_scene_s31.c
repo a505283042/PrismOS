@@ -41,6 +41,11 @@ typedef struct {
     bool playing, selecting, dynamic;
     uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
+    prism_action_catalog_t actions[2];
+    prism_action_state_t behavior[2];
+    bool peer[2];
+    uint32_t action_starts[2],action_fallbacks;
+    uint8_t action_file[PRISM_ACTION_FILE_MAX];
 } scene_job_t;
 static scene_job_t *job;
 static atomic_int phase;
@@ -62,7 +67,7 @@ static int page,page_delta,list_width,list_height;
 static uint32_t clock_updated;
 #ifdef PRISM_SCENE_HOST_BACKEND
 static int host_minute=-1,host_playing=-1;
-static uint32_t host_peak,host_period;
+static uint32_t host_peak,host_period,host_actions[2],host_starts[2],host_fallbacks;
 #endif
 
 static void *psram_alloc(void *ctx,size_t n)
@@ -181,6 +186,73 @@ static bool load_actor(scene_job_t *j,unsigned slot,unsigned id,prism_scene_spri
     return true;
 }
 
+/* Sidecars are optional, read only by the resource worker. No action
+ * catalogue or frame is pinned globally. A damaged optional file falls
+ * back to the ordinary PAL idle/music/sleep clips. */
+static void load_actions(scene_job_t *j,unsigned slot,unsigned id)
+{
+    unsigned k=slot-1;char path[48];uint64_t n;
+    memset(&j->actions[k],0,sizeof(j->actions[k]));
+    prism_action_reset(&j->behavior[k],aster_os_uptime32()^(id*65537u+slot));
+    j->peer[k]=false;
+    snprintf(path,sizeof(path),"actors/a-%u-%u.pad",slot,id);
+    if (!stat_size(path,&n)) return;
+    if (n>sizeof(j->action_file) || n<PRISM_ACTION_HEADER ||
+        !read_range(NULL,path,(uint32_t)n,0,j->action_file,(size_t)n) ||
+        !prism_action_parse(j->action_file,(size_t)n,slot,id,&j->actions[k])) {
+        aster_service_logf(3,"scene-action: optional catalog invalid slot=%u actor=%u",slot,id);
+        return;
+    }
+    aster_service_logf(3,"scene-action: catalog slot=%u actor=%u clips=%u",
+        slot,id,(unsigned)j->actions[k].count);
+}
+static void reset_behavior(scene_job_t *j)
+{
+    for (unsigned k=0;k<2;k++) {
+        prism_board_scene_action(&j->renderer,k+1,0,NULL,0);
+        prism_action_reset(&j->behavior[k],aster_os_uptime32()^(j->choices[k]*65537u+k+1u));
+        j->peer[k]=false;
+    }
+}
+static int render_behavior(scene_job_t *j)
+{
+    const uint32_t active[2]={1,1};
+    prism_scene_plan_t plan;
+    if (!prism_scene_plan_selected(&j->manifest,j->minute,PRISM_WEATHER_UNKNOWN,j->playing,active,&plan)) return -1;
+    bool idle=!j->playing && !(j->manifest.night_mask & (1u<<plan.period));
+    bool permit=aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION);
+    if (!permit && idle) {aster_audio_qos_note_defer();return 0;}
+    bool signals[2]={false,false};
+    for (unsigned k=0;k<2;k++) {
+        unsigned old=j->renderer.action_id[k];
+        unsigned id=prism_action_tick(&j->behavior[k],&j->actions[k],j->elapsed,idle,permit,j->peer[k],&signals[k]);
+        prism_scene_sprite_t sprite;
+        j->peer[k]=false;
+        if (id && (!prism_action_sprite(&j->actions[k],id,&sprite) ||
+            (id!=old && !asset_check(NULL,sprite.path,sprite.bytes)))) {
+            j->behavior[k].active=0;j->behavior[k].elapsed_ms=0;
+            j->behavior[k].wait_ms=(uint32_t)j->actions[k].interval*1000u;
+            signals[k]=false;id=0;j->action_fallbacks++;
+            aster_service_logf(3,"scene-action: missing clip slot=%u",k+1);
+        }
+        if (!prism_board_scene_action(&j->renderer,k+1,id,id?&sprite:NULL,j->behavior[k].elapsed_ms)) return -1;
+        if (id && id!=old) j->action_starts[k]++;
+        if (id!=old) aster_service_logf(3,"scene-action: slot=%u clip=%u peer=%u",k+1,id,(unsigned)signals[k]);
+    }
+    /* Deliver one hop on the next permitted tick, no reciprocal response loop. */
+    if (idle) {j->peer[0]=signals[1];j->peer[1]=signals[0];}
+    bool optional=j->renderer.action_id[0] || j->renderer.action_id[1];
+    int rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
+                    PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
+    if (rc<0 && optional && !atomic_load(&stop)) {
+        aster_service_logf(3,"scene-action: optional frame rollback");
+        j->action_fallbacks++;reset_behavior(j);prism_board_scene_action_recover(&j->renderer);
+        rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
+                    PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
+    }
+    return rc;
+}
+
 static bool load_library(scene_job_t *j)
 {
     uint64_t n;
@@ -200,6 +272,7 @@ static bool load_library(scene_job_t *j)
         }
         memcpy(&j->manifest.sprites[(slot-1)*3],candidate,sizeof(candidate));
         j->choices[slot-1]=id;
+        load_actions(j,slot,id);
     }
     return true;
 }
@@ -231,15 +304,15 @@ static void worker_main(void *context)
         if (atomic_load(&phase)!=JOB_REQUEST) { aster_os_sleep_ms(5); continue; }
         int rc;
         if (j->dynamic) {
-            const uint32_t active[2]={1,1};
             if (j->selecting) {
                 unsigned slot=j->choices[0]!=j->previous[0]?1u:2u;
+                reset_behavior(j);
                 prism_scene_sprite_t candidate[3];
                 bool ok=load_actor(j,slot,j->choices[slot-1],candidate);
                 rc=prism_board_scene_replace_actor(&j->renderer,&j->manifest,slot,
                     ok?candidate:NULL,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,j->playing,j->elapsed);
-            } else rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
-                    PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
+                if (rc==1) load_actions(j,slot,j->choices[slot-1]);
+            } else rc=render_behavior(j);
         } else rc=j->selecting?
             prism_board_scene_select(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
                                      j->playing,j->previous,j->choices,j->elapsed):
@@ -587,6 +660,7 @@ static bool show(void)
     live=job->renderer.live; frames=1; last_request=aster_os_uptime32();
 #ifdef PRISM_SCENE_HOST_BACKEND
     host_peak=job->renderer.peak; host_period=job->renderer.period;
+    memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
 #endif
     atomic_store(&phase,JOB_IDLE);
     aster_ui_shell_settings_on_show(); aster_ui_shell_volume_discard_pending();
@@ -670,6 +744,7 @@ static void tick(void)
         frames++; live=job->renderer.live;
 #ifdef PRISM_SCENE_HOST_BACKEND
         host_peak=job->renderer.peak; host_period=job->renderer.period;
+    memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
 #endif
         if (selection_active) {
             memcpy(selected,job->choices,sizeof(selected));
@@ -684,6 +759,9 @@ static void tick(void)
         /* A valid different variant has a different active mask, so
          * normally cannot be unchanged. Keep the displayed choices. */
         if (selection_active) { selection_active=false; selection_failed=true; update_actor_panel(); }
+#ifdef PRISM_SCENE_HOST_BACKEND
+        memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
+#endif
         atomic_store(&phase,JOB_IDLE);
     }
     uint32_t now=aster_os_uptime32();
@@ -740,7 +818,9 @@ void prism_scene_host_stats(prism_scene_host_stats_t *out)
         .live=live,.peak=host_peak,.frames=frames,.period=host_period,
         .counts={ready?actor_counts[0]:0,ready?actor_counts[1]:0},
         .active={ready?selected[0]:0,ready?selected[1]:0},
-        .pending=selection_active || queued_slot>=0,.rollback=selection_failed};
+        .pending=selection_active || queued_slot>=0,.rollback=selection_failed,
+        .action={ready?host_actions[0]:0,ready?host_actions[1]:0},
+        .action_starts={ready?host_starts[0]:0,ready?host_starts[1]:0},.action_fallbacks=ready?host_fallbacks:0};
 }
 void prism_scene_host_shutdown(void)
 {

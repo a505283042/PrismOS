@@ -4,6 +4,29 @@
 #include "prism_theme_scene.h"
 #include "prism_2d.h"
 
+/* PAD/1 optional per-actor catalogue. Fixed upper bound, no catalogue-wide
+ * allocation; zero weight exports a clip but excludes autonomous playback. */
+#define PRISM_ACTION_MAX 32u
+#define PRISM_ACTION_HEADER 16u
+#define PRISM_ACTION_RECORD 20u
+#define PRISM_ACTION_FILE_MAX (PRISM_ACTION_HEADER+PRISM_ACTION_MAX*PRISM_ACTION_RECORD)
+enum { PRISM_ACTION_RESPOND=1, PRISM_ACTION_SIGNAL=2 };
+typedef struct { uint16_t x,y,w,h,frames,fps,weight,repeats,cooldown,flags; } prism_action_clip_t;
+typedef struct {
+    uint16_t slot,id,count,interval,chance;
+    prism_action_clip_t clips[PRISM_ACTION_MAX];
+} prism_action_catalog_t;
+typedef struct {
+    uint32_t rng,wait_ms,elapsed_ms,last_ms,cooldown[PRISM_ACTION_MAX];
+    unsigned active;
+    bool initialized,peer_pending;
+} prism_action_state_t;
+bool prism_action_parse(const uint8_t *,size_t,unsigned,unsigned,prism_action_catalog_t *);
+bool prism_action_sprite(const prism_action_catalog_t *,unsigned,prism_scene_sprite_t *);
+void prism_action_reset(prism_action_state_t *,uint32_t);
+unsigned prism_action_tick(prism_action_state_t *,const prism_action_catalog_t *,
+    uint32_t now,bool idle,bool permitted,bool peer,bool *signal);
+
 #define PRISM_BOARD_SCENE_LIMIT (3u * 1024u * 1024u)
 typedef struct {
     void *ctx;
@@ -27,12 +50,18 @@ typedef struct {
     uint32_t live, peak, period, mask;
     const char *sky;
     bool valid;
+    unsigned action_id[2];
+    uint32_t action_elapsed[2];
+    prism_scene_sprite_t action_sprite[2];
 } prism_board_scene_t;
 /* Single worker owns all mutable renderer state. The owner may display only
  * a completed canvas; never request a write to the displayed bank. */
 bool prism_board_scene_init(prism_board_scene_t *, const prism_scene_manifest_t *,
                             const prism_board_scene_io_t *);
 void prism_board_scene_drop(prism_board_scene_t *);
+bool prism_board_scene_action(prism_board_scene_t *,unsigned slot,unsigned id,
+    const prism_scene_sprite_t *,uint32_t elapsed);
+void prism_board_scene_action_recover(prism_board_scene_t *);
 /* -1 error (discard context), 0 unchanged, 1 complete candidate.
  * No partial canvas is ever eligible for display. */
 int prism_board_scene_render(prism_board_scene_t *, unsigned bank, unsigned minute,
