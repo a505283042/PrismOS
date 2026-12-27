@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2d14-widget-engine",
-    "revision": "e57f1a012008bf9d6fcfae70d828a83a837c73a8"
+    "branch": "work/p1-4-2d16-behavior-engine",
+    "revision": "4eb64323c8787c8cb79c48ee36ff8d161d47a085"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
