@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2d13-dynamic-action-library",
-    "revision": "d434671a7e30a5068a738c2171f5365f870863ad"
+    "branch": "work/p1-4-2d13f-stable-runtime",
+    "revision": "87e6521ef0429f3e08ae9bc2d848e532c868ea01"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
