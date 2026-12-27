@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d13-dynamic-action-library",
-    "revision": "d0e862a4481f162a453eeff18928d7330b676579",
+    "branch": "work/p1-4-2d13f-stable-runtime",
+    "revision": "cc5f440d993f7db64dfd34e866b326b517e12644",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
