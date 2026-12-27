@@ -60,6 +60,35 @@ int main(int argc,char **argv) {
     assert(prism_board_scene_render(&s,0,1300,PRISM_WEATHER_UNKNOWN,true,choices,500)==1);
     assert(pixel(s.canvas[0],0,0)==0x192b && pixel(s.canvas[1],0,0)==0x8df2);
     assert(s.live==live && s.peak<=PRISM_BOARD_SCENE_LIMIT);
+    /* Independent selection, other actor and sky are not re-read when
+     * the same frame/time are requested. */
+    uint32_t person2[2]={2,1}, both2[2]={2,2};
+    old_reads=reads;
+    assert(prism_board_scene_select(&s,1,1300,PRISM_WEATHER_UNKNOWN,true,choices,person2,500)==1);
+    assert(reads==old_reads+1);
+    assert(pixel(s.canvas[1],280,200)==0x781f && pixel(s.canvas[1],380,300)==0x07ff);
+    assert(pixel(s.canvas[0],280,200)==0xffe0);
+    old_reads=reads;
+    assert(prism_board_scene_select(&s,0,1300,PRISM_WEATHER_UNKNOWN,true,person2,both2,500)==1);
+    assert(reads==old_reads+1);
+    assert(pixel(s.canvas[0],280,200)==0x781f && pixel(s.canvas[0],380,300)==0xffff);
+    /* New actor is unavailable: reconstruct previous selection without
+     * overwriting the current displayed bank. */
+    snprintf(path,sizeof(path),"%s/layers/ly-person.rgb565a8",root);
+    assert(!remove(path));
+    uint32_t missing[2]={1,2};
+    assert(prism_board_scene_select(&s,1,1300,PRISM_WEATHER_UNKNOWN,true,both2,missing,500)==2);
+    assert(pixel(s.canvas[1],280,200)==0x781f && pixel(s.canvas[1],380,300)==0xffff);
+    assert(pixel(s.canvas[0],280,200)==0x781f && pixel(s.canvas[0],380,300)==0xffff);
+    assert(s.live==live && s.peak<=PRISM_BOARD_SCENE_LIMIT);
+    /* Recreate the diagnostic file for the older failure checks. */
+    FILE *restore=fopen(path,"wb"); assert(restore);
+    for(unsigned fr=0;fr<2;fr++) for(unsigned px=0;px<90u*160u;px++) {
+        unsigned char p[]={0,(unsigned char)(fr?0xff:0xf8),255};
+        assert(fwrite(p,1,3,restore)==3);
+    }
+    assert(!fclose(restore));
+
     cancel_at=checkpoint_count+3;
     assert(prism_board_scene_render(&s,1,600,PRISM_WEATHER_UNKNOWN,false,choices,0)==-1);
     assert(pixel(s.canvas[0],0,0)==0x192b);

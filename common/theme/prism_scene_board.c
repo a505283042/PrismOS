@@ -110,3 +110,30 @@ int prism_board_scene_render(prism_board_scene_t *s,unsigned bank,unsigned minut
     s->period=plan.period; s->mask=plan.sprite_mask; s->valid=true;
     return 1;
 }
+
+int prism_board_scene_select(prism_board_scene_t *s,unsigned bank,unsigned minute,
+                             prism_scene_weather_t weather,bool playing,
+                             const uint32_t previous[2],const uint32_t requested[2],
+                             uint32_t elapsed)
+{
+    if (!s || !s->valid || !previous || !requested || bank>1) return -1;
+    /* Reject an invalid request before touching the previous cache/sky. */
+    prism_scene_plan_t plan;
+    if (!prism_scene_plan_selected(s->manifest,minute,weather,playing,previous,&plan))
+        return -1;
+    int rc=-1;
+    if (prism_scene_plan_selected(s->manifest,minute,weather,playing,requested,&plan))
+        rc=prism_board_scene_render(s,bank,minute,weather,playing,requested,elapsed);
+    if (rc>=0) return rc;
+    /* Rendering may have evicted the old slot or partially loaded/tinted
+     * a frame. Rebuild from validated previous choices, without touching
+     * the displayed canvas or retaining a second actor cache. */
+    for (unsigned i=0;i<PRISM_SCENE_MAX_SPRITES;i++) {
+        drop(s,&s->cache[i].pixels,s->cache[i].bytes);
+        memset(&s->cache[i],0,sizeof(s->cache[i]));
+    }
+    s->valid=false; s->sky=NULL;
+    memset(s->stamps,0,sizeof(s->stamps));
+    rc=prism_board_scene_render(s,bank,minute,weather,playing,previous,elapsed);
+    return rc==1?2:-1;
+}

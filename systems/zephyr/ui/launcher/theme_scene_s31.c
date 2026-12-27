@@ -22,7 +22,7 @@
 
 #define SCENE_ROOT "/SD:/aster/themes/prism.fairy/"
 enum { MAX_ROWS=6, ROW_H=48, NAV_H=40, GAP=8 };
-enum { JOB_IDLE, JOB_REQUEST, JOB_READY, JOB_UNCHANGED, JOB_FAILED };
+enum { JOB_IDLE, JOB_REQUEST, JOB_READY, JOB_UNCHANGED, JOB_ROLLED_BACK, JOB_FAILED };
 typedef struct {
     aster_os_file_t file;
     char path[PRISM_SCENE_PATH_BYTES];
@@ -34,8 +34,8 @@ typedef struct {
     prism_scene_manifest_t manifest;
     prism_board_scene_t renderer;
     unsigned minute, bank;
-    bool playing;
-    uint32_t elapsed, choices[2];
+    bool playing, selecting;
+    uint32_t elapsed, choices[2], previous[2];
 } scene_job_t;
 static scene_job_t *job;
 static atomic_int phase;
@@ -46,6 +46,11 @@ static unsigned front;
 static uint32_t last_request, started, live, frames;
 static lv_obj_t *root,*image,*clock_label,*date_label,*status_label,*brand,*catalog,*notice;
 static lv_image_dsc_t desc[2];
+/* UI-owned, remembered for this boot; no KV write or theme-ID change. */
+static uint32_t selected[2], actor_counts[2], queued_variant;
+static int queued_slot=-1;
+static bool selection_active, selection_failed;
+static lv_obj_t *actor_panel,*actor_labels[2],*actor_message;
 static struct { uint32_t bg,fg,surface,accent; } layout;
 static char row_ids[MAX_ROWS][64],pending_id[64];
 static int page,page_delta,list_width,list_height;
@@ -147,7 +152,10 @@ static bool load_manifest(scene_job_t *j)
         !strcmp(j->manifest.id,"prism.fairy");
     psram_free(NULL,bytes); psram_free(NULL,scratch);
     if (!ok || !prism_scene_check_assets(&j->manifest,asset_check,NULL)) return false;
-    for (unsigned i=0;i<2;i++) j->choices[i]=j->manifest.actor_count[i]?1u:0u;
+    for (unsigned i=0;i<2;i++) {
+        uint32_t n=j->manifest.actor_count[i];
+        j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
+    }
     const prism_board_scene_io_t io={j,psram_alloc,psram_free,read_range,checkpoint};
     return prism_board_scene_init(&j->renderer,&j->manifest,&io);
 }
@@ -158,9 +166,13 @@ static void worker_main(void *context)
     if (!loaded) { atomic_store(&phase,JOB_FAILED); return; }
     while(!atomic_load(&stop)) {
         if (atomic_load(&phase)!=JOB_REQUEST) { aster_os_sleep_ms(5); continue; }
-        int rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
-                                         j->playing,j->choices,j->elapsed);
-        atomic_store(&phase,rc<0?JOB_FAILED:rc?JOB_READY:JOB_UNCHANGED);
+        int rc=j->selecting?
+            prism_board_scene_select(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
+                                     j->playing,j->previous,j->choices,j->elapsed):
+            prism_board_scene_render(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
+                                     j->playing,j->choices,j->elapsed);
+        if (rc==2) memcpy(j->choices,j->previous,sizeof(j->choices));
+        atomic_store(&phase,rc<0?JOB_FAILED:rc==2?JOB_ROLLED_BACK:rc?JOB_READY:JOB_UNCHANGED);
         if (rc<0) break;
     }
     for (unsigned i=0;i<2;i++) close_stream(&j->streams[i]);
@@ -197,6 +209,7 @@ static int prepare(void)
     if (!job) return -1;
     memset(job,0,sizeof(*job));
     started=aster_os_uptime32(); sample(job,0,0);
+    memcpy(job->choices,selected,sizeof(selected));
     atomic_store(&stop,false); atomic_store(&phase,JOB_REQUEST);
     const aster_os_task_config_t cfg={.name="prism_scene",.stack_bytes=6144,
         .priority=14,.core=-1};
@@ -235,11 +248,17 @@ static void on_flux(lv_event_t *event)
     (void)aster_ui_shell_theme_request_id("flux");
 }
 
+static void close_actor_panel(void)
+{
+    if (actor_panel) lv_obj_add_flag(actor_panel,LV_OBJ_FLAG_HIDDEN);
+}
 static void on_settings(lv_event_t *event)
 {
     (void)event;
-    if (ready && !pending_id[0] && !launch_queued)
+    if (ready && !pending_id[0] && !launch_queued) {
+        close_actor_panel();
         aster_qpanel_open_settings();
+    }
 }
 
 static void on_launch(lv_event_t *event)
@@ -329,12 +348,82 @@ static void on_apps(lv_event_t *event)
 {
     (void)event;
     if (!catalog || launch_queued || pending_id[0]) return;
+    close_actor_panel();
     if (lv_obj_has_flag(catalog, LV_OBJ_FLAG_HIDDEN))
         lv_obj_remove_flag(catalog, LV_OBJ_FLAG_HIDDEN);
     else
         lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void update_actor_panel(void)
+{
+    if (!actor_panel) return;
+    for (unsigned slot=0;slot<2;slot++) {
+        char text[64];
+        const char *name=slot==0?"人物":"宠物";
+        if (!actor_counts[slot]) snprintf(text,sizeof(text),"%s  无资源",name);
+        else snprintf(text,sizeof(text),"%s  %u / %u",name,(unsigned)selected[slot],
+                      (unsigned)actor_counts[slot]);
+        aster_ui_font_warm(16,text);
+        lv_label_set_text(actor_labels[slot],text);
+    }
+    const char *message=selection_failed?"资源加载失败，已保留原搭档":
+        selection_active?"正在加载，音频优先":
+        queued_slot>=0?"等待资源调度":"选择人物或宠物";
+    aster_ui_font_warm(16,message);
+    lv_label_set_text(actor_message,message);
+}
+static void on_actor_close(lv_event_t *e)
+{
+    (void)e; close_actor_panel();
+}
+static void on_actor_step(lv_event_t *e)
+{
+    if (!ready || launch_queued || queued_slot>=0 || selection_active) return;
+    intptr_t action=(intptr_t)lv_event_get_user_data(e);
+    if (action!=1 && action!=-1 && action!=2 && action!=-2) return;
+    unsigned slot=(unsigned)(action<0?-action:action)-1u;
+    uint32_t count=actor_counts[slot], current=selected[slot];
+    if (count<2 || !current || current>count) return;
+    queued_slot=(int)slot;
+    queued_variant=action>0?(current%count)+1u:current>1u?current-1u:count;
+    selection_failed=false; update_actor_panel();
+}
+static void on_actor_panel(lv_event_t *e)
+{
+    (void)e;
+    if (!ready || launch_queued || pending_id[0] || aster_qpanel_is_open()) return;
+    if (!actor_panel) {
+        /* Bounded, lazy overlay; does not add bottom navigation or load
+         * a thumbnail/asset on the UI owner. */
+        actor_panel=lv_obj_create(root);
+        if (!actor_panel) return;
+        lv_obj_remove_style_all(actor_panel);
+        lv_obj_set_pos(actor_panel,20,125); lv_obj_set_size(actor_panel,420,210);
+        lv_obj_clear_flag(actor_panel,LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(actor_panel,lv_color_hex(layout.bg),0);
+        lv_obj_set_style_bg_opa(actor_panel,LV_OPA_COVER,0);
+        for (unsigned slot=0;slot<2;slot++) {
+            int y=48+(int)slot*55;
+            intptr_t action=(intptr_t)slot+1;
+            actor_labels[slot]=label(actor_panel,"",16,250);
+            if (!actor_labels[slot]) goto fail;
+            lv_obj_set_pos(actor_labels[slot],85,y+12);
+            if (!button(actor_panel,"<",10,y,64,44,on_actor_step,(void *)(intptr_t)-action) ||
+                !button(actor_panel,">",346,y,64,44,on_actor_step,(void *)(intptr_t)action)) goto fail;
+        }
+        actor_message=label(actor_panel,"",16,400);
+        if (!actor_message) goto fail;
+        lv_obj_set_pos(actor_message,10,8);
+        if (!button(actor_panel,"关闭",150,163,120,40,on_actor_close,NULL)) goto fail;
+    }
+    if (catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(actor_panel,LV_OBJ_FLAG_HIDDEN);
+    update_actor_panel(); return;
+fail:
+    lv_obj_delete(actor_panel); actor_panel=actor_message=NULL;
+    memset(actor_labels,0,sizeof(actor_labels));
+}
 static lv_obj_t *scene_label(const char *value,unsigned px,prism_scene_ui_slot_t slot)
 {
     const prism_scene_rect_t *r=&job->manifest.ui[slot];
@@ -392,8 +481,13 @@ static bool show(void)
     brand=scene_label("FakePod",24,PRISM_UI_BRAND);
     clock_label=scene_label("--:--",48,PRISM_UI_CLOCK);
     date_label=scene_label("",20,PRISM_UI_DATE);
-    status_label=scene_label("Scene",14,PRISM_UI_STATUS);
+    status_label=scene_label("搭档",16,PRISM_UI_STATUS);
     if (!brand || !clock_label || !date_label || !status_label) return false;
+    lv_obj_add_flag(status_label,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(status_label,on_actor_panel,LV_EVENT_CLICKED,NULL);
+    memcpy(selected,job->choices,sizeof(selected));
+    memcpy(actor_counts,m->actor_count,sizeof(actor_counts));
+    queued_slot=-1; selection_active=selection_failed=false;
     const prism_scene_rect_t *panel=&m->ui[PRISM_UI_CATALOG];
     list_width=panel->width; list_height=panel->height;
     catalog=lv_obj_create(root); if (!catalog) return false;
@@ -428,6 +522,8 @@ static void hide(aster_ui_hide_reason_t reason)
     for (unsigned i=0;i<2;i++) if(desc[i].data) lv_image_cache_drop(&desc[i]);
     memset(desc,0,sizeof(desc));
     root=image=clock_label=date_label=status_label=brand=catalog=notice=NULL;
+    actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
+    queued_slot=-1; selection_active=selection_failed=false;
     pending_id[0]=0; page=page_delta=0; frames=live=0;
     stop_worker(); /* nonblocking: reap after the worker exits, never free live storage */
 }
@@ -442,7 +538,7 @@ static void touch(const aster_touch_evt_t *e)
 static void reset_drag(void) {}
 static int init(void) { return 0; }
 static void request_show(void) { want_show=true; }
-static void show_page(int dir) { (void)dir; if(catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN); }
+static void show_page(int dir) { (void)dir; close_actor_panel(); if(catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN); }
 static void step_page(int dir) { if(dir) page_delta=dir>0?1:-1; }
 static bool visible(void) { return ready; }
 static bool can_switch(void) { return ready && !pending_id[0] && !launch_queued && !quarantined; }
@@ -483,18 +579,39 @@ static void tick(void)
     bool covered=launch_queued || aster_qpanel_is_open() || aster_ui_shell_settings_pages_open() ||
         aster_ui_shell_input_contacts_down() || !lv_obj_has_flag(catalog,LV_OBJ_FLAG_HIDDEN);
     int p=atomic_load(&phase);
-    if (!covered && p==JOB_READY) {
+    if (!covered && (p==JOB_READY || p==JOB_ROLLED_BACK)) {
         if (!drain()) { quarantined=true; atomic_store(&stop,true); aster_ui_shell_theme_report_display_error(); return; }
         lv_image_cache_drop(&desc[front]);
         front=job->bank; lv_image_set_src(image,&desc[front]); colors();
-        frames++; live=job->renderer.live; atomic_store(&phase,JOB_IDLE);
-    } else if(p==JOB_UNCHANGED) atomic_store(&phase,JOB_IDLE);
+        frames++; live=job->renderer.live;
+        if (selection_active) {
+            memcpy(selected,job->choices,sizeof(selected));
+            selection_failed=p==JOB_ROLLED_BACK;
+            selection_active=false;
+            aster_service_logf(3,"scene-s31: actors person=%u pet=%u rollback=%u",
+                (unsigned)selected[0],(unsigned)selected[1],(unsigned)selection_failed);
+            update_actor_panel();
+        }
+        atomic_store(&phase,JOB_IDLE);
+    } else if(p==JOB_UNCHANGED) {
+        /* A valid different variant has a different active mask, so
+         * normally cannot be unchanged. Keep the displayed choices. */
+        if (selection_active) { selection_active=false; selection_failed=true; update_actor_panel(); }
+        atomic_store(&phase,JOB_IDLE);
+    }
     uint32_t now=aster_os_uptime32();
     /* 5 fps ceiling on hardware; defer new animation work under PCM pressure.
      * Worker additionally checks load pressure before every read/strip. */
     if (!covered && atomic_load(&phase)==JOB_IDLE && now-last_request>=200u) {
         if (aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)) {
             sample(job,front^1u,now-started);
+            memcpy(job->choices,selected,sizeof(selected));
+            job->selecting=queued_slot>=0;
+            if (job->selecting) {
+                memcpy(job->previous,selected,sizeof(selected));
+                job->choices[queued_slot]=queued_variant;
+                queued_slot=-1; selection_active=true; update_actor_panel();
+            }
             last_request=now; atomic_store(&phase,JOB_REQUEST);
         } else aster_audio_qos_note_defer();
     }

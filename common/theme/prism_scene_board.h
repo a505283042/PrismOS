@@ -38,4 +38,12 @@ void prism_board_scene_drop(prism_board_scene_t *);
 int prism_board_scene_render(prism_board_scene_t *, unsigned bank, unsigned minute,
                              prism_scene_weather_t, bool playing, const uint32_t choices[2],
                              uint32_t elapsed);
+/* Selection transaction: 2 = old selection reconstructed in staging bank.
+ * A failed new selection never publishes a partial frame or uses a second
+ * set of actor caches. If rollback itself fails, return -1 (FLUX recovery).
+ * Both choice arrays must belong to the caller and remain stable during I/O. */
+int prism_board_scene_select(prism_board_scene_t *, unsigned bank, unsigned minute,
+                             prism_scene_weather_t, bool playing,
+                             const uint32_t previous[2], const uint32_t requested[2],
+                             uint32_t elapsed);
 #endif

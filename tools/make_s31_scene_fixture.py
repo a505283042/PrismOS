@@ -19,13 +19,14 @@ def make(sd):
     for slot, prefix, x, y, w, h, colors in [
         (1,"person",276,190,90,160,(0xf800,0xffe0)),
         (2,"pet",375,294,48,56,(0x07e0,0x07ff))]:
-        name = f"layers/ly-{prefix}.rgb565a8"
-        manifest["layers"].append(dict(path=name,x=x,y=y,width=w,height=h,
-            frames=2,fps=2,when="always",periods=31,weather=127,role="character",
-            motion="still",travel=0,cycle_ms=0,slot=slot,variant=1))
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"".join(struct.pack("<HB",c,255)*(w*h) for c in colors))
+        for variant, palette in [(1,colors),(2,(0x001f,0x781f) if slot==1 else (0xf81f,0xffff))]:
+            name = f"layers/ly-{prefix}{'' if variant==1 else '-2'}.rgb565a8"
+            manifest["layers"].append(dict(path=name,x=x,y=y,width=w,height=h,
+                frames=2,fps=2,when="always",periods=31,weather=127,role="character",
+                motion="still",travel=0,cycle_ms=0,slot=slot,variant=variant))
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"".join(struct.pack("<HB",c,255)*(w*h) for c in palette))
     (root / "manifest.json").write_text(json.dumps(manifest,indent=2),encoding="ascii")
     return root
 
