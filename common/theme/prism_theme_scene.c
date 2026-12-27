@@ -149,7 +149,7 @@ static bool valid_path(const char *s, bool sprite)
 
 static const char *const period_names[] = {"dawn", "morning", "afternoon", "dusk", "night"};
 static const char *const trigger_names[] = {
-    "always", "playing"
+    "always", "playing", "idle"
 };
 
 static bool backgrounds(reader_t *r, prism_scene_manifest_t *m)
@@ -310,7 +310,8 @@ static bool layer_active(const prism_scene_sprite_t *s, unsigned period,
                          unsigned weather, bool playing)
 {
     return (s->periods & (1u << period)) && (s->weather & (1u << weather)) &&
-           (s->when != PRISM_SCENE_PLAYING || playing);
+           (s->when != PRISM_SCENE_PLAYING || playing) &&
+           (s->when != PRISM_SCENE_IDLE || !playing);
 }
 
 /* For schema 2 plan all legal states, not only the state at mount time.

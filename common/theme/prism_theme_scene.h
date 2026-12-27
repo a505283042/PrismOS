@@ -44,7 +44,7 @@ typedef enum {
 } prism_scene_weather_t;
 
 typedef enum {
-    PRISM_SCENE_ALWAYS, PRISM_SCENE_PLAYING
+    PRISM_SCENE_ALWAYS, PRISM_SCENE_PLAYING, PRISM_SCENE_IDLE
 } prism_scene_trigger_t;
 
 typedef enum {
