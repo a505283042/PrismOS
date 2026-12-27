@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2d13f6-animation-10fps",
-      "revision": "62e116ea80ddd4db7ca16e253bac10b144416458",
+      "revision": "e3f01852864caaadbb2d54eddc3aa0be7d126404",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -74,7 +74,7 @@
   "firmware_source": {
     "repository": "a505283042/PrismOS",
     "branch": "work/p1-4-2d13f6-animation-10fps",
-    "revision": "9004b5aff866157d06efab9e940af9a4259e295f",
+    "revision": "d1183680a97dba229f860fc86a5a2f0672afb80b",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
