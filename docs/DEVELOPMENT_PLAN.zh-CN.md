@@ -1464,3 +1464,11 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 
 - Windows/Linux native 新增 --scene-runtime，直接编译 S31 通用 scene adapter、worker、双 bank、actor 资源选择及 Audio QoS 策略，旧 --scene-engine 原生参考继续独立构建。Qt 增加模拟 PCM 水位、SD 延迟、时段和诊断工具；不等于实测真机音频或 DMA。
 - 固件源码 83c98aa7cfe085f325bf6ae9e0a0c39472b5acd1，模拟器 76dbf78f94d7315851fc2c90e1695fdc62350da7。本地真实 pthread/QoS 主机测试 PASS，Python 入口语法验证 PASS；完整 native CI 和 Windows、真机待验收。详细 [开发模式](SIMULATOR_UNIFIED_RUNTIME.zh-CN.md)。
+
+
+### P1.4.2d.12a — Fairy Actor Library & Asset Migration
+
+- 已实现：旧 PRAC/ASTI/PRAP 迁移、原始混合图像目录索引、按选中角色编包、idle/playing 互斥状态；Fairy 内人物宠物独立资源，不影响 FLUX、音频核心与 SDK ABI。
+- 当前每 slot 8 variants、总 32 layers 上限；完整索引不等于全部角色可即时切换。真机验收待后续里程碑。
+- 使用说明：[FAIRY_ASSET_MIGRATION.zh-CN.md](FAIRY_ASSET_MIGRATION.zh-CN.md)。
+- 源码绑定：dc8700f51ad18192695416c30e339237f77ec225；模拟器：c3bfe3a5777f5eee3c51860e035fd8772b10af56。
