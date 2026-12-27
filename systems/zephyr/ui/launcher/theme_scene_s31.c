@@ -77,7 +77,11 @@ static lv_obj_t *actor_panel,*actor_labels[2],*actor_message;
 static struct { uint32_t bg,fg,surface,accent; } layout;
 static char row_ids[MAX_ROWS][64],pending_id[64];
 static int page,page_delta,list_width,list_height;
-static uint32_t clock_updated;
+static uint32_t clock_updated,music_updated;
+static lv_obj_t *music_card,*music_track,*music_artist,*music_progress,*music_elapsed,*music_duration;
+static lv_obj_t *music_controls[3],*music_glyphs[3][2];
+static bool music_known;
+static unsigned music_state;
 #ifdef PRISM_SCENE_HOST_BACKEND
 static int host_minute=-1,host_playing=-1;
 static uint32_t host_peak,host_period,host_actions[2],host_starts[2],host_fallbacks;
@@ -436,6 +440,130 @@ static lv_obj_t *label(lv_obj_t *parent, const char *text, unsigned px, int widt
     return obj;
 }
 
+static void media_control(uint32_t command){
+    aster_player_request_t q={.size=sizeof(q),.version=1,.command=command};
+    if(music_known)(void)aster_player_service_control(&q);
+}
+static void on_prev(lv_event_t *e){(void)e;media_control(ASTER_PLAYER_PREVIOUS);}
+static void on_next(lv_event_t *e){(void)e;media_control(ASTER_PLAYER_NEXT);}
+static void on_play(lv_event_t *e){
+    (void)e;
+    aster_player_info_t info={.size=sizeof(info),.version=1};
+    if(!music_known || aster_player_service_info(&info))return;
+    if(info.state==ASTER_PLAYER_PLAYING)media_control(ASTER_PLAYER_PAUSE);
+    else if(info.state==ASTER_PLAYER_PAUSED)media_control(ASTER_PLAYER_RESUME);
+}
+/* Vector line icons, independent of cpfont symbol coverage. */
+static const lv_point_precise_t prev_arrow[]={{16,9},{5,17},{16,25}};
+static const lv_point_precise_t next_arrow[]={{5,9},{16,17},{5,25}};
+static const lv_point_precise_t play_arrow[]={{9,8},{23,17},{9,26},{9,8}};
+static const lv_point_precise_t prev_bar[]={{3,8},{3,26}};
+static const lv_point_precise_t next_bar[]={{23,8},{23,26}};
+static const lv_point_precise_t pause_left[]={{11,8},{11,26}};
+static const lv_point_precise_t pause_right[]={{21,8},{21,26}};
+static lv_obj_t *line_icon(lv_obj_t *parent,const lv_point_precise_t *p,uint32_t count){
+    lv_obj_t *o=lv_line_create(parent);if(!o)return NULL;
+    lv_line_set_points(o,p,count);lv_obj_set_size(o,30,34);lv_obj_center(o);
+    lv_obj_set_style_line_width(o,3,0);lv_obj_set_style_line_rounded(o,true,0);
+    lv_obj_clear_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;
+}
+static bool music_button(unsigned idx,int x,lv_event_cb_t cb){
+    lv_obj_t *b=lv_button_create(music_card);if(!b)return false;music_controls[idx]=b;
+    lv_obj_set_size(b,58,40);lv_obj_set_pos(b,x,112);lv_obj_set_style_pad_all(b,0,0);
+    lv_obj_set_style_radius(b,14,0);lv_obj_set_style_shadow_width(b,0,0);
+    music_glyphs[idx][0]=line_icon(b,idx==0?prev_arrow:idx==1?play_arrow:next_arrow,idx==1?4:3);
+    music_glyphs[idx][1]=line_icon(b,idx==0?prev_bar:idx==1?pause_right:next_bar,2);
+    if(!music_glyphs[idx][0]||!music_glyphs[idx][1])return false;
+    if(idx==1)lv_obj_add_flag(music_glyphs[idx][1],LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,NULL);return true;
+}
+static void set_play_icon(bool active){
+    lv_line_set_points(music_glyphs[1][0],active?pause_left:play_arrow,active?2:4);
+    if(active)lv_obj_remove_flag(music_glyphs[1][1],LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(music_glyphs[1][1],LV_OBJ_FLAG_HIDDEN);
+}
+static void music_colors(bool night){
+    uint32_t fg=night?0xf3f0db:0x36552e,sub=night?0xb8cbd8:0x647e50;
+    lv_obj_set_style_bg_color(music_card,lv_color_hex(night?0x23374e:0xfff9e5),0);
+    lv_obj_set_style_border_color(music_card,lv_color_hex(night?0x8da9bb:0xe5e8c6),0);
+    lv_obj_set_style_text_color(music_track,lv_color_hex(fg),0);
+    lv_obj_set_style_text_color(music_artist,lv_color_hex(sub),0);
+    lv_obj_set_style_text_color(music_elapsed,lv_color_hex(sub),0);
+    lv_obj_set_style_text_color(music_duration,lv_color_hex(sub),0);
+    lv_obj_set_style_bg_color(music_progress,lv_color_hex(night?0x53677a:0xd7dfbd),LV_PART_MAIN);
+    lv_obj_set_style_bg_color(music_progress,lv_color_hex(night?0xd8dfa4:0x74954c),LV_PART_INDICATOR);
+    for(unsigned k=0;k<3;k++){
+        lv_obj_set_style_bg_color(music_controls[k],lv_color_hex(night?0x48617a:0x74954c),0);
+        for(unsigned j=0;j<2;j++)lv_obj_set_style_line_color(music_glyphs[k][j],lv_color_hex(0xffffee),0);
+    }
+}
+static void label_change(lv_obj_t *o,const char *s,unsigned px){
+    if(strcmp(lv_label_get_text(o),s)){aster_ui_font_warm(px,s);lv_label_set_text(o,s);}
+}
+static void fmt_duration(char *out,size_t n,uint32_t ms){
+    uint32_t sec=ms/1000;snprintf(out,n,"%u:%02u",(unsigned)(sec/60),(unsigned)(sec%60));
+}
+static void poll_media(void){
+    aster_player_info_t info={.size=sizeof(info),.version=1};
+    music_known=aster_player_service_info(&info)==0;
+    unsigned previous=music_state;music_state=music_known?info.state:ASTER_PLAYER_IDLE;
+    info.title[sizeof(info.title)-1]=0;info.artist[sizeof(info.artist)-1]=0;
+    const char *s=music_known&&info.title[0]?info.title:"音乐";
+    const char *a=music_known&&info.artist[0]?info.artist:music_state==ASTER_PLAYER_OPENING?"正在打开":music_state==ASTER_PLAYER_ERROR?"播放失败":info.title[0]?"":"尚未播放";
+    label_change(music_track,s,20);
+    label_change(music_artist,a,16);
+    bool valid=music_known&&info.duration_ms&&(info.mode!=ASTER_PLAYER_BLUETOOTH||(info.flags&ASTER_PLAYER_F_POSITION));
+    uint32_t pos=valid?(info.position_ms>info.duration_ms?info.duration_ms:info.position_ms):0;
+    int value=valid?(int)((uint64_t)pos*1000/info.duration_ms):0;
+    if(lv_bar_get_value(music_progress)!=value)lv_bar_set_value(music_progress,value,LV_ANIM_OFF);
+    char t[24];if(valid)fmt_duration(t,sizeof(t),pos);else strcpy(t,"--:--");label_change(music_elapsed,t,14);
+    if(music_known&&info.duration_ms)fmt_duration(t,sizeof(t),info.duration_ms);else strcpy(t,"--:--");label_change(music_duration,t,14);
+    if(previous!=music_state)set_play_icon(music_state==ASTER_PLAYER_PLAYING);
+    for(unsigned i=0;i<3;i++){
+        bool enabled=music_known&&(i!=1||music_state==ASTER_PLAYER_PLAYING||music_state==ASTER_PLAYER_PAUSED);
+        if(enabled && lv_obj_has_state(music_controls[i],LV_STATE_DISABLED))lv_obj_remove_state(music_controls[i],LV_STATE_DISABLED);
+        else if(!enabled && !lv_obj_has_state(music_controls[i],LV_STATE_DISABLED))lv_obj_add_state(music_controls[i],LV_STATE_DISABLED);
+    }
+}
+/* Live player UI; no album art, new asset stream, decoder or timer. */
+static lv_obj_t *music_label(const char *text,int x,int y,int w,unsigned px)
+{
+    lv_obj_t *o=label(music_card,text,px,w);
+    if(o){lv_obj_set_pos(o,x,y);lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_LEFT,0);}
+    return o;
+}
+static bool music_create(void)
+{
+    music_card=lv_obj_create(root);
+    if(!music_card)return false;
+    lv_obj_remove_style_all(music_card);
+    lv_obj_set_size(music_card,226,164);lv_obj_set_pos(music_card,20,184);
+    lv_obj_set_style_pad_all(music_card,0,0);
+    lv_obj_set_style_bg_opa(music_card,LV_OPA_90,0);
+    lv_obj_set_style_radius(music_card,18,0);lv_obj_set_style_border_width(music_card,1,0);
+    lv_obj_clear_flag(music_card,LV_OBJ_FLAG_SCROLLABLE);
+    music_track=music_label("音乐",14,10,196,20);
+    music_artist=music_label("尚未播放",14,41,196,16);
+    music_progress=lv_bar_create(music_card);
+    music_elapsed=music_label("--:--",14,82,94,14);
+    music_duration=music_label("--:--",115,82,95,14);
+    if(!music_track||!music_artist||!music_progress||!music_elapsed||!music_duration)return false;
+    lv_obj_set_pos(music_progress,14,70);lv_obj_set_size(music_progress,196,6);
+    lv_bar_set_range(music_progress,0,1000);
+    lv_obj_set_style_text_align(music_duration,LV_TEXT_ALIGN_RIGHT,0);
+    if(!music_button(0,14,on_prev)||!music_button(1,83,on_play)||!music_button(2,152,on_next))return false;
+    music_known=false;music_state=ASTER_PLAYER_IDLE;
+    music_updated=aster_os_uptime32();
+    poll_media();
+    return true;
+}
+static void music_reset(void)
+{
+    music_card=music_track=music_artist=music_progress=music_elapsed=music_duration=NULL;
+    memset(music_controls,0,sizeof(music_controls));memset(music_glyphs,0,sizeof(music_glyphs));
+    music_known=false;music_state=ASTER_PLAYER_IDLE;music_updated=0;
+}
+
 static void on_flux(lv_event_t *event)
 {
     (void)event;
@@ -644,6 +772,7 @@ static void colors(void)
         job->manifest.night_text:job->manifest.day_text;
     lv_obj_t *labels[]={clock_label,date_label,status_label,brand};
     for(unsigned i=0;i<4;i++) lv_obj_set_style_text_color(labels[i],lv_color_hex(c),0);
+    music_colors((job->manifest.night_mask & (1u<<job->renderer.period))!=0);
 }
 static void update_clock(void)
 {
@@ -724,6 +853,7 @@ static bool show(void)
     if (!brand || !clock_label || !date_label || !status_label) return false;
     lv_obj_add_flag(status_label,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(status_label,on_actor_panel,LV_EVENT_CLICKED,NULL);
+    if(!music_create())return false;
     memcpy(selected,job->choices,sizeof(selected));
     memcpy(actor_counts,job->dynamic?job->library_counts:m->actor_count,sizeof(actor_counts));
     queued_slot=-1; selection_active=selection_failed=false;
@@ -773,6 +903,7 @@ static void hide(aster_ui_hide_reason_t reason)
         if(layer_desc[k][b].data)lv_image_cache_drop(&layer_desc[k][b]);
     memset(layer_desc,0,sizeof(layer_desc));memset(layer_image,0,sizeof(layer_image));
     root=image=clock_label=date_label=status_label=brand=catalog=notice=NULL;
+    music_reset();
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
     queued_slot=-1; selection_active=selection_failed=false;
     pending_id[0]=0; page=page_delta=0; frames=live=0;
@@ -887,6 +1018,9 @@ static void tick(void)
             last_request=now; atomic_store(&phase,JOB_REQUEST);
         } else if(!fps || governor.mode>=PR_ANIM_PROTECT)
             aster_audio_qos_note_defer();
+    }
+    if(!covered && !prism_anim_hold(governor.mode) && now-music_updated>=500u) {
+        music_updated=now;poll_media();
     }
     update_clock();
     aster_ui_shell_settings_flush_brightness(); aster_ui_shell_volume_flush();
