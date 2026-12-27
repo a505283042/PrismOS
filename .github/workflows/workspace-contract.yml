@@ -103,3 +103,6 @@ jobs:
           python -m unittest discover -s PrismOS/tests -p test_theme_scene.py -v
           python -m unittest discover -s PrismOS/tests -p test_prism_2d.py -v
           PRISM_FIRMWARE_TEST="$PWD/PrismOS" python -m unittest discover -s prism-themes/tools/scene-studio -p test_studio.py -v
+
+      - name: Optional PAD action descriptor and scheduling regression
+        run: python -m unittest discover -s PrismOS/tests -p test_fairy_action_library.py -v

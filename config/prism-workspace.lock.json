@@ -22,8 +22,8 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-4-2d12b-dynamic-actor-library",
-      "revision": "4fe553e41ffd7fb728d5f3e352c5039a813db54c",
+      "branch": "work/p1-4-2d13-dynamic-action-library",
+      "revision": "d434671a7e30a5068a738c2171f5365f870863ad",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d12b-dynamic-actor-library",
-    "revision": "86654c45156d4dd7e4aca2649f70509f01f9cdfd",
+    "branch": "work/p1-4-2d13-dynamic-action-library",
+    "revision": "d0e862a4481f162a453eeff18928d7330b676579",
     "policy": "source-exact-metadata-only-descendants"
   }
 }

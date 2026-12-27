@@ -1480,3 +1480,10 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 本地工具编完整混合目录，保留完整源索引；boss 按 stand 拆分，分类按文件名可覆盖。未改 SDK ABI；未做 S31 真机验收。
 - 使用说明：[FAIRY_STREAMING_LIBRARY.zh-CN.md](FAIRY_STREAMING_LIBRARY.zh-CN.md)。
 - 源码绑定：86654c45156d4dd7e4aca2649f70509f01f9cdfd；模拟器：4fe553e41ffd7fb728d5f3e352c5039a813db54c。
+
+
+### P1.4.2d.13a–e — 全动作动态资源与行为调度
+
+- 可选 PAD/1 侧车，全部动作流式访问；PAL/1 基础三状态兼容；日间待机权重、间隔、冷却、单次伙伴响应；音频 QoS 复用现有 worker，Pixel 3MiB 硬上限不变。
+- Studio V4.2 全动作配置与独立资源导出。原始素材保留本地，不入 Git。
+- 本地主机 C 合约/调度/渲染、旧 PAL 和全规模合成编包通过；完整 native CI、真实 Windows GUI、S31 物理音频待验收。参见 docs/FAIRY_ACTION_LIBRARY.zh-CN.md。
