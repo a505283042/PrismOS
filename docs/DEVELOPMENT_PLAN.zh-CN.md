@@ -1472,3 +1472,11 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 当前每 slot 8 variants、总 32 layers 上限；完整索引不等于全部角色可即时切换。真机验收待后续里程碑。
 - 使用说明：[FAIRY_ASSET_MIGRATION.zh-CN.md](FAIRY_ASSET_MIGRATION.zh-CN.md)。
 - 源码绑定：dc8700f51ad18192695416c30e339237f77ec225；模拟器：c3bfe3a5777f5eee3c51860e035fd8772b10af56。
+
+
+### P1.4.2d.12b — Dynamic Actor Streaming Library
+
+- PAL/1 动态描述：每 slot 128 资源，当前 manifest 仅 6 动作描述，人物宠物独立切换；异步 worker 检查并回滚，音频优先与 FLUX 救援保持。
+- 本地工具编完整混合目录，保留完整源索引；boss 按 stand 拆分，分类按文件名可覆盖。未改 SDK ABI；未做 S31 真机验收。
+- 使用说明：[FAIRY_STREAMING_LIBRARY.zh-CN.md](FAIRY_STREAMING_LIBRARY.zh-CN.md)。
+- 源码绑定：86654c45156d4dd7e4aca2649f70509f01f9cdfd；模拟器：4fe553e41ffd7fb728d5f3e352c5039a813db54c。
