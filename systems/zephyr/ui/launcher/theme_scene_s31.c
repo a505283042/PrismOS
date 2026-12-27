@@ -39,7 +39,7 @@ typedef struct {
     prism_scene_manifest_t manifest;
     prism_board_scene_t renderer;
     unsigned minute, bank, background_choice;
-    bool playing, selecting, dynamic, hires, prefetching;
+    bool playing, selecting, dynamic, prefetching;
     uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
     prism_action_catalog_t actions[2];
@@ -60,7 +60,8 @@ static lv_image_dsc_t desc[2], layer_desc[3][2];
 static lv_obj_t *layer_image[3];
 static uint8_t layer_front[3];
 static prism_anim_governor_t governor;
-static unsigned stagger, background_mode, shown_period;
+static unsigned stagger, background_mode, shown_period, target_fps;
+static uint32_t actor_presented[2];
 static uint32_t stable_peak,stable_hits,stable_reads;
 static bool stable_layered;
 static unsigned pressure(void)
@@ -103,11 +104,10 @@ static bool checkpoint(void *ctx)
 {
     scene_job_t *j=ctx;
     if(j && j->prefetching) {
-        aster_audio_prefetch_window_t w={0};
         return !atomic_load(&stop) && atomic_load(&phase)==JOB_IDLE &&
             pressure()==PR_ANIM_NORMAL && atomic_load(&allow_prefetch) &&
             aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION) &&
-            (!aster_audio_prefetch_window(&w) || !w.active || w.eof);
+            aster_resource_io_try(ASTER_RESOURCE_BACKGROUND_IO,0).allowed;
     }
     if (!aster_audio_io_qos_wait(&stop)) return false;
     aster_audio_io_qos_yield();
@@ -200,8 +200,10 @@ static bool load_actor(scene_job_t *j,unsigned slot,unsigned id,prism_scene_spri
     snprintf(path,sizeof(path),"actors/a-%u-%u.pac",slot,id);
     if (!read_range(NULL,path,sizeof(bytes),0,bytes,sizeof(bytes)) ||
         !prism_board_library_actor(bytes,sizeof(bytes),slot,id,candidate)) return false;
-    for (unsigned i=0;i<3;i++)
+    for (unsigned i=0;i<3;i++) {
         if (!asset_check(NULL,candidate[i].path,candidate[i].bytes)) return false;
+        candidate[i].fps=prism_board_runtime_fps(candidate[i].frames,candidate[i].fps);
+    }
     return true;
 }
 
@@ -221,6 +223,10 @@ static void load_actions(scene_job_t *j,unsigned slot,unsigned id)
         !prism_action_parse(j->action_file,(size_t)n,slot,id,&j->actions[k])) {
         aster_service_logf(3,"scene-action: optional catalog invalid slot=%u actor=%u",slot,id);
         return;
+    }
+    for (unsigned i=0;i<j->actions[k].count;i++) {
+        prism_action_clip_t *a=&j->actions[k].clips[i];
+        a->fps=prism_board_runtime_fps(a->frames,a->fps);
     }
     aster_service_logf(3,"scene-action: catalog slot=%u actor=%u clips=%u",
         slot,id,(unsigned)j->actions[k].count);
@@ -325,7 +331,8 @@ static void worker_main(void *context)
     while(!atomic_load(&stop)) {
         if (atomic_load(&phase)!=JOB_REQUEST) {
             if (atomic_load(&phase)==JOB_IDLE && j->dynamic && atomic_load(&allow_prefetch) &&
-                pressure()==PR_ANIM_NORMAL) {
+                pressure()==PR_ANIM_NORMAL &&
+                aster_resource_io_try(ASTER_RESOURCE_BACKGROUND_IO,0).allowed) {
                 j->prefetching=true;prism_board_scene_prefetch(&j->renderer);j->prefetching=false;
             }
             aster_os_sleep_ms(5); continue;
@@ -374,7 +381,6 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     j->minute=(!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60)?t.hour*60u+t.minute:480u;
     aster_player_info_t player={.size=sizeof(player),.version=1};
     j->playing=!aster_player_service_info(&player) && player.state==ASTER_PLAYER_PLAYING;
-    j->hires=j->playing && player.rate>=88200;
 #ifdef PRISM_SCENE_HOST_BACKEND
     if(host_minute>=0) j->minute=(unsigned)host_minute;
     if(host_playing>=0) j->playing=host_playing!=0;
@@ -382,7 +388,6 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     j->background_choice=background_mode;
     if(j->background_choice && j->manifest.period_count==2)
         j->minute=j->manifest.period_start[j->background_choice-1u];
-    atomic_store(&allow_prefetch,!j->playing);
     j->bank=bank; j->elapsed=elapsed;
 }
 static int prepare(void)
@@ -398,6 +403,7 @@ static int prepare(void)
     memset(job,0,sizeof(*job));
     started=aster_os_uptime32(); sample(job,0,0);
     memcpy(job->choices,selected,sizeof(selected));
+    atomic_store(&allow_prefetch,false);
     atomic_store(&stop,false); atomic_store(&phase,JOB_REQUEST);
     const aster_os_task_config_t cfg={.name="prism_scene",.stack_bytes=6144,
         .priority=14,.core=-1};
@@ -677,6 +683,7 @@ static bool publish_layers(bool initial)
         lv_image_set_src(layer_image[k],d);
         lv_obj_set_pos(layer_image[k],b->x,b->y);
         layer_front[k]=(uint8_t)bank;
+        if(k)actor_presented[k-1]++;
     }
     return true;
 }
@@ -699,6 +706,7 @@ static bool show(void)
     lv_obj_set_style_bg_color(root,lv_color_hex(layout.bg),0);
     lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);
     front=job->bank;
+    actor_presented[0]=actor_presented[1]=0;target_fps=0;
     if(job->dynamic) {
         if(!publish_layers(true))return false;
     } else {
@@ -768,6 +776,7 @@ static void hide(aster_ui_hide_reason_t reason)
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
     queued_slot=-1; selection_active=selection_failed=false;
     pending_id[0]=0; page=page_delta=0; frames=live=0;
+    actor_presented[0]=actor_presented[1]=0;target_fps=0;
     stop_worker(); /* nonblocking: reap after the worker exits, never free live storage */
 }
 static void touch(const aster_touch_evt_t *e)
@@ -804,7 +813,7 @@ static void tick(void)
     }
     aster_ui_shell_input_poll(touch,reset_drag);
     aster_launcher_power_tick();
-    if (aster_ui_shell_power_is_off()) return;
+    if (aster_ui_shell_power_is_off()) {atomic_store(&allow_prefetch,false);target_fps=0;return;}
     if (aster_ui_fonts_poll()) lv_obj_invalidate(aster_ui_lvgl_screen());
     if (!launch_queued && !pending_id[0] && !aster_qpanel_is_open() &&
         !aster_ui_shell_settings_pages_open() && !aster_ui_shell_input_contacts_down() &&
@@ -822,6 +831,7 @@ static void tick(void)
     bool covered=launch_queued || aster_qpanel_is_open() || aster_ui_shell_settings_pages_open() ||
         aster_ui_shell_input_contacts_down() || !lv_obj_has_flag(catalog,LV_OBJ_FLAG_HIDDEN);
     prism_anim_update(&governor,pressure(),aster_os_uptime_ms());
+    atomic_store(&allow_prefetch,!covered && governor.mode==PR_ANIM_NORMAL);
     int p=atomic_load(&phase);
     if (!covered && !prism_anim_hold(governor.mode) && (p==JOB_READY || p==JOB_ROLLED_BACK)) {
         if (!drain()) { quarantined=true; atomic_store(&stop,true); aster_ui_shell_theme_report_display_error(); return; }
@@ -857,20 +867,18 @@ static void tick(void)
         atomic_store(&phase,JOB_IDLE);
     }
     uint32_t now=aster_os_uptime32();
-    /* 5 fps ceiling on hardware; defer new animation work under PCM pressure.
-     * Worker additionally checks load pressure before every read/strip. */
-    unsigned fps=prism_anim_target_fps(governor.mode,5);
-    /* Conservative 96k startup gate: at most two single-actor updates/sec,
-     * and no speculative reads. No animation work when warning/critical. */
-    if(job->hires && fps>2)fps=2;
-    if (!covered && atomic_load(&phase)==JOB_IDLE && now-last_request>=200u) {
+    /* Normal PAL cadence is independent of audio sample rate. The existing
+     * measured PCM pressure and compressed watermark still gate I/O. */
+    unsigned fps=prism_anim_target_fps(governor.mode,job->dynamic?PRISM_BOARD_NORMAL_FPS:5u);
+    target_fps=covered?0:fps;
+    if (!covered && atomic_load(&phase)==JOB_IDLE && now-last_request>=100u) {
         if (fps && now-last_request>=(1000u+fps-1u)/fps &&
             aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)) {
             sample(job,front^1u,now-started);
             memcpy(job->choices,selected,sizeof(selected));
             job->selecting=queued_slot>=0;
             job->renderer.actor_mask=job->selecting ||
-                (governor.mode==PR_ANIM_NORMAL && !job->hires)?3u:1u<<(stagger++&1u);
+                (governor.mode==PR_ANIM_NORMAL)?3u:1u<<(stagger++&1u);
             if (job->selecting) {
                 memcpy(job->previous,selected,sizeof(selected));
                 job->choices[queued_slot]=queued_variant;
@@ -887,10 +895,11 @@ static void tick(void)
 void prism_scene_stable_diagnostics(void)
 {
     printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
-           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu\n",
+           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u\n",
            (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,
            (unsigned)live,(unsigned)stable_peak,(unsigned)frames,(unsigned)stable_reads,
-           (unsigned)stable_hits,(unsigned)governor.mode,(unsigned long long)governor.hold_ms);
+           (unsigned)stable_hits,(unsigned)governor.mode,(unsigned long long)governor.hold_ms, target_fps,
+           (unsigned)actor_presented[0],(unsigned)actor_presented[1]);
 }
 const aster_ui_theme_t prism_ui_theme_scene_s31={
     .id="prism.scene",.name="Scene Engine (S31)",.init=init,.show=show,.hide=hide,

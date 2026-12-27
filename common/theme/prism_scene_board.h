@@ -27,6 +27,12 @@ void prism_action_reset(prism_action_state_t *,uint32_t);
 unsigned prism_action_tick(prism_action_state_t *,const prism_action_catalog_t *,
     uint32_t now,bool idle,bool permitted,bool peer,bool *signal);
 
+/* PAL runtime normal-pressure playback cadence. Keep static clips static;
+ * old on-disk packs remain compatible without re-export. */
+#define PRISM_BOARD_NORMAL_FPS 10u
+static inline unsigned prism_board_runtime_fps(unsigned frames,unsigned authored)
+{ return frames>1?PRISM_BOARD_NORMAL_FPS:authored; }
+
 #define PRISM_BOARD_SCENE_LIMIT (3u * 1024u * 1024u)
 typedef struct {
     void *ctx;

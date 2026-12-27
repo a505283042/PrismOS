@@ -78,6 +78,19 @@ int main(int argc,char **argv){
     assert(s.peak<=PRISM_BOARD_SCENE_LIMIT && s.live==live);
     denied=true;prism_board_scene_prefetch(&s);denied=false;
     prism_board_scene_drop(&s);assert(!live);
+    /* Old 5/2 FPS assets can run at the NEW 10 FPS runtime cadence. */
+    assert(prism_board_runtime_fps(1,0)==0);
+    assert(prism_board_runtime_fps(1,5)==5);
+    assert(prism_board_runtime_fps(20,5)==10);
+    c[0].frames=20;c[0].fps=prism_board_runtime_fps(c[0].frames,2);
+    assert(prism_scene_frame_at(&c[0],99)==0);
+    assert(prism_scene_frame_at(&c[0],100)==1);
+    assert(prism_scene_frame_at(&c[0],1900)==19);
+    assert(prism_scene_frame_at(&c[0],2000)==0);
+    assert(prism_anim_target_fps(PR_ANIM_NORMAL,PRISM_BOARD_NORMAL_FPS)==10);
+    assert(prism_anim_target_fps(PR_ANIM_PROTECT,PRISM_BOARD_NORMAL_FPS)==5);
+    assert(prism_anim_target_fps(PR_ANIM_WARNING,PRISM_BOARD_NORMAL_FPS)==0);
+    assert(prism_anim_target_fps(PR_ANIM_CRITICAL,PRISM_BOARD_NORMAL_FPS)==0);
     prism_anim_governor_t g={0};prism_anim_begin(&g,0,100);
     assert(prism_anim_update(&g,2,101)&&prism_anim_hold(g.mode));
     assert(!prism_anim_update(&g,0,200)&&prism_anim_hold(g.mode));
