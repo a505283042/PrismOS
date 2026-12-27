@@ -7,8 +7,8 @@
   },
   "simulator": {
     "repository": "a505283042/prism-sim",
-    "branch": "work/p1-4-2d11-unified-scene-runtime",
-    "revision": "b744769d56ddfa702b07ec0ec4f8262d169cda91"
+    "branch": "work/p1-4-2d12s-unified-scene-simulator",
+    "revision": "76dbf78f94d7315851fc2c90e1695fdc62350da7"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",

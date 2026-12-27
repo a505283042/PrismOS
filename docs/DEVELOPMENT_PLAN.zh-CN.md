@@ -1458,3 +1458,9 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 
 - 同一 Fairy 场景内独立切换人物/宠物槽，使用原后台 worker、音频优先、显示 drain 和回退；不新增主题。每槽最多 8 个 variant；合包工具保留背景、UI、锚点与时段合同。未导入全部 47 个角色。
 - 源码 8708262c81c2634b4db4f938ab164f768091230f。主机 parser 19、Prism2D 8、settings 3、S31 renderer 1、合包 2 项 PASS；板端完整编译、96kHz 实测仍待验收。详见 [资源库验收](FAIRY_ACTOR_LIBRARY.zh-CN.md)。
+
+
+### P1.4.2d.12s — Simulator Unified Runtime（同款异步后端）
+
+- Windows/Linux native 新增 --scene-runtime，直接编译 S31 通用 scene adapter、worker、双 bank、actor 资源选择及 Audio QoS 策略，旧 --scene-engine 原生参考继续独立构建。Qt 增加模拟 PCM 水位、SD 延迟、时段和诊断工具；不等于实测真机音频或 DMA。
+- 固件源码 83c98aa7cfe085f325bf6ae9e0a0c39472b5acd1，模拟器 76dbf78f94d7315851fc2c90e1695fdc62350da7。本地真实 pthread/QoS 主机测试 PASS，Python 入口语法验证 PASS；完整 native CI 和 Windows、真机待验收。详细 [开发模式](SIMULATOR_UNIFIED_RUNTIME.zh-CN.md)。
