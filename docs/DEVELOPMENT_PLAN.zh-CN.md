@@ -1445,3 +1445,10 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - S31 仍走已实测的 Fairy 异步资源路径与音频优先策略；不把 native schema 2 同步背景/帧读取直接移植到 S31。板端 CMake 拒绝 PRISM_STORYBOOK_POC；外部 schema 1 POC 保持显式 opt-in，默认关闭。后续 d.11b 将 schema 2 的后台 I/O、缓存提交、取消代际、显示 drain 和音频 QoS 适配为真机通用 Runtime，再进行 Fairy 资源格式桥接及迁移。当前不是 schema 2 已能在真机运行的声明。
 - 模拟器支持 `--scene-engine --fairy` 同时构建；FA 命令用于旧 Fairy 生命周期/诊断，F 保留 schema 2 数据根选择，M 为统一主题切换。无 schema 2 时原 F Fairy 命令仍可用。
 - 本地主机：19 项 scene contract、8 项 Prism2D、5 项 layout、2 项 settings、1 项实际 IDF VFS 主机桩，以及 Shell 六种编译配置与故障场景通过。缺少 CMake/完整 LVGL/ESP-IDF 环境，完整 native CI、S31 固件编译、Windows UI 和真机音频/性能复测待验证。上一阶段 96kHz 采样中最低内部 RAM 约 100 KiB、DMA 约 69 KiB，是独立实机基线，不是本合并固件实测。保持 PCM 384KiB、APLL、DMA16 与 PSRAM-prefer 编译档位。
+
+
+### P1.4.2d.11b — S31 通用场景引擎真机后端（实验候选）
+
+- 新增独立 S31 schema 2 worker、音频水位门、PSRAM 双 bank 提交、取消后 join 和 FLUX 救援；原 Fairy 与 FLUX 路径不改。默认关闭。人物/宠物/背景是 Fairy 内部资源，不是新增主题。
+- 源码 6d7755034b2db3bb2ba6b87468bb40525e5cfdf6；本地主机 scene 19、Prism2D 8、S31 renderer 1 项 PASS；ESP-IDF 编译、96kHz/24bit 播放、显示 drain 及真机内存回收尚待验收。
+- 诊断资源生成、编译开关及验收边界见 [S31 Scene Backend](S31_SCENE_BACKEND.zh-CN.md)。

@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d11-unified-scene-runtime",
-    "revision": "a9e0370d742b67256ed577e0f2b9f37907a09200",
+    "branch": "work/p1-4-2d11b-s31-scene-backend",
+    "revision": "6d7755034b2db3bb2ba6b87468bb40525e5cfdf6",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
