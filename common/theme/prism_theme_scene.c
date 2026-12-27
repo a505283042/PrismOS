@@ -432,6 +432,122 @@ static bool rect(reader_t *r, prism_scene_rect_t *p)
            p->x <= PRISM_SCENE_WIDTH - p->width && p->y <= PRISM_SCENE_HEIGHT - p->height;
 }
 
+static bool widget_palette(reader_t *r,uint32_t *fg,uint32_t *bg,uint32_t *accent)
+{
+    return take(r,'[') && number(r,fg) && *fg<=0xffffffu &&
+        take(r,',') && number(r,bg) && *bg<=0xffffffu &&
+        take(r,',') && number(r,accent) && *accent<=0xffffffu && take(r,']');
+}
+static bool widget_item(reader_t *r,prism_scene_manifest_t *m)
+{
+    static const char *const kinds[]={"clock","date","partner","music","battery","volume","audio"};
+    static const char *const actions[]={"none","settings","partner","transport"};
+    prism_widget_t w={0};
+    unsigned seen=0,kind=PRISM_WIDGET_COUNT;
+    if(!take(r,'{'))return false;
+    do {
+        char key[16];
+        if(!string(r,key,sizeof(key))||!take(r,':'))return false;
+        if(!strcmp(key,"kind")){
+            char name[16];if(!mark(&seen,1u)||!string(r,name,sizeof(name)))return false;
+            for(kind=0;kind<PRISM_WIDGET_COUNT&&strcmp(name,kinds[kind]);kind++){}
+            if(kind==PRISM_WIDGET_COUNT)return false;
+        } else if(!strcmp(key,"rect")){
+            if(!mark(&seen,2u)||!rect(r,&w.rect))return false;
+        } else if(!strcmp(key,"visible")){
+            if(!mark(&seen,4u)||!number(r,&w.visible)||w.visible>1u)return false;
+        } else if(!strcmp(key,"font")){
+            if(!mark(&seen,8u)||!number(r,&w.font)||w.font<12u||w.font>56u)return false;
+        } else if(!strcmp(key,"opacity")){
+            if(!mark(&seen,16u)||!number(r,&w.opacity)||w.opacity>255u)return false;
+        } else if(!strcmp(key,"radius")){
+            if(!mark(&seen,32u)||!number(r,&w.radius)||w.radius>32u)return false;
+        } else if(!strcmp(key,"z")){
+            if(!mark(&seen,64u)||!number(r,&w.z)||w.z>15u)return false;
+        } else if(!strcmp(key,"action")){
+            char name[16];if(!mark(&seen,128u)||!string(r,name,sizeof(name)))return false;
+            for(w.action=0;w.action<4u&&strcmp(name,actions[w.action]);w.action++){}
+            if(w.action>=4u)return false;
+        } else if(!strcmp(key,"day")){
+            if(!mark(&seen,256u)||!widget_palette(r,&w.day_fg,&w.day_bg,&w.day_accent))return false;
+        } else if(!strcmp(key,"night")){
+            if(!mark(&seen,512u)||!widget_palette(r,&w.night_fg,&w.night_bg,&w.night_accent))return false;
+        } else return false;
+        if(take(r,'}')){
+            if(seen!=1023u||!mark(&m->widget_mask,1u<<kind))return false;
+            if(kind==PRISM_WIDGET_MUSIC){
+                if(w.rect.width<200u||w.rect.height<150u||w.font<16u||w.font>24u||
+                    (w.action!=PRISM_WIDGET_TRANSPORT&&w.action!=PRISM_WIDGET_NONE))return false;
+            } else {
+                if(w.rect.height<w.font||w.rect.width<32u||
+                    w.action==PRISM_WIDGET_TRANSPORT||
+                    (w.action==PRISM_WIDGET_SELECT&&kind!=PRISM_WIDGET_PARTNER))return false;
+                if(w.action!=PRISM_WIDGET_NONE&&(w.rect.width<48u||w.rect.height<32u))return false;
+            }
+            m->widgets[kind]=w;return true;
+        }
+    }while(take(r,','));
+    return false;
+}
+static bool widgets(reader_t *r,prism_scene_manifest_t *m)
+{
+    unsigned seen=0;uint32_t version;
+    if(!take(r,'{'))return false;
+    do{
+        char key[16];
+        if(!string(r,key,sizeof(key))||!take(r,':'))return false;
+        if(!strcmp(key,"version")){
+            if(!mark(&seen,1u)||!number(r,&version)||version!=1u)return false;
+        }else if(!strcmp(key,"items")){
+            if(!mark(&seen,2u)||!take(r,'['))return false;
+            if(!take(r,']')){
+                do{if(!widget_item(r,m))return false;}while(take(r,','));
+                if(!take(r,']'))return false;
+            }
+        }else return false;
+        if(take(r,'}'))return seen==3u;
+    }while(take(r,','));
+    return false;
+}
+static bool widget_overlap(const prism_scene_rect_t *p,const prism_scene_rect_t *q)
+{
+    return p->x<q->x+q->width&&q->x<p->x+p->width&&
+           p->y<q->y+q->height&&q->y<p->y+p->height;
+}
+static bool resolve_widgets(prism_scene_manifest_t *m)
+{
+    static const unsigned slots[]={PRISM_UI_CLOCK,PRISM_UI_DATE,PRISM_UI_STATUS};
+    static const unsigned fonts[]={48,20,16};
+    for(unsigned i=0;i<PRISM_WIDGET_COUNT;i++){
+        prism_widget_t *w=&m->widgets[i];
+        if(!(m->widget_mask&(1u<<i))){
+            *w=(prism_widget_t){.font=16,.z=i,.day_fg=m->day_text,.night_fg=m->night_text,
+                .day_accent=m->panel_accent,.night_accent=m->panel_accent};
+            if(i<3){w->rect=m->ui[slots[i]];w->visible=1;w->font=fonts[i];
+                if(i==PRISM_WIDGET_PARTNER)w->action=PRISM_WIDGET_SELECT;
+            }else if(i==PRISM_WIDGET_MUSIC){
+                *w=(prism_widget_t){.rect={20,184,226,164},.visible=1,.font=20,
+                    .opacity=230,.radius=18,.z=3,.action=PRISM_WIDGET_TRANSPORT,
+                    .day_fg=0x36552e,.day_bg=0xfff9e5,.day_accent=0x74954c,
+                    .night_fg=0xf3f0db,.night_bg=0x23374e,.night_accent=0x48617a};
+            }
+        }else if(w->visible){
+            /* The system dock and FLUX rescue always remain accessible. */
+            for(unsigned j=PRISM_UI_APPS;j<=PRISM_UI_RESCUE;j++)
+                if(widget_overlap(&w->rect,&m->ui[j]))return false;
+        }
+    }
+    /* Explicitly configured interactive widgets may not obscure each other.
+     * Legacy-only layouts remain byte-for-byte backwards compatible. */
+    for(unsigned i=0;i<PRISM_WIDGET_COUNT;i++)for(unsigned j=0;j<i;j++){
+        const prism_widget_t *a=&m->widgets[i],*b=&m->widgets[j];
+        if((m->widget_mask&((1u<<i)|(1u<<j)))&&a->visible&&b->visible&&
+           a->action!=PRISM_WIDGET_NONE&&b->action!=PRISM_WIDGET_NONE&&
+           widget_overlap(&a->rect,&b->rect))return false;
+    }
+    return true;
+}
+
 static bool ui(reader_t *r, prism_scene_manifest_t *m)
 {
     static const char *const slots[] = {"brand","clock","date","status","apps",
@@ -557,6 +673,8 @@ bool prism_scene_parse_scratch(const void *bytes, size_t len, prism_scene_manife
             if (!mark(&seen, 2048u) || !timeline(&r, m)) return false;
         } else if (!strcmp(key, "weather_sky")) {
             if (!mark(&seen, 4096u) || !weather_backgrounds(&r, m)) return false;
+        } else if (!strcmp(key, "widgets")) {
+            if (!mark(&seen,8192u) || !widgets(&r,m)) return false;
         } else if (!strcmp(key, "lighting")) {
             if (!mark(&seen, 1024u) || !lighting(&r, m)) return false;
         } else return false;
@@ -572,7 +690,7 @@ bool prism_scene_parse_scratch(const void *bytes, size_t len, prism_scene_manife
                 memcpy(m->period_start, starts, sizeof(starts));
                 m->night_mask = 1u << PRISM_SCENE_NIGHT;
             }
-            if (!budget(m)) return false;
+            if (!resolve_widgets(m) || !budget(m)) return false;
             *out = *m;
             return true;
         }
@@ -862,6 +980,3 @@ bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
     *out = p;
     return true;
 }
-
-
-

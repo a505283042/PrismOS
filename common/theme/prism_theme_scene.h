@@ -85,6 +85,17 @@ typedef struct {
 } prism_scene_sprite_t;
 
 typedef struct { uint32_t x, y, width, height; } prism_scene_rect_t;
+/* Widget/1: bounded, typed data and action identifiers, never scripts. */
+typedef enum { PRISM_WIDGET_CLOCK, PRISM_WIDGET_DATE, PRISM_WIDGET_PARTNER,
+    PRISM_WIDGET_MUSIC, PRISM_WIDGET_BATTERY, PRISM_WIDGET_VOLUME,
+    PRISM_WIDGET_AUDIO, PRISM_WIDGET_COUNT } prism_widget_kind_t;
+typedef enum { PRISM_WIDGET_NONE, PRISM_WIDGET_SETTINGS, PRISM_WIDGET_SELECT,
+    PRISM_WIDGET_TRANSPORT } prism_widget_action_t;
+typedef struct {
+    prism_scene_rect_t rect;
+    uint32_t visible, font, opacity, radius, z, action;
+    uint32_t day_fg, day_bg, day_accent, night_fg, night_bg, night_accent;
+} prism_widget_t;
 typedef enum {
     PRISM_UI_BRAND, PRISM_UI_CLOCK, PRISM_UI_DATE, PRISM_UI_STATUS,
     PRISM_UI_APPS, PRISM_UI_SETTINGS, PRISM_UI_RESCUE, PRISM_UI_CATALOG,
@@ -106,6 +117,8 @@ typedef struct {
     uint32_t period_count, period_start[PRISM_SCENE_BACKGROUNDS], night_mask;
     /* Optional weather overrides: rain, snow, rain-night, snow-night. */
     char weather_sky[4][PRISM_SCENE_PATH_BYTES];
+    uint32_t widget_mask; /* explicit overrides; other slots resolved from legacy UI */
+    prism_widget_t widgets[PRISM_WIDGET_COUNT];
 } prism_scene_manifest_t;
 
 typedef struct {
@@ -224,6 +237,3 @@ typedef struct {
 bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
                            unsigned index, prism_scene_particle_t *out);
 #endif
-
-
-

@@ -77,7 +77,8 @@ static lv_obj_t *actor_panel,*actor_labels[2],*actor_message;
 static struct { uint32_t bg,fg,surface,accent; } layout;
 static char row_ids[MAX_ROWS][64],pending_id[64];
 static int page,page_delta,list_width,list_height;
-static uint32_t clock_updated,music_updated;
+static uint32_t clock_updated,music_updated,device_updated;
+static lv_obj_t *widget_objects[PRISM_WIDGET_COUNT];
 static lv_obj_t *music_card,*music_track,*music_artist,*music_progress,*music_elapsed,*music_duration;
 static lv_obj_t *music_controls[3],*music_glyphs[3][2];
 static bool music_known;
@@ -467,15 +468,24 @@ static lv_obj_t *line_icon(lv_obj_t *parent,const lv_point_precise_t *p,uint32_t
     lv_obj_set_style_line_width(o,3,0);lv_obj_set_style_line_rounded(o,true,0);
     lv_obj_clear_flag(o,LV_OBJ_FLAG_CLICKABLE);return o;
 }
+static const prism_widget_t *widget(unsigned kind){return &job->manifest.widgets[kind];}
+static int music_x(int n){return (int)(widget(PRISM_WIDGET_MUSIC)->rect.width*(unsigned)n/226u);}
+static int music_y(int n){return (int)(widget(PRISM_WIDGET_MUSIC)->rect.height*(unsigned)n/164u);}
+static unsigned music_font(unsigned old){
+    unsigned f=widget(PRISM_WIDGET_MUSIC)->font;
+    return old==20?f:old==16?f-4:f-6u<12u?12u:f-6u;
+}
 static bool music_button(unsigned idx,int x,lv_event_cb_t cb){
     lv_obj_t *b=lv_button_create(music_card);if(!b)return false;music_controls[idx]=b;
-    lv_obj_set_size(b,58,40);lv_obj_set_pos(b,x,112);lv_obj_set_style_pad_all(b,0,0);
+    lv_obj_set_size(b,music_x(58),music_y(40));lv_obj_set_pos(b,music_x(x),music_y(112));lv_obj_set_style_pad_all(b,0,0);
     lv_obj_set_style_radius(b,14,0);lv_obj_set_style_shadow_width(b,0,0);
     music_glyphs[idx][0]=line_icon(b,idx==0?prev_arrow:idx==1?play_arrow:next_arrow,idx==1?4:3);
     music_glyphs[idx][1]=line_icon(b,idx==0?prev_bar:idx==1?pause_right:next_bar,2);
     if(!music_glyphs[idx][0]||!music_glyphs[idx][1])return false;
     if(idx==1)lv_obj_add_flag(music_glyphs[idx][1],LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,NULL);return true;
+    if(widget(PRISM_WIDGET_MUSIC)->action==PRISM_WIDGET_TRANSPORT)lv_obj_add_event_cb(b,cb,LV_EVENT_CLICKED,NULL);
+    else lv_obj_clear_flag(b,LV_OBJ_FLAG_CLICKABLE);
+    return true;
 }
 static void set_play_icon(bool active){
     lv_line_set_points(music_glyphs[1][0],active?pause_left:play_arrow,active?2:4);
@@ -483,17 +493,21 @@ static void set_play_icon(bool active){
     else lv_obj_add_flag(music_glyphs[1][1],LV_OBJ_FLAG_HIDDEN);
 }
 static void music_colors(bool night){
-    uint32_t fg=night?0xf3f0db:0x36552e,sub=night?0xb8cbd8:0x647e50;
-    lv_obj_set_style_bg_color(music_card,lv_color_hex(night?0x23374e:0xfff9e5),0);
-    lv_obj_set_style_border_color(music_card,lv_color_hex(night?0x8da9bb:0xe5e8c6),0);
+    if(!music_card)return;
+    const prism_widget_t *w=widget(PRISM_WIDGET_MUSIC);
+    bool custom=job->manifest.widget_mask&(1u<<PRISM_WIDGET_MUSIC);
+    uint32_t fg=night?w->night_fg:w->day_fg,sub=custom?fg:night?0xb8cbd8:0x647e50;
+    uint32_t accent=night?w->night_accent:w->day_accent;
+    lv_obj_set_style_bg_color(music_card,lv_color_hex(night?w->night_bg:w->day_bg),0);
+    lv_obj_set_style_border_color(music_card,lv_color_hex(custom?accent:night?0x8da9bb:0xe5e8c6),0);
     lv_obj_set_style_text_color(music_track,lv_color_hex(fg),0);
     lv_obj_set_style_text_color(music_artist,lv_color_hex(sub),0);
     lv_obj_set_style_text_color(music_elapsed,lv_color_hex(sub),0);
     lv_obj_set_style_text_color(music_duration,lv_color_hex(sub),0);
-    lv_obj_set_style_bg_color(music_progress,lv_color_hex(night?0x53677a:0xd7dfbd),LV_PART_MAIN);
-    lv_obj_set_style_bg_color(music_progress,lv_color_hex(night?0xd8dfa4:0x74954c),LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(music_progress,lv_color_hex(custom?(night?w->night_bg:w->day_bg):night?0x53677a:0xd7dfbd),LV_PART_MAIN);
+    lv_obj_set_style_bg_color(music_progress,lv_color_hex(custom?accent:night?0xd8dfa4:0x74954c),LV_PART_INDICATOR);
     for(unsigned k=0;k<3;k++){
-        lv_obj_set_style_bg_color(music_controls[k],lv_color_hex(night?0x48617a:0x74954c),0);
+        lv_obj_set_style_bg_color(music_controls[k],lv_color_hex(accent),0);
         for(unsigned j=0;j<2;j++)lv_obj_set_style_line_color(music_glyphs[k][j],lv_color_hex(0xffffee),0);
     }
 }
@@ -504,23 +518,31 @@ static void fmt_duration(char *out,size_t n,uint32_t ms){
     uint32_t sec=ms/1000;snprintf(out,n,"%u:%02u",(unsigned)(sec/60),(unsigned)(sec%60));
 }
 static void poll_media(void){
+    if(!music_card&&!widget_objects[PRISM_WIDGET_AUDIO])return;
     aster_player_info_t info={.size=sizeof(info),.version=1};
     music_known=aster_player_service_info(&info)==0;
+    if(widget_objects[PRISM_WIDGET_AUDIO]){
+        char value[48];
+        if(music_known&&info.rate)snprintf(value,sizeof(value),"%lu Hz · %u bit",(unsigned long)info.rate,(unsigned)info.bits);
+        else snprintf(value,sizeof(value),"音频 --");
+        label_change(widget_objects[PRISM_WIDGET_AUDIO],value,widget(PRISM_WIDGET_AUDIO)->font);
+    }
+    if(!music_card)return;
     unsigned previous=music_state;music_state=music_known?info.state:ASTER_PLAYER_IDLE;
     info.title[sizeof(info.title)-1]=0;info.artist[sizeof(info.artist)-1]=0;
     const char *s=music_known&&info.title[0]?info.title:"音乐";
     const char *a=music_known&&info.artist[0]?info.artist:music_state==ASTER_PLAYER_OPENING?"正在打开":music_state==ASTER_PLAYER_ERROR?"播放失败":info.title[0]?"":"尚未播放";
-    label_change(music_track,s,20);
-    label_change(music_artist,a,16);
+    label_change(music_track,s,music_font(20));
+    label_change(music_artist,a,music_font(16));
     bool valid=music_known&&info.duration_ms&&(info.mode!=ASTER_PLAYER_BLUETOOTH||(info.flags&ASTER_PLAYER_F_POSITION));
     uint32_t pos=valid?(info.position_ms>info.duration_ms?info.duration_ms:info.position_ms):0;
     int value=valid?(int)((uint64_t)pos*1000/info.duration_ms):0;
     if(lv_bar_get_value(music_progress)!=value)lv_bar_set_value(music_progress,value,LV_ANIM_OFF);
-    char t[24];if(valid)fmt_duration(t,sizeof(t),pos);else strcpy(t,"--:--");label_change(music_elapsed,t,14);
-    if(music_known&&info.duration_ms)fmt_duration(t,sizeof(t),info.duration_ms);else strcpy(t,"--:--");label_change(music_duration,t,14);
+    char t[24];if(valid)fmt_duration(t,sizeof(t),pos);else strcpy(t,"--:--");label_change(music_elapsed,t,music_font(14));
+    if(music_known&&info.duration_ms)fmt_duration(t,sizeof(t),info.duration_ms);else strcpy(t,"--:--");label_change(music_duration,t,music_font(14));
     if(previous!=music_state)set_play_icon(music_state==ASTER_PLAYER_PLAYING);
     for(unsigned i=0;i<3;i++){
-        bool enabled=music_known&&(i!=1||music_state==ASTER_PLAYER_PLAYING||music_state==ASTER_PLAYER_PAUSED);
+        bool enabled=widget(PRISM_WIDGET_MUSIC)->action==PRISM_WIDGET_TRANSPORT&&music_known&&(i!=1||music_state==ASTER_PLAYER_PLAYING||music_state==ASTER_PLAYER_PAUSED);
         if(enabled && lv_obj_has_state(music_controls[i],LV_STATE_DISABLED))lv_obj_remove_state(music_controls[i],LV_STATE_DISABLED);
         else if(!enabled && !lv_obj_has_state(music_controls[i],LV_STATE_DISABLED))lv_obj_add_state(music_controls[i],LV_STATE_DISABLED);
     }
@@ -528,19 +550,22 @@ static void poll_media(void){
 /* Live player UI; no album art, new asset stream, decoder or timer. */
 static lv_obj_t *music_label(const char *text,int x,int y,int w,unsigned px)
 {
-    lv_obj_t *o=label(music_card,text,px,w);
-    if(o){lv_obj_set_pos(o,x,y);lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_LEFT,0);}
+    lv_obj_t *o=label(music_card,text,music_font(px),music_x(w));
+    if(o){lv_obj_set_pos(o,music_x(x),music_y(y));lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_LEFT,0);}
     return o;
 }
 static bool music_create(void)
 {
+    const prism_widget_t *w=widget(PRISM_WIDGET_MUSIC);
+    if(!w->visible)return true;
     music_card=lv_obj_create(root);
     if(!music_card)return false;
+    widget_objects[PRISM_WIDGET_MUSIC]=music_card;
     lv_obj_remove_style_all(music_card);
-    lv_obj_set_size(music_card,226,164);lv_obj_set_pos(music_card,20,184);
+    lv_obj_set_size(music_card,w->rect.width,w->rect.height);lv_obj_set_pos(music_card,w->rect.x,w->rect.y);
     lv_obj_set_style_pad_all(music_card,0,0);
-    lv_obj_set_style_bg_opa(music_card,LV_OPA_90,0);
-    lv_obj_set_style_radius(music_card,18,0);lv_obj_set_style_border_width(music_card,1,0);
+    lv_obj_set_style_bg_opa(music_card,w->opacity,0);
+    lv_obj_set_style_radius(music_card,w->radius,0);lv_obj_set_style_border_width(music_card,1,0);
     lv_obj_clear_flag(music_card,LV_OBJ_FLAG_SCROLLABLE);
     music_track=music_label("音乐",14,10,196,20);
     music_artist=music_label("尚未播放",14,41,196,16);
@@ -548,13 +573,12 @@ static bool music_create(void)
     music_elapsed=music_label("--:--",14,82,94,14);
     music_duration=music_label("--:--",115,82,95,14);
     if(!music_track||!music_artist||!music_progress||!music_elapsed||!music_duration)return false;
-    lv_obj_set_pos(music_progress,14,70);lv_obj_set_size(music_progress,196,6);
+    lv_obj_set_pos(music_progress,music_x(14),music_y(70));lv_obj_set_size(music_progress,music_x(196),music_y(6));
     lv_bar_set_range(music_progress,0,1000);
     lv_obj_set_style_text_align(music_duration,LV_TEXT_ALIGN_RIGHT,0);
     if(!music_button(0,14,on_prev)||!music_button(1,83,on_play)||!music_button(2,152,on_next))return false;
     music_known=false;music_state=ASTER_PLAYER_IDLE;
     music_updated=aster_os_uptime32();
-    poll_media();
     return true;
 }
 static void music_reset(void)
@@ -766,18 +790,80 @@ static lv_obj_t *scene_label(const char *value,unsigned px,prism_scene_ui_slot_t
     lv_obj_set_style_text_align(obj,LV_TEXT_ALIGN_LEFT,0);
     return obj;
 }
+static lv_obj_t *widget_label(unsigned kind,const char *text)
+{
+    const prism_widget_t *w=widget(kind);
+    if(!w->visible)return NULL;
+    lv_obj_t *o=label(root,text,w->font,w->rect.width);
+    if(!o)return NULL;
+    lv_obj_set_pos(o,w->rect.x,w->rect.y);lv_obj_set_size(o,w->rect.width,w->rect.height);
+    lv_obj_set_style_text_align(o,LV_TEXT_ALIGN_LEFT,0);
+    lv_label_set_long_mode(o,LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_bg_opa(o,w->opacity,0);
+    lv_obj_set_style_radius(o,w->radius,0);
+    lv_obj_clear_flag(o,LV_OBJ_FLAG_CLICKABLE);
+    if(w->action==PRISM_WIDGET_SETTINGS||w->action==PRISM_WIDGET_SELECT){
+        lv_obj_add_flag(o,LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(o,w->action==PRISM_WIDGET_SELECT?on_actor_panel:on_settings,LV_EVENT_CLICKED,NULL);
+    }
+    return o;
+}
+static bool widgets_create(void)
+{
+    static const char *const text[PRISM_WIDGET_COUNT]={"--:--","","搭档",NULL,"电量 --","音量 --","音频 --"};
+    memset(widget_objects,0,sizeof(widget_objects));
+    for(unsigned k=0;k<PRISM_WIDGET_COUNT;k++){
+        if(k==PRISM_WIDGET_MUSIC){if(!music_create())return false;continue;}
+        if(!widget(k)->visible)continue;
+        widget_objects[k]=widget_label(k,text[k]);
+        if(!widget_objects[k])return false;
+    }
+    clock_label=widget_objects[PRISM_WIDGET_CLOCK];date_label=widget_objects[PRISM_WIDGET_DATE];
+    status_label=widget_objects[PRISM_WIDGET_PARTNER];
+    for(unsigned z=0;z<=15u;z++)for(unsigned k=0;k<PRISM_WIDGET_COUNT;k++)
+        if(widget_objects[k]&&widget(k)->z==z)lv_obj_move_foreground(widget_objects[k]);
+    device_updated=aster_os_uptime32()-2000u;
+    poll_media();
+    return true;
+}
+static void device_widgets_update(uint32_t now)
+{
+    if(now-device_updated<2000u)return;
+    device_updated=now;
+    char value[48];
+    if(widget_objects[PRISM_WIDGET_BATTERY]){
+        aster_power_battery_t battery={0};
+        if(!aster_ui_shell_battery(&battery)&&(battery.flags&ASTER_POWER_PERCENT_VALID))
+            snprintf(value,sizeof(value),"电量 %u%%",(unsigned)battery.percent);
+        else snprintf(value,sizeof(value),"电量 --");
+        label_change(widget_objects[PRISM_WIDGET_BATTERY],value,widget(PRISM_WIDGET_BATTERY)->font);
+    }
+    if(widget_objects[PRISM_WIDGET_VOLUME]){
+        int v=aster_ui_shell_volume_display();
+        if(v>=0&&v<=100)snprintf(value,sizeof(value),"音量 %d%%",v);
+        else snprintf(value,sizeof(value),"音量 --");
+        label_change(widget_objects[PRISM_WIDGET_VOLUME],value,widget(PRISM_WIDGET_VOLUME)->font);
+    }
+}
 static void colors(void)
 {
     uint32_t c=(job->manifest.night_mask & (1u<<job->renderer.period))?
         job->manifest.night_text:job->manifest.day_text;
-    lv_obj_t *labels[]={clock_label,date_label,status_label,brand};
-    for(unsigned i=0;i<4;i++) lv_obj_set_style_text_color(labels[i],lv_color_hex(c),0);
-    music_colors((job->manifest.night_mask & (1u<<job->renderer.period))!=0);
+    bool night=(job->manifest.night_mask & (1u<<job->renderer.period))!=0;
+    lv_obj_set_style_text_color(brand,lv_color_hex(c),0);
+    for(unsigned k=0;k<PRISM_WIDGET_COUNT;k++){
+        lv_obj_t *o=widget_objects[k];
+        if(!o||k==PRISM_WIDGET_MUSIC)continue;
+        const prism_widget_t *w=widget(k);
+        lv_obj_set_style_text_color(o,lv_color_hex(night?w->night_fg:w->day_fg),0);
+        lv_obj_set_style_bg_color(o,lv_color_hex(night?w->night_bg:w->day_bg),0);
+    }
+    music_colors(night);
 }
 static void update_clock(void)
 {
     uint32_t now=aster_os_uptime32();
-    if (now-clock_updated<500u) return;
+    if ((!clock_label&&!date_label)||now-clock_updated<500u) return;
     clock_updated=now;
     aster_time_info_t t={.size=sizeof(t),.version=1};
     if (!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60) {
@@ -785,9 +871,9 @@ static void update_clock(void)
         if(host_minute>=0) { t.hour=host_minute/60; t.minute=host_minute%60; }
 #endif
         char text[32]; snprintf(text,sizeof(text),"%02u:%02u",(unsigned)t.hour,(unsigned)t.minute);
-        if (strcmp(lv_label_get_text(clock_label),text)) lv_label_set_text(clock_label,text);
+        if (clock_label && strcmp(lv_label_get_text(clock_label),text)) lv_label_set_text(clock_label,text);
         snprintf(text,sizeof(text),"%04d-%02u-%02u",(int)t.year,(unsigned)t.month,(unsigned)t.day);
-        if (strcmp(lv_label_get_text(date_label),text)) lv_label_set_text(date_label,text);
+        if (date_label && strcmp(lv_label_get_text(date_label),text)) lv_label_set_text(date_label,text);
     }
 }
 /* Exactly the original Fairy display model: immutable background image and
@@ -847,13 +933,7 @@ static bool show(void)
         lv_image_set_src(image,&desc[front]);
     }
     brand=scene_label("FakePod",24,PRISM_UI_BRAND);
-    clock_label=scene_label("--:--",48,PRISM_UI_CLOCK);
-    date_label=scene_label("",20,PRISM_UI_DATE);
-    status_label=scene_label("搭档",16,PRISM_UI_STATUS);
-    if (!brand || !clock_label || !date_label || !status_label) return false;
-    lv_obj_add_flag(status_label,LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(status_label,on_actor_panel,LV_EVENT_CLICKED,NULL);
-    if(!music_create())return false;
+    if(!brand||!widgets_create())return false;
     memcpy(selected,job->choices,sizeof(selected));
     memcpy(actor_counts,job->dynamic?job->library_counts:m->actor_count,sizeof(actor_counts));
     queued_slot=-1; selection_active=selection_failed=false;
@@ -904,6 +984,7 @@ static void hide(aster_ui_hide_reason_t reason)
     memset(layer_desc,0,sizeof(layer_desc));memset(layer_image,0,sizeof(layer_image));
     root=image=clock_label=date_label=status_label=brand=catalog=notice=NULL;
     music_reset();
+    memset(widget_objects,0,sizeof(widget_objects));device_updated=0;
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
     queued_slot=-1; selection_active=selection_failed=false;
     pending_id[0]=0; page=page_delta=0; frames=live=0;
@@ -1019,8 +1100,9 @@ static void tick(void)
         } else if(!fps || governor.mode>=PR_ANIM_PROTECT)
             aster_audio_qos_note_defer();
     }
-    if(!covered && !prism_anim_hold(governor.mode) && now-music_updated>=500u) {
-        music_updated=now;poll_media();
+    if(!covered && governor.mode==PR_ANIM_NORMAL) {
+        if(now-music_updated>=500u){music_updated=now;poll_media();}
+        device_widgets_update(now);
     }
     update_clock();
     aster_ui_shell_settings_flush_brightness(); aster_ui_shell_volume_flush();

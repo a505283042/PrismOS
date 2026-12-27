@@ -33,11 +33,16 @@ class Sprite(C.Structure):
 class Rect(C.Structure):
     _fields_ = [(n,C.c_uint32) for n in ("x","y","width","height")]
 
+class Widget(C.Structure):
+    _fields_ = [("rect", Rect)] + [(n, C.c_uint32) for n in
+        ("visible","font","opacity","radius","z","action","day_fg","day_bg","day_accent",
+         "night_fg","night_bg","night_accent")]
+
 class Manifest(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32),
                 ("backgrounds", (C.c_char * 64) * 16),
                 ("sprite_count", C.c_uint32), ("cache_bytes", C.c_uint32),
-                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32), ("weather_sky", (C.c_char * 64) * 4)]
+                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32), ("weather_sky", (C.c_char * 64) * 4), ("widget_mask", C.c_uint32), ("widgets", Widget * 7)]
 
 
 class Plan(C.Structure):
@@ -484,6 +489,32 @@ class SceneTest(unittest.TestCase):
         for id in ("prism.scene","prism.1","prism./x","aster.test","prism..a","prism."+"a"*48):
             self.reject(encode(dict(VALID,id=id)))
 
+    def test_widget_v1_defaults_and_validation(self):
+        m=self.parsed()
+        self.assertEqual(m.widget_mask,0)
+        self.assertEqual(m.widgets[3].rect.width,226)
+        self.assertEqual(m.widgets[3].action,3)
+        self.assertEqual(m.widgets[4].visible,0)
+        music=dict(kind="music",rect=[20,190,230,165],visible=1,font=20,
+            opacity=210,radius=18,z=4,action="transport",day=[0x123456,0xffffff,0x669944],
+            night=[0xffffff,0x112233,0x8899aa])
+        battery=dict(music,kind="battery",rect=[330,60,110,34],font=16,action="settings")
+        doc=dict(VALID,widgets=dict(version=1,items=[music,battery]))
+        m=self.parsed(doc)
+        self.assertEqual(m.widget_mask,(1<<3)|(1<<4))
+        self.assertEqual(m.widgets[3].rect.y,190)
+        self.assertEqual(m.widgets[4].day_fg,0x123456)
+        for bad in (dict(music,rect=[20,410,230,165]),dict(music,rect=[20,180,40,160]),
+                    dict(music,font=56),dict(music,opacity=256),dict(music,z=16),
+                    dict(music,action="shell"),dict(music,day=[0,0,0x1000000]),
+                    dict(music,visible=2),dict(music,kind="arbitrary")):
+            self.reject(encode(dict(VALID,widgets=dict(version=1,items=[bad]))))
+        self.reject(encode(dict(VALID,widgets=dict(version=2,items=[music]))))
+        self.reject(encode(dict(VALID,widgets=dict(version=1,items=[music,music]))))
+        self.reject(encode(dict(VALID,widgets=dict(version=1,items=[dict(battery,rect=[20,190,230,165]),music]))))
+        self.reject(encode(dict(VALID,widgets=dict(version=1,items=[dict(battery,rect=[16,412,136,38])]))))
+        self.assertEqual(self.parsed(dict(VALID,widgets=dict(version=1,items=[dict(music,visible=0)]))).widgets[3].visible,0)
+
     def test_asset_preflight_registry_and_output_unchanged(self):
         m=self.parsed(self.layered([self.layer("land"),self.layer("rain",weather=16)]))
         expected = {x.value: BG for x in m.backgrounds[:m.period_count]}
@@ -591,6 +622,3 @@ class SceneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-

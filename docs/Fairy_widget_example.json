@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "items": [
+    {"kind":"music","rect":[20,184,226,164],"visible":1,"font":20,"opacity":230,"radius":18,"z":3,"action":"transport","day":[3552558,16775653,7640396],"night":[15986907,2307918,4743546]},
+    {"kind":"battery","rect":[330,55,110,34],"visible":1,"font":16,"opacity":200,"radius":8,"z":4,"action":"none","day":[3552558,16775653,7640396],"night":[15986907,2307918,4743546]},
+    {"kind":"volume","rect":[330,94,110,34],"visible":1,"font":16,"opacity":200,"radius":8,"z":5,"action":"settings","day":[3552558,16775653,7640396],"night":[15986907,2307918,4743546]},
+    {"kind":"audio","rect":[250,132,190,34],"visible":1,"font":16,"opacity":200,"radius":8,"z":6,"action":"none","day":[3552558,16775653,7640396],"night":[15986907,2307918,4743546]}
+  ]
+}
