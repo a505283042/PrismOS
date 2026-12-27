@@ -22,8 +22,8 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-4-2d13-dynamic-action-library",
-      "revision": "d434671a7e30a5068a738c2171f5365f870863ad",
+      "branch": "work/p1-4-2d13f-stable-runtime",
+      "revision": "87e6521ef0429f3e08ae9bc2d848e532c868ea01",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
