@@ -15,7 +15,11 @@
 #include "aster_audio_io_qos.h"
 #include "prism_scene_board.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
+#ifdef PRISM_SCENE_HOST_BACKEND
+#include "prism_scene_host.h"
+#else
 #include <esp_heap_caps.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -55,10 +59,28 @@ static struct { uint32_t bg,fg,surface,accent; } layout;
 static char row_ids[MAX_ROWS][64],pending_id[64];
 static int page,page_delta,list_width,list_height;
 static uint32_t clock_updated;
+#ifdef PRISM_SCENE_HOST_BACKEND
+static int host_minute=-1,host_playing=-1;
+static uint32_t host_peak,host_period;
+#endif
 
 static void *psram_alloc(void *ctx,size_t n)
-{ (void)ctx; return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT); }
-static void psram_free(void *ctx,void *p) { (void)ctx; heap_caps_free(p); }
+{
+    (void)ctx;
+#ifdef PRISM_SCENE_HOST_BACKEND
+    return aster_os_alloc_external(n);
+#else
+    return heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+#endif
+}
+static void psram_free(void *ctx,void *p) {
+    (void)ctx;
+#ifdef PRISM_SCENE_HOST_BACKEND
+    aster_os_free_external(p);
+#else
+    heap_caps_free(p);
+#endif
+}
 static bool checkpoint(void *ctx)
 {
     (void)ctx;
@@ -130,6 +152,9 @@ static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t of
     size_t done=0;
     while(ok && done<n) {
         if (!checkpoint(NULL)) { ok=false; break; }
+#ifdef PRISM_SCENE_HOST_BACKEND
+        if (!prism_scene_host_read_delay(&stop) || !checkpoint(NULL)) { ok=false; break; }
+#endif
         size_t chunk=n-done;
         if (chunk>ASTER_AUDIO_QOS_CHUNK) chunk=ASTER_AUDIO_QOS_CHUNK;
         aster_service_files_lock();
@@ -195,6 +220,10 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     j->minute=(!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60)?t.hour*60u+t.minute:480u;
     aster_player_info_t player={.size=sizeof(player),.version=1};
     j->playing=!aster_player_service_info(&player) && player.state==ASTER_PLAYER_PLAYING;
+#ifdef PRISM_SCENE_HOST_BACKEND
+    if(host_minute>=0) j->minute=(unsigned)host_minute;
+    if(host_playing>=0) j->playing=host_playing!=0;
+#endif
     j->bank=bank; j->elapsed=elapsed;
 }
 static int prepare(void)
@@ -448,6 +477,9 @@ static void update_clock(void)
     clock_updated=now;
     aster_time_info_t t={.size=sizeof(t),.version=1};
     if (!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60) {
+#ifdef PRISM_SCENE_HOST_BACKEND
+        if(host_minute>=0) { t.hour=host_minute/60; t.minute=host_minute%60; }
+#endif
         char text[32]; snprintf(text,sizeof(text),"%02u:%02u",(unsigned)t.hour,(unsigned)t.minute);
         if (strcmp(lv_label_get_text(clock_label),text)) lv_label_set_text(clock_label,text);
         snprintf(text,sizeof(text),"%04d-%02u-%02u",(int)t.year,(unsigned)t.month,(unsigned)t.day);
@@ -504,6 +536,9 @@ static bool show(void)
         !button(root,"FLUX",rescue->x,rescue->y,rescue->width,rescue->height,on_flux,NULL)) return false;
     colors(); update_clock(); ready=true; want_show=false;
     live=job->renderer.live; frames=1; last_request=aster_os_uptime32();
+#ifdef PRISM_SCENE_HOST_BACKEND
+    host_peak=job->renderer.peak; host_period=job->renderer.period;
+#endif
     atomic_store(&phase,JOB_IDLE);
     aster_ui_shell_settings_on_show(); aster_ui_shell_volume_discard_pending();
     aster_service_logf(3,"scene-s31: mounted bytes=%u prepare_ms=%u", (unsigned)live,
@@ -584,6 +619,9 @@ static void tick(void)
         lv_image_cache_drop(&desc[front]);
         front=job->bank; lv_image_set_src(image,&desc[front]); colors();
         frames++; live=job->renderer.live;
+#ifdef PRISM_SCENE_HOST_BACKEND
+        host_peak=job->renderer.peak; host_period=job->renderer.period;
+#endif
         if (selection_active) {
             memcpy(selected,job->choices,sizeof(selected));
             selection_failed=p==JOB_ROLLED_BACK;
@@ -625,3 +663,42 @@ const aster_ui_theme_t prism_ui_theme_scene_s31={
     .idle_wait_ms=idle_wait,.is_visible=visible,.can_switch=can_switch,.palette=palette,
     .art_stats=stats,.power_error=power_error,.prepare=prepare,.cancel_prepare=cancel_prepare
 };
+
+#ifdef PRISM_SCENE_HOST_BACKEND
+bool prism_scene_host_minute(int minute)
+{
+    if (minute< -1 || minute>=1440) return false;
+    host_minute=minute; return true;
+}
+bool prism_scene_host_playing(int playing)
+{
+    if (playing< -1 || playing>1) return false;
+    host_playing=playing; return true;
+}
+bool prism_scene_host_actor(unsigned slot,unsigned variant)
+{
+    if (!ready || slot<1 || slot>2 || !variant || variant>actor_counts[slot-1] ||
+        variant==selected[slot-1] || selection_active || queued_slot>=0 ||
+        launch_queued || pending_id[0]) return false;
+    queued_slot=(int)slot-1; queued_variant=variant; selection_failed=false;
+    update_actor_panel(); return true;
+}
+void prism_scene_host_stats(prism_scene_host_stats_t *out)
+{
+    if (!out) return;
+    *out=(prism_scene_host_stats_t){
+        .ready=ready,.worker=job!=NULL,.phase=(uint32_t)atomic_load(&phase),
+        .live=live,.peak=host_peak,.frames=frames,.period=host_period,
+        .counts={ready?actor_counts[0]:0,ready?actor_counts[1]:0},
+        .active={ready?selected[0]:0,ready?selected[1]:0},
+        .pending=selection_active || queued_slot>=0,.rollback=selection_failed};
+}
+void prism_scene_host_shutdown(void)
+{
+    /* Caller is exiting the native process; no task may outlive its VFS.
+     * Quarantined display storage is intentionally retained until exit. */
+    atomic_store(&stop,true);
+    if(worker.handle) (void)aster_os_task_join(&worker,ASTER_OS_WAIT_FOREVER);
+    if (!quarantined && !ready) (void)reap();
+}
+#endif
