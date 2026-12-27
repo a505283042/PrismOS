@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d11b-s31-scene-backend",
-    "revision": "6711071c0c6ce73a2a0d150e85e82f1435689e4c",
+    "branch": "work/p1-4-2d12-fairy-actor-library",
+    "revision": "8708262c81c2634b4db4f938ab164f768091230f",
     "policy": "source-exact-metadata-only-descendants"
   }
 }

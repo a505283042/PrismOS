@@ -1452,3 +1452,9 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 新增独立 S31 schema 2 worker、音频水位门、PSRAM 双 bank 提交、取消后 join 和 FLUX 救援；原 Fairy 与 FLUX 路径不改。默认关闭。人物/宠物/背景是 Fairy 内部资源，不是新增主题。
 - 源码 6d7755034b2db3bb2ba6b87468bb40525e5cfdf6；本地主机 scene 19、Prism2D 8、S31 renderer 1 项 PASS；ESP-IDF 编译、96kHz/24bit 播放、显示 drain 及真机内存回收尚待验收。
 - 诊断资源生成、编译开关及验收边界见 [S31 Scene Backend](S31_SCENE_BACKEND.zh-CN.md)。
+
+
+### P1.4.2d.12 — Fairy 人物与宠物资源库（S31 实验候选）
+
+- 同一 Fairy 场景内独立切换人物/宠物槽，使用原后台 worker、音频优先、显示 drain 和回退；不新增主题。每槽最多 8 个 variant；合包工具保留背景、UI、锚点与时段合同。未导入全部 47 个角色。
+- 源码 8708262c81c2634b4db4f938ab164f768091230f。主机 parser 19、Prism2D 8、settings 3、S31 renderer 1、合包 2 项 PASS；板端完整编译、96kHz 实测仍待验收。详见 [资源库验收](FAIRY_ACTOR_LIBRARY.zh-CN.md)。
