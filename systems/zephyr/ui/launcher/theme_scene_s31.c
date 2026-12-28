@@ -40,7 +40,6 @@ typedef struct {
     prism_board_scene_t renderer;
     unsigned minute, bank, background_choice;
     prism_scene_weather_t weather,last_weather;
-    bool weather_explicit;
     prism_environment_t environment;
     bool playing, selecting, dynamic, prefetching;
     uint32_t library_counts[2];
@@ -65,7 +64,8 @@ static lv_obj_t *layer_image[3];
 static uint8_t layer_front[3];
 static prism_anim_governor_t governor;
 static unsigned stagger, background_mode, shown_period, target_fps;
-static unsigned weather_mode=UINT32_MAX,shown_weather;
+static atomic_uint system_weather;
+static unsigned shown_weather;
 static lv_obj_t *environment_layer;
 static prism_env_particle_t env_particles[PRISM_ENV_MAX],env_next[PRISM_ENV_MAX];
 static unsigned env_count;
@@ -348,9 +348,9 @@ static bool load_manifest(scene_job_t *j)
         if(n<PRISM_ENV_HEADER || n>sizeof(env_data) ||
            !read_range(NULL,"environment.pen",(uint32_t)n,0,env_data,(size_t)n) ||
            !prism_environment_parse(env_data,(size_t)n,&j->environment))
-            aster_service_logf(3,"scene-env: invalid optional PEN; disabled");
+            aster_service_logf(3,"scene-env: invalid optional PEN; use automatic defaults");
     }
-    if(!j->weather_explicit)j->weather=(prism_scene_weather_t)j->environment.weather;
+    if(!j->environment.count)prism_environment_default(&j->environment);
     for (unsigned i=0;i<2;i++) {
         uint32_t n=j->dynamic?j->library_counts[i]:j->manifest.actor_count[i];
         j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
@@ -419,12 +419,11 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     j->minute=(!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60)?t.hour*60u+t.minute:480u;
     aster_player_info_t player={.size=sizeof(player),.version=1};
     j->playing=!aster_player_service_info(&player) && player.state==ASTER_PLAYER_PLAYING;
-    j->weather_explicit=weather_mode<=PRISM_WEATHER_FOG;
-    j->weather=(prism_scene_weather_t)(j->weather_explicit?weather_mode:j->environment.weather);
+    j->weather=(prism_scene_weather_t)atomic_load(&system_weather);
 #ifdef PRISM_SCENE_HOST_BACKEND
     if(host_minute>=0) j->minute=(unsigned)host_minute;
     if(host_playing>=0) j->playing=host_playing!=0;
-    if(host_weather>=0){j->weather=(prism_scene_weather_t)host_weather;j->weather_explicit=true;}
+    if(host_weather>=0){j->weather=(prism_scene_weather_t)host_weather;}
 #endif
     j->background_choice=background_mode;
     if(j->background_choice && j->manifest.period_count==2)
@@ -761,7 +760,7 @@ static void update_actor_panel(void)
         background_mode==2?"夜晚 · 选择搭档":"自动昼夜 · 选择搭档";
     char status[100];
     if(job && job->environment.count && !selection_failed && !selection_active && queued_slot<0)
-        snprintf(status,sizeof(status),"%s · %s",message,weather_label(weather_mode<=PRISM_WEATHER_FOG?weather_mode:job->environment.weather));
+        snprintf(status,sizeof(status),"%s · %s",message,weather_label(shown_weather));
     else snprintf(status,sizeof(status),"%s",message);
     aster_ui_font_warm(16,status);
     lv_label_set_text(actor_message,status);
@@ -786,14 +785,6 @@ static void on_background(lv_event_t *e)
 {
     if(!ready || !job || !job->dynamic)return;
     background_mode=(unsigned)(uintptr_t)lv_event_get_user_data(e);
-    update_actor_panel();
-}
-static void on_weather(lv_event_t *e)
-{
-    (void)e;
-    if(!ready || !job || !job->environment.count)return;
-    unsigned current=weather_mode<=PRISM_WEATHER_FOG?weather_mode:job->environment.weather;
-    weather_mode=current>=PRISM_WEATHER_FOG?PRISM_WEATHER_CLEAR:current+1;
     update_actor_panel();
 }
 static void on_actor_panel(lv_event_t *e)
@@ -825,7 +816,6 @@ static void on_actor_panel(lv_event_t *e)
         if(job->dynamic && (!button(actor_panel,"自动",10,163,126,40,on_background,(void *)(uintptr_t)0) ||
             !button(actor_panel,"白天",147,163,126,40,on_background,(void *)(uintptr_t)1) ||
             !button(actor_panel,"夜晚",284,163,126,40,on_background,(void *)(uintptr_t)2)))goto fail;
-        if(job->environment.count && !button(actor_panel,"天气",10,213,126,40,on_weather,NULL))goto fail;
         if (!button(actor_panel,"关闭",150,213,120,40,on_actor_close,NULL)) goto fail;
     }
     if (catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN);
@@ -1239,6 +1229,13 @@ static void tick(void)
     update_clock();
     aster_ui_shell_settings_flush_brightness(); aster_ui_shell_volume_flush();
     aster_ui_shell_settings_tick(); aster_ui_lvgl_pump();
+}
+/* System weather provider publishes on any task; the UI/worker samples
+ * the atomic snapshot. Never derive real weather from the theme pack. */
+bool prism_scene_weather_publish(unsigned weather)
+{
+    if(weather>PRISM_WEATHER_FOG)return false;
+    atomic_store(&system_weather,weather);return true;
 }
 void prism_scene_stable_diagnostics(void)
 {

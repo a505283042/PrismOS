@@ -39,6 +39,8 @@ typedef struct {
 } aster_ui_theme_t;
 
 extern const aster_ui_theme_t aster_ui_theme_flux;
+/* Optional S31 scene weather service input: 0 unknown, 1–6 scene weather. */
+bool prism_scene_weather_publish(unsigned weather);
 #if defined(PRISM_FAIRY_EXPERIMENT)
 extern const aster_ui_theme_t aster_ui_theme_fairy;
 bool aster_ui_theme_fairy_available(void);

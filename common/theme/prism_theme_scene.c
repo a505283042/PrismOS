@@ -1007,6 +1007,23 @@ bool prism_environment_parse(const uint8_t *data,size_t size,prism_environment_t
     }
     *out=result;return true;
 }
+/* Built-in rules only when no valid PEN is available. Rain and snow
+ * are mutually exclusive; the frame function still caps output at 12. */
+void prism_environment_default(prism_environment_t *out)
+{
+    if(!out)return;
+    *out=(prism_environment_t){.count=9,.weather=PRISM_WEATHER_UNKNOWN,.effects={
+        {PRISM_ENV_RAIN,10,3,16,4,200,0,0,460,410,0x81d8f5},
+        {PRISM_ENV_SNOW,10,3,32,2,235,0,0,460,410,0xffffff},
+        {PRISM_ENV_LEAF,2,1,14,2,190,0,20,460,380,0xb1cc72},
+        {PRISM_ENV_PETAL,3,1,6,2,225,0,20,460,380,0xf6b6cd},
+        {PRISM_ENV_FIREFLY,3,2,6,2,225,20,210,420,190,0xf8e85c},
+        {PRISM_ENV_STAR,4,2,2,1,240,0,0,460,160,0xfdf5da},
+        {PRISM_ENV_CLOUD,2,1,12,1,100,0,10,460,110,0xc9d6e4},
+        {PRISM_ENV_LAMP,1,2,126,1,180,381,63,32,32,0xffd981},
+        {PRISM_ENV_HALO,1,2,126,1,40,369,51,56,56,0xffd981},
+    }};
+}
 unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     prism_scene_weather_t weather,uint32_t elapsed,prism_env_particle_t out[PRISM_ENV_MAX])
 {
@@ -1014,7 +1031,9 @@ unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     unsigned n=0;
     for(unsigned i=0;i<env->count;i++){
         const prism_env_effect_t *e=&env->effects[i];
-        if(!(e->periods&(night?2u:1u)) || !(e->weather&(1u<<weather)))continue;
+        if(weather==PRISM_WEATHER_UNKNOWN || !(e->periods&(night?2u:1u)) || !(e->weather&(1u<<weather)))continue;
+        if((e->kind==PRISM_ENV_RAIN && weather!=PRISM_WEATHER_RAIN) ||
+           (e->kind==PRISM_ENV_SNOW && weather!=PRISM_WEATHER_SNOW))continue;
         uint32_t t=elapsed/200u*e->speed;
         for(unsigned k=0;k<e->count && n<PRISM_ENV_MAX;k++){
             unsigned w=3,h=3,dx=0,dy=0,alpha=e->opacity;

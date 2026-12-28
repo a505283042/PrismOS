@@ -32,6 +32,12 @@ int main(void){
     prism_action_state_t state;prism_action_reset(&state,1);bool sig;
     assert(!prism_behavior_tick(&state,&cat,0,false,false,false,PRISM_EV_RAIN,&sig));
     assert(prism_behavior_tick(&state,&cat,100,false,false,true,PRISM_EV_RAIN,&sig)==1);
+    prism_environment_default(&e);
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_UNKNOWN,200,a)==0);
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,200,a)==10);
+    assert(prism_environment_frame(&e,true,PRISM_WEATHER_SNOW,200,a)==12);
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_CLEAR,200,a)==5);
+    puts("PASS: automatic fallback and no fabricated weather");
     puts("PASS: PEN bounds, weather/day-night, deterministic motion, weather behavior, QoS");
 }
 '''
