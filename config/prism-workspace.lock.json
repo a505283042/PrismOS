@@ -22,8 +22,8 @@
     {
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
-      "branch": "work/p1-4-2d17-1-auto-weather",
-      "revision": "6d95962d1b6a5b94f2da6ab55e07d6551a74915c",
+      "branch": "work/p1-4-2d17-2-weather-ui",
+      "revision": "cdc4fe782d41262b0e123bf4795005deb1555522",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -73,8 +73,8 @@
   },
   "firmware_source": {
     "repository": "a505283042/PrismOS",
-    "branch": "work/p1-4-2d17-1-auto-weather",
-    "revision": "324e912c02f34c1fcac97a1951c22de5fe54c3af",
+    "branch": "work/p1-4-2d17-2-weather-ui",
+    "revision": "f5d197b4e41b466a1f68339421e64874ef1af858",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
