@@ -165,13 +165,16 @@ stress 从空闲 FLUX 开始，支持 2–200 的偶数切换次数，100 次即
 
 ## 开发文档
 
-- [PrismOS 开发计划 v0.5.1：独立 APP 功能与可下载主题生态](docs/DEVELOPMENT_PLAN.zh-CN.md)
-- [原始 Aster 项目说明](docs/ASTER_UPSTREAM_README.md)
-- [现有平台适配接口](docs/platform-adapter-api.md)
-- [现有首次开机流程](docs/first-boot-setup.md)
-- [现有下载源配置](docs/distribution-config.md)
+按使用顺序阅读：
 
-项目新增说明、开发记录及测试报告统一使用中文，技术标识和命令保留原文。
+1. [轻量开发指南](docs/DEVELOPMENT_GUIDE.zh-CN.md)  日常开发、最短验证路径、质量门槛和资源预算。
+2. [文档审计与优化方案](docs/DOCUMENTATION_OPTIMIZATION.zh-CN.md)  文档职责、去重规则和维护方式。
+3. [开发计划 v0.5.2](docs/DEVELOPMENT_PLAN.zh-CN.md)  阶段目标、设计决策、安全边界和验收矩阵。
+4. [原始 Aster 项目说明](docs/ASTER_UPSTREAM_README.md)  上游继承基线。
+5. [专项文档](docs/)  首次开机、平台适配、分发、音频和运行时说明。
+6. [参考文档](docs/reference/)  ABI、图形引擎、包格式和许可证。
+
+项目新增说明、开发记录及测试报告统一使用中文，技术标识和命令保留原文。开发计划保留完整设计背景，日常命令只在轻量开发指南维护，避免多处复制导致状态漂移。
 
 ## 编译与开发基线
 
