@@ -1001,58 +1001,98 @@ static bool env_active(const prism_env_effect_t *e,bool night,prism_scene_weathe
         (e->kind!=PRISM_ENV_RAIN || weather==PRISM_WEATHER_RAIN) &&
         (e->kind!=PRISM_ENV_SNOW || weather==PRISM_WEATHER_SNOW);
 }
+static prism_env_effect_t env_record(const uint8_t *p)
+{
+    return (prism_env_effect_t){env_u16(p),env_u16(p+2),env_u16(p+4),env_u16(p+6),
+        env_u16(p+8),env_u16(p+10),env_u16(p+12),env_u16(p+14),env_u16(p+16),env_u16(p+18),
+        (uint32_t)p[20]|((uint32_t)p[21]<<8)|((uint32_t)p[22]<<16)};
+}
 bool prism_environment_parse(const uint8_t *data,size_t size,prism_environment_t *out)
 {
-    if(!data || !out || size<PRISM_ENV_HEADER || memcmp(data,"PEN1",4) ||
-       env_u16(data+4)!=1 || env_u16(data+6)>PRISM_WEATHER_FOG ||
-       env_u16(data+8)>PRISM_ENV_KINDS || env_u16(data+10)!=0 ||
-       size!=PRISM_ENV_HEADER+env_u16(data+8)*PRISM_ENV_RECORD)return false;
-    prism_environment_t result={0};
-    result.weather=(uint16_t)env_u16(data+6);result.count=(uint16_t)env_u16(data+8);
-    unsigned seen=0;
-    for(unsigned i=0;i<result.count;i++){
+    if(!data || !out || size<PRISM_ENV_HEADER)return false;
+    bool legacy=!memcmp(data,"PEN1",4) && env_u16(data+4)==1;
+    bool modern=!memcmp(data,"PEN2",4) && env_u16(data+4)==2;
+    unsigned count=env_u16(data+8);
+    if((!legacy && !modern) || env_u16(data+6)>PRISM_WEATHER_FOG ||
+       count>(legacy?PRISM_ENV_KINDS:PRISM_ENV_RECORDS_MAX) || env_u16(data+10)!=0 ||
+       size!=PRISM_ENV_HEADER+count*PRISM_ENV_RECORD)return false;
+    /* Two-pass validation avoids putting the expanded profile table on task stack
+     * and preserves the caller's output when validation fails. */
+    unsigned seen[2][PRISM_WEATHER_FOG+1]={{0}}, total[2][PRISM_WEATHER_FOG+1]={{0}};
+    unsigned legacy_seen=0;
+    for(unsigned i=0;i<count;i++){
         const uint8_t *p=data+PRISM_ENV_HEADER+i*PRISM_ENV_RECORD;
-        unsigned kind=env_u16(p),count=env_u16(p+2),period=env_u16(p+4),weather=env_u16(p+6),
-                 speed=env_u16(p+8),opa=env_u16(p+10),x=env_u16(p+12),y=env_u16(p+14),
-                 w=env_u16(p+16),h=env_u16(p+18);
-        if(kind>=PRISM_ENV_KINDS || (seen&(1u<<kind)) || !count || count>PRISM_ENV_MAX ||
-           !period || period>3 || !weather || weather>127 || !speed || speed>5 || !opa || opa>255 ||
-           w<2 || h<2 || w>460 || h>460 || x>460-w || y>460-h || p[23])return false;
-        seen|=1u<<kind;
-        result.effects[i]=(prism_env_effect_t){kind,count,period,weather,speed,opa,x,y,w,h,
-            (uint32_t)p[20]|((uint32_t)p[21]<<8)|((uint32_t)p[22]<<16)};
+        prism_env_effect_t e=env_record(p);
+        if(e.kind>=PRISM_ENV_KINDS || !e.count || e.count>PRISM_ENV_MAX ||
+           !e.periods || e.periods>3 || !e.weather || e.weather>127 || !e.speed || e.speed>5 ||
+           !e.opacity || e.opacity>255 || e.w<2 || e.h<2 || e.w>460 || e.h>460 ||
+           e.x>460-e.w || e.y>460-e.h || p[23])return false;
+        if(legacy && (legacy_seen&(1u<<e.kind)))return false;
+        legacy_seen|=1u<<e.kind;
+        for(unsigned night=0;night<2;night++)for(unsigned w=1;w<=PRISM_WEATHER_FOG;w++){
+            if(!env_active(&e,night!=0,(prism_scene_weather_t)w))continue;
+            if(seen[night][w]&(1u<<e.kind))return false;
+            seen[night][w]|=1u<<e.kind;
+            total[night][w]+=e.count;if(total[night][w]>PRISM_ENV_MAX)return false;
+        }
     }
-    /* Counts are independent across mutually exclusive weather/period states.
-     * Bound only the number that the renderer can draw simultaneously. */
-    for(unsigned night=0;night<2;night++)for(unsigned weather=1;weather<=PRISM_WEATHER_FOG;weather++){
-        unsigned active=0;
-        for(unsigned i=0;i<result.count;i++)
-            if(env_active(&result.effects[i],night!=0,(prism_scene_weather_t)weather))active+=result.effects[i].count;
-        if(active>PRISM_ENV_MAX)return false;
-    }
-    *out=result;return true;
+    memset(out,0,sizeof(*out));out->weather=(uint16_t)env_u16(data+6);out->count=(uint16_t)count;
+    for(unsigned i=0;i<count;i++)out->effects[i]=env_record(data+PRISM_ENV_HEADER+i*PRISM_ENV_RECORD);
+    return true;
 }
-/* Built-in rules only when no valid PEN is available. Rain and snow
- * are mutually exclusive; the frame function still caps output at 12. */
+/* Built-in real-weather profiles, kept in sync with Studio defaults.
+ * No unknown-weather particles, no synthetic weather. */
 void prism_environment_default(prism_environment_t *out)
 {
+    static const prism_env_effect_t defaults[]={
+        {2,6,1,2,2,180,0,30,460,370,0xa7bf65},
+        {3,8,1,2,2,205,0,40,460,360,0xf5aec4},
+        {6,4,1,2,1,55,0,10,460,110,0xfff9df},
+        {4,8,2,2,1,220,20,230,420,160,0xf9e788},
+        {5,14,2,2,1,220,0,5,460,140,0xfdf5da},
+        {7,1,2,2,1,190,381,63,32,32,0xffd981},
+        {8,1,2,2,1,55,369,51,56,56,0xffd981},
+        {2,6,1,4,2,175,0,30,460,370,0x91ad85},
+        {3,6,1,4,2,180,0,40,460,360,0xd9b6d5},
+        {6,6,1,4,1,85,0,10,460,110,0xe0e8eb},
+        {4,10,2,4,1,195,20,230,420,160,0xc5edb3},
+        {5,2,2,4,1,130,0,5,460,140,0xc5d8f2},
+        {6,6,2,4,1,70,0,10,460,110,0x819ac0},
+        {7,1,2,4,1,180,381,63,32,32,0xffd9a0},
+        {8,1,2,4,1,48,369,51,56,56,0xffd9a0},
+        {2,8,1,8,3,165,0,30,460,370,0x839a77},
+        {6,10,1,8,1,105,0,10,460,110,0xaabac7},
+        {4,6,2,8,1,175,20,230,420,160,0x9dd7c9},
+        {6,10,2,8,1,80,0,10,460,110,0x657c99},
+        {7,1,2,8,1,180,381,63,32,32,0xffc896},
+        {8,1,2,8,1,45,369,51,56,56,0xffc896},
+        {0,18,1,16,4,165,0,55,460,355,0x92cbe9},
+        {6,4,1,16,2,95,0,10,460,110,0x8ea6b8},
+        {0,18,2,16,4,190,0,55,460,355,0x79aee5},
+        {6,4,2,16,2,80,0,10,460,110,0x536c98},
+        {7,1,2,16,1,200,381,63,32,32,0xffc58f},
+        {8,1,2,16,1,55,369,51,56,56,0xffc58f},
+        {1,20,1,32,2,235,0,35,460,375,0xf7fbff},
+        {6,2,1,32,1,85,0,10,460,110,0xdce9f5},
+        {1,20,2,32,2,225,0,35,460,375,0xc8e5ff},
+        {6,2,2,32,1,65,0,10,460,110,0x8fafd2},
+        {7,1,2,32,1,190,381,63,32,32,0xffe1ad},
+        {8,1,2,32,1,48,369,51,56,56,0xffe1ad},
+        {2,6,1,64,1,100,0,30,460,370,0xa3b8a2},
+        {6,12,1,64,1,65,0,130,460,220,0xd6dedd},
+        {4,6,2,64,1,150,20,230,420,160,0xb9e0d6},
+        {6,10,2,64,1,60,0,130,460,220,0xa4bacd},
+        {7,1,2,64,1,170,381,63,32,32,0xffe6b0},
+        {8,1,2,64,1,55,369,51,56,56,0xffe6b0},
+    };
     if(!out)return;
-    *out=(prism_environment_t){.count=9,.weather=PRISM_WEATHER_UNKNOWN,.effects={
-        {PRISM_ENV_RAIN,10,3,16,4,200,0,0,460,410,0x81d8f5},
-        {PRISM_ENV_SNOW,10,3,32,2,235,0,0,460,410,0xffffff},
-        {PRISM_ENV_LEAF,2,1,14,2,190,0,20,460,380,0xb1cc72},
-        {PRISM_ENV_PETAL,3,1,6,2,225,0,20,460,380,0xf6b6cd},
-        {PRISM_ENV_FIREFLY,3,2,6,2,225,20,210,420,190,0xf8e85c},
-        {PRISM_ENV_STAR,4,2,2,1,240,0,0,460,160,0xfdf5da},
-        {PRISM_ENV_CLOUD,2,1,12,1,100,0,10,460,110,0xc9d6e4},
-        {PRISM_ENV_LAMP,1,2,126,1,180,381,63,32,32,0xffd981},
-        {PRISM_ENV_HALO,1,2,126,1,40,369,51,56,56,0xffd981},
-    }};
+    memset(out,0,sizeof(*out));out->weather=PRISM_WEATHER_UNKNOWN;
+    out->count=sizeof(defaults)/sizeof(defaults[0]);memcpy(out->effects,defaults,sizeof(defaults));
 }
 unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     prism_scene_weather_t weather,uint32_t elapsed,prism_env_particle_t out[PRISM_ENV_MAX])
 {
-    if(!env || !out || env->count>PRISM_ENV_KINDS || (unsigned)weather>PRISM_WEATHER_FOG)return 0;
+    if(!env || !out || env->count>PRISM_ENV_RECORDS_MAX || (unsigned)weather>PRISM_WEATHER_FOG)return 0;
     unsigned n=0;
     for(unsigned i=0;i<env->count;i++){
         const prism_env_effect_t *e=&env->effects[i];

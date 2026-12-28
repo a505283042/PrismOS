@@ -1,4 +1,4 @@
-"""PEN/1 exact decoding, bounds, deterministic particles and PAD2 events."""
+"""PEN/1 and PEN/2 exact decoding, bounds, deterministic particles and PAD2 events."""
 import subprocess,tempfile,unittest,shutil
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -18,18 +18,28 @@ int main(void){
         p[20]=0x44;p[21]=0x88;p[22]=0xff;
     }
     prism_environment_t e={0};assert(prism_environment_parse(b,sizeof(b),&e));
-    prism_env_particle_t a[12],c[12];
+    prism_env_particle_t a[PRISM_ENV_MAX],c[PRISM_ENV_MAX];
     assert(prism_environment_frame(&e,false,PRISM_WEATHER_CLEAR,0,a)==0);
     assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,0,a)==4);
     assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,200,c)==4);
     assert(memcmp(a,c,4*sizeof(*a)));
     assert(prism_environment_frame(&e,true,PRISM_WEATHER_CLEAR,200,a)==8);
     for(unsigned i=0;i<8;i++)assert(a[i].x+a[i].w<=460&&a[i].y+a[i].h<=460);
-    b[14]=12;assert(prism_environment_parse(b,sizeof(b),&e));
-    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,0,a)==12);
+    b[14]=24;assert(prism_environment_parse(b,sizeof(b),&e));
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,0,a)==24);
     assert(prism_environment_frame(&e,true,PRISM_WEATHER_CLEAR,0,a)==8);
-    b[38]=12;assert(!prism_environment_parse(b,sizeof(b),&e));assert(e.count==3);b[38]=4;
+    b[38]=21;assert(!prism_environment_parse(b,sizeof(b),&e));assert(e.count==3);b[38]=4;
     b[23]=0xff;assert(!prism_environment_parse(b,sizeof(b),&e));
+    /* Same kind may occur in disjoint PEN2 profiles, but never overlap. */
+    b[23]=0;memcpy(b,"PEN2",4);b[4]=2;
+    uint8_t *second=b+12+24;memcpy(second,b+12,24);put(b+12+4,1);put(second+4,2);
+    second[20]=0x99;
+    assert(prism_environment_parse(b,sizeof(b),&e));
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,0,a)==24);
+    assert(prism_environment_frame(&e,true,PRISM_WEATHER_RAIN,0,c)==24);
+    assert(a[0].color!=c[0].color);
+    put(second+4,3);assert(!prism_environment_parse(b,sizeof(b),&e));assert(e.count==3);
+    put(b+8,0);assert(prism_environment_parse(b,12,&e));assert(e.count==0);
     prism_action_catalog_t cat={.count=1,.interval=10,.chance=0};
     cat.clips[0]=(prism_action_clip_t){.frames=3,.fps=10,.weight=100,.repeats=1,.events=PRISM_EV_RAIN,.conditions=15,.priority=6};
     prism_action_state_t state;prism_action_reset(&state,1);bool sig;
@@ -37,9 +47,15 @@ int main(void){
     assert(prism_behavior_tick(&state,&cat,100,false,false,true,PRISM_EV_RAIN,&sig)==1);
     prism_environment_default(&e);
     assert(prism_environment_frame(&e,false,PRISM_WEATHER_UNKNOWN,200,a)==0);
-    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,200,a)==10);
-    assert(prism_environment_frame(&e,true,PRISM_WEATHER_SNOW,200,a)==12);
-    assert(prism_environment_frame(&e,false,PRISM_WEATHER_CLEAR,200,a)==5);
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,200,a)==22);
+    assert(prism_environment_frame(&e,true,PRISM_WEATHER_SNOW,200,a)==24);
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_CLEAR,200,a)==18);
+    unsigned expected[6][2]={{18,24},{18,20},{18,18},{22,24},{22,24},{18,18}};
+    for(unsigned w=1;w<=6;w++)for(unsigned n=0;n<2;n++){
+        unsigned count=prism_environment_frame(&e,n,(prism_scene_weather_t)w,400,a);
+        assert(count==expected[w-1][n]);
+        for(unsigned i=0;i<count;i++)assert(a[i].x+a[i].w<=460&&a[i].y+a[i].h<=460);
+    }
     puts("PASS: automatic fallback and no fabricated weather");
     puts("PASS: PEN bounds, weather/day-night, deterministic motion, weather behavior, QoS");
 }

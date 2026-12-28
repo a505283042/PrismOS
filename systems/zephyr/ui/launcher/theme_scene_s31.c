@@ -422,14 +422,15 @@ static bool load_manifest(scene_job_t *j)
         !strcmp(j->manifest.id,"prism.fairy");
     psram_free(NULL,bytes); psram_free(NULL,scratch);
     if (!ok || !load_library(j) || !prism_scene_check_assets(&j->manifest,asset_check,NULL)) return false;
-    uint8_t env_data[PRISM_ENV_FILE_MAX];
+    bool env_ok=false;
     if(stat_size("environment.pen",&n)) {
-        if(n<PRISM_ENV_HEADER || n>sizeof(env_data) ||
-           !read_range(NULL,"environment.pen",(uint32_t)n,0,env_data,(size_t)n) ||
-           !prism_environment_parse(env_data,(size_t)n,&j->environment))
-            aster_service_logf(3,"scene-env: invalid optional PEN; use automatic defaults");
+        uint8_t *env_data=n>=PRISM_ENV_HEADER && n<=PRISM_ENV_FILE_MAX?psram_alloc(NULL,(size_t)n):NULL;
+        env_ok=env_data && read_range(NULL,"environment.pen",(uint32_t)n,0,env_data,(size_t)n) &&
+            prism_environment_parse(env_data,(size_t)n,&j->environment);
+        psram_free(NULL,env_data);
+        if(!env_ok)aster_service_logf(3,"scene-env: invalid optional PEN; use automatic defaults");
     }
-    if(!j->environment.count)prism_environment_default(&j->environment);
+    if(!env_ok)prism_environment_default(&j->environment);
     for (unsigned i=0;i<2;i++) {
         uint32_t n=j->dynamic?j->library_counts[i]:j->manifest.actor_count[i];
         j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
@@ -1082,7 +1083,7 @@ static void environment_tick(uint32_t now,bool covered)
     unsigned n=prism_environment_frame(&job->environment,night,(prism_scene_weather_t)shown_weather,
                             env_elapsed,env_next);
     /* No full-frame bitmap, no per-particle LVGL object, no SD reads.
-     * At most 12 small old/new dirty areas every 200 ms; skip unchanged ones. */
+     * At most 24 particle pairs of old/new dirty areas every 200 ms; skip unchanged ones. */
     for(unsigned i=0;i<env_count || i<n;i++){
         if(i<env_count && i<n && !memcmp(&env_particles[i],&env_next[i],sizeof(env_particles[i])))continue;
         if(i<env_count && i<n) {
