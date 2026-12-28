@@ -1,6 +1,6 @@
 # PrismOS 轻量开发指南
 
-> 本文是日常开发入口。完整设计背景见 DEVELOPMENT_PLAN.zh-CN.md，接口细节见 reference/。
+> 本文是日常开发入口。当前 P1.3.3 外部 Theme / APP View 分包仍处于待开发阶段。完整设计背景见 [开发计划](DEVELOPMENT_PLAN.zh-CN.md)，接口细节见 [参考文档](reference/)。
 
 ## 1. 先判断你要改什么
 
