@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2d18-asset-codec",
-      "revision": "00a946e2ee61b462b1f535217a7daafc0b67c617",
+      "revision": "8bc0f478093273e7bc0c5a8663d498258c5ed006",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
