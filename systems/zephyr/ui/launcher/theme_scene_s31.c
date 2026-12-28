@@ -14,6 +14,7 @@
 #include "aster_player_service.h"
 #include "aster_audio_io_qos.h"
 #include "prism_scene_board.h"
+#include "prism_asset_codec.h"
 #include "prism_anim_governor.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
 #ifdef PRISM_SCENE_HOST_BACKEND
@@ -36,6 +37,12 @@ typedef struct {
 typedef struct {
     stream_t streams[2]; /* bounded handles, worker exclusive */
     unsigned victim;
+    struct {char path[PRISM_SCENE_PATH_BYTES];uint32_t logical,physical;pzc_meta_t meta;} codecs[4];
+    unsigned codec_victim;
+    uint8_t *codec_scratch;
+    char codec_cached_path[PRISM_SCENE_PATH_BYTES];
+    uint32_t codec_cached_page,codec_cached_total;
+    atomic_uint codec_pages,codec_hits,codec_bytes;
     prism_scene_manifest_t manifest;
     prism_board_scene_t renderer;
     unsigned minute, bank, background_choice;
@@ -100,7 +107,8 @@ static uint32_t host_peak,host_period,host_actions[2],host_starts[2],host_fallba
 
 static void *psram_alloc(void *ctx,size_t n)
 {
-    (void)ctx;
+    scene_job_t *j=ctx;
+    if(j&&j->codec_scratch&&(uint64_t)j->renderer.live+n+PZC_SCRATCH>PRISM_BOARD_SCENE_LIMIT)return NULL;
 #ifdef PRISM_SCENE_HOST_BACKEND
     return aster_os_alloc_external(n);
 #else
@@ -143,11 +151,6 @@ static bool stat_size(const char *relative,uint64_t *size)
     if (rc || entry.type!=ASTER_OS_FILE) return false;
     *size=entry.size; return true;
 }
-static bool asset_check(void *ctx,const char *relative,uint32_t size)
-{
-    (void)ctx; uint64_t actual;
-    return stat_size(relative,&actual) && actual==size;
-}
 static void close_stream(stream_t *stream)
 {
     if (stream->file.handle) {
@@ -157,14 +160,14 @@ static void close_stream(stream_t *stream)
     }
     memset(stream,0,sizeof(*stream));
 }
-static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t offset,
+static bool read_physical(void *ctx,const char *relative,uint32_t total,uint32_t offset,
                        uint8_t *pixels,size_t n)
 {
     scene_job_t *j=ctx;
     char path[128]; aster_os_entry_t entry={0}; stream_t local={0}, *stream=&local;
     if (!pixels || !n || offset>total || n>total-offset ||
         !path_for(path,relative) || !checkpoint(j)) return false;
-    if (j && total>n && !strncmp(relative,"layers/",7)) {
+    if (j && total>n && (!strncmp(relative,"layers/",7)||!strncmp(relative,"backgrounds/",12))) {
         /* Keep at most two streamed actor/layer files open. Alternating
          * person/pet frames do not repeatedly traverse the FAT directory. */
         for (unsigned i=0;i<2;i++)
@@ -205,6 +208,81 @@ static bool read_range(void *ctx,const char *relative,uint32_t total,uint32_t of
     }
     if (stream==&local || !ok || atomic_load(&stop)) close_stream(stream);
     return ok && done==n && !atomic_load(&stop);
+}
+/* Only pixel resources may use PZC1. Raw descriptors and old assets
+ * retain their exact length contract. Each page is verified before copying. */
+static bool pixel_path(const char *p)
+{
+    return !strncmp(p,"layers/",7)||!strncmp(p,"backgrounds/",12);
+}
+static bool inspect_pixel(scene_job_t *j,const char *p,uint32_t raw,uint32_t *physical,pzc_meta_t *meta)
+{
+    uint64_t actual;uint8_t h[PZC_HEAD];memset(meta,0,sizeof(*meta));
+    if(!stat_size(p,&actual)||actual>UINT32_MAX)return false;
+    *physical=(uint32_t)actual;
+    if(actual==raw)return true;
+    return pixel_path(p)&&actual>=PZC_HEAD&&actual<raw&&
+        read_physical(j,p,*physical,0,h,sizeof(h))&&pzc_header(h,raw,*physical,meta);
+}
+static bool asset_check(void *ctx,const char *p,uint32_t raw)
+{
+    uint32_t physical;pzc_meta_t meta;
+    return inspect_pixel(ctx,p,raw,&physical,&meta);
+}
+static bool codec_entry(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32_t i,pzc_entry_t *e)
+{
+    uint8_t data[PZC_ENTRY];
+    return i<m->count&&read_physical(j,p,m->physical,PZC_HEAD+i*PZC_ENTRY,data,sizeof(data))&&pzc_entry(m,i,data,e);
+}
+static bool codec_decode(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32_t page)
+{
+    if(j->codec_cached_total==m->raw&&j->codec_cached_page==page&&!strcmp(j->codec_cached_path,p)){atomic_fetch_add(&j->codec_hits,1);return true;}
+    j->codec_cached_total=0;
+    if(!j->codec_scratch){
+        if((uint64_t)j->renderer.live+PZC_SCRATCH>PRISM_BOARD_SCENE_LIMIT)return false;
+        j->codec_scratch=psram_alloc(NULL,PZC_SCRATCH);if(!j->codec_scratch)return false;
+    }
+    uint8_t *input=j->codec_scratch,*out=input+PZC_PAGE,*base=out+PZC_PAGE;
+    pzc_entry_t e,ref;
+    if(!codec_entry(j,p,m,page,&e)||!checkpoint(j))return false;
+    if(e.mode==5){
+        if(!codec_entry(j,p,m,e.ref,&ref)||ref.mode==5||ref.raw!=e.raw||
+           !read_physical(j,p,m->physical,ref.offset,input,ref.stored)||
+           !pzc_decode(ref.mode,input,ref.stored,base,ref.raw)||pzc_crc(base,ref.raw)!=ref.crc)return false;
+        atomic_fetch_add(&j->codec_bytes,ref.stored+PZC_ENTRY);
+    }
+    if(!read_physical(j,p,m->physical,e.offset,input,e.stored)||!checkpoint(j)||
+       !pzc_decode(e.mode,input,e.stored,out,e.raw))return false;
+    if(e.mode==5)for(uint32_t i=0;i<e.raw;i++)out[i]^=base[i];
+    if(pzc_crc(out,e.raw)!=e.crc)return false;
+    snprintf(j->codec_cached_path,sizeof(j->codec_cached_path),"%s",p);
+    j->codec_cached_total=m->raw;j->codec_cached_page=page;
+    atomic_fetch_add(&j->codec_pages,1);atomic_fetch_add(&j->codec_bytes,e.stored+PZC_ENTRY);return true;
+}
+static bool read_range(void *ctx,const char *p,uint32_t total,uint32_t offset,uint8_t *pixels,size_t n)
+{
+    scene_job_t *j=ctx;
+    if(!j||!pixel_path(p))return read_physical(ctx,p,total,offset,pixels,n);
+    if(!pixels||!n||offset>total||n>total-offset)return false;
+    unsigned k;
+    for(k=0;k<4;k++)if(j->codecs[k].logical==total&&!strcmp(j->codecs[k].path,p))break;
+    if(k==4){
+        uint32_t physical;pzc_meta_t meta;
+        if(!inspect_pixel(j,p,total,&physical,&meta))return false;
+        k=j->codec_victim++%4;snprintf(j->codecs[k].path,sizeof(j->codecs[k].path),"%s",p);
+        j->codecs[k].logical=total;j->codecs[k].physical=physical;j->codecs[k].meta=meta;
+    }
+    const pzc_meta_t *m=&j->codecs[k].meta;
+    if(!m->count)return read_physical(j,p,total,offset,pixels,n);
+    while(n){
+        if(!checkpoint(j))return false;
+        uint32_t f=offset/m->frame,within=offset%m->frame;
+        uint32_t page=f*pzc_per_frame(m)+within/PZC_PAGE,at=within%PZC_PAGE;
+        size_t take=pzc_page_bytes(m,page)-at;if(take>n)take=n;
+        if(!codec_decode(j,p,m,page))return false;
+        memcpy(pixels,j->codec_scratch+PZC_PAGE+at,take);pixels+=take;offset+=(uint32_t)take;n-=take;
+    }
+    return true;
 }
 /* Worker-only, bounded fixed descriptor and asset length preflight. */
 static bool load_actor(scene_job_t *j,unsigned slot,unsigned id,prism_scene_sprite_t candidate[3])
@@ -402,7 +480,7 @@ static bool reap(void)
 {
     if (worker.handle && aster_os_task_join(&worker,0)) return false;
     if (job) {
-        prism_board_scene_drop(&job->renderer);psram_free(NULL,job);job=NULL;
+        prism_board_scene_drop(&job->renderer);if(job->codec_scratch)psram_free(NULL,job->codec_scratch);psram_free(NULL,job);job=NULL;
         stable_peak=stable_hits=stable_reads=0;stable_layered=false;
         aster_service_logf(3,"scene-stable: released worker and pixel buffers");
     }
@@ -442,6 +520,7 @@ static int prepare(void)
     job=psram_alloc(NULL,sizeof(*job));
     if (!job) return -1;
     memset(job,0,sizeof(*job));
+    atomic_init(&job->codec_pages,0);atomic_init(&job->codec_hits,0);atomic_init(&job->codec_bytes,0);
     atomic_store(&behavior_taps,0);
     started=aster_os_uptime32(); sample(job,0,0);
     memcpy(job->choices,selected,sizeof(selected));
@@ -1252,6 +1331,8 @@ bool prism_scene_weather_publish(unsigned weather)
 }
 void prism_scene_stable_diagnostics(void)
 {
+    if(job)printf("FAIRY CODEC pages=%u hits=%u page_read_bytes=%u scratch_limit=%u\n",
+        atomic_load(&job->codec_pages),atomic_load(&job->codec_hits),atomic_load(&job->codec_bytes),PZC_SCRATCH);
     printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u\n",
         shown_weather,env_count,(unsigned)env_updates,(unsigned)env_skips,PRISM_ENV_MAX,
         (unsigned)(sizeof(env_particles)+sizeof(env_next)));
