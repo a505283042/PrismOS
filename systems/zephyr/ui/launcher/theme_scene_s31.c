@@ -94,6 +94,7 @@ static bool music_known;
 static unsigned music_state;
 #ifdef PRISM_SCENE_HOST_BACKEND
 static int host_minute=-1,host_playing=-1,host_weather=-1;
+static int host_temperature=-999,host_city_configured=0;
 static uint32_t host_peak,host_period,host_actions[2],host_starts[2],host_fallbacks;
 #endif
 
@@ -855,7 +856,7 @@ static lv_obj_t *widget_label(unsigned kind,const char *text)
 }
 static bool widgets_create(void)
 {
-    static const char *const text[PRISM_WIDGET_COUNT]={"--:--","","搭档",NULL,"电量 --","音量 --","音频 --"};
+    static const char *const text[PRISM_WIDGET_COUNT]={"--:--","","搭档",NULL,"电量 --","音量 --","音频 --","天气 --"};
     memset(widget_objects,0,sizeof(widget_objects));
     for(unsigned k=0;k<PRISM_WIDGET_COUNT;k++){
         if(k==PRISM_WIDGET_MUSIC){if(!music_create())return false;continue;}
@@ -876,6 +877,18 @@ static void device_widgets_update(uint32_t now)
     if(now-device_updated<2000u)return;
     device_updated=now;
     char value[48];
+    if(widget_objects[PRISM_WIDGET_WEATHER]){
+        const unsigned weather=shown_weather;
+#ifdef PRISM_SCENE_HOST_BACKEND
+        if(!weather&&!host_city_configured)
+            snprintf(value,sizeof(value),"天气 · 设置城市");
+        else if(weather && host_weather==(int)weather && host_temperature!=-999)
+            snprintf(value,sizeof(value),"%s %d°C",weather_label(weather),host_temperature);
+        else
+#endif
+            snprintf(value,sizeof(value),"天气 %s",weather_label(weather));
+        label_change(widget_objects[PRISM_WIDGET_WEATHER],value,widget(PRISM_WIDGET_WEATHER)->font);
+    }
     if(widget_objects[PRISM_WIDGET_BATTERY]){
         aster_power_battery_t battery={0};
         if(!aster_ui_shell_battery(&battery)&&(battery.flags&ASTER_POWER_PERCENT_VALID))
@@ -1270,7 +1283,15 @@ bool prism_scene_host_playing(int playing)
 bool prism_scene_host_weather(int weather)
 {
     if(weather< -1 || weather>PRISM_WEATHER_FOG)return false;
-    host_weather=weather;return true;
+    host_weather=weather;host_temperature=-999;return true;
+}
+bool prism_scene_host_weather_info(int weather,int temperature,int configured)
+{
+    if(weather<0 || weather>PRISM_WEATHER_FOG ||
+       (temperature!=-999 && (temperature< -100 || temperature>100)) ||
+       (configured!=0 && configured!=1) || (!configured && weather))return false;
+    host_weather=weather;host_temperature=temperature;host_city_configured=configured;
+    return true;
 }
 bool prism_scene_host_actor(unsigned slot,unsigned variant)
 {

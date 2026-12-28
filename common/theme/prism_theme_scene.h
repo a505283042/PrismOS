@@ -88,7 +88,7 @@ typedef struct { uint32_t x, y, width, height; } prism_scene_rect_t;
 /* Widget/1: bounded, typed data and action identifiers, never scripts. */
 typedef enum { PRISM_WIDGET_CLOCK, PRISM_WIDGET_DATE, PRISM_WIDGET_PARTNER,
     PRISM_WIDGET_MUSIC, PRISM_WIDGET_BATTERY, PRISM_WIDGET_VOLUME,
-    PRISM_WIDGET_AUDIO, PRISM_WIDGET_COUNT } prism_widget_kind_t;
+    PRISM_WIDGET_AUDIO, PRISM_WIDGET_WEATHER, PRISM_WIDGET_COUNT } prism_widget_kind_t;
 typedef enum { PRISM_WIDGET_NONE, PRISM_WIDGET_SETTINGS, PRISM_WIDGET_SELECT,
     PRISM_WIDGET_TRANSPORT } prism_widget_action_t;
 typedef struct {

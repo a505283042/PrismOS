@@ -14,6 +14,7 @@ typedef struct {
 bool prism_scene_host_minute(int minute);
 bool prism_scene_host_playing(int playing);
 bool prism_scene_host_weather(int weather);
+bool prism_scene_host_weather_info(int weather,int temperature,int configured);
 bool prism_scene_host_actor(unsigned slot,unsigned variant);
 void prism_scene_host_stats(prism_scene_host_stats_t *out);
 void prism_scene_host_shutdown(void);

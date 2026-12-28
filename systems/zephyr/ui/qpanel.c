@@ -1039,6 +1039,15 @@ static void settings_dispatch(void)
 }
 #endif
 
+#ifdef PRISM_SCENE_HOST_BACKEND
+extern void desktop_event(const char *kind,const char *value);
+static void on_weather_city(lv_event_t *e)
+{
+    (void)e;
+    desktop_event("weather_city","");
+}
+#endif
+
 static void build(bool settings)
 {
 	lv_obj_t *scr = aster_ui_lvgl_screen();
@@ -1078,6 +1087,9 @@ static void build(bool settings)
 	}
 #endif
 
+#ifdef PRISM_SCENE_HOST_BACKEND
+    if(settings)h+=QP_ROW_H+2;
+#endif
 	load_palette();
 	/* Labels warm their own visible text in mk_label()/set_label().
 	 * Do not warm the Wi-Fi editor's keyboard or every theme here: those
@@ -1130,6 +1142,15 @@ static void build(bool settings)
 	lv_obj_set_pos(l, QP_PAD_X, (QP_TITLE_H - ASTER_FONT_CAPTION_LINE_H) / 2);
 	mk_button(row, dw - QP_PAD_X - 56, (QP_TITLE_H - QP_BTN_H) / 2, 56, QP_BTN_H, "关闭",
 	          on_close, NULL);
+
+#ifdef PRISM_SCENE_HOST_BACKEND
+    if(settings){
+        row=mk_row(s_sheet,QP_ROW_H);
+        l=mk_label(row,"天气 / 城市",s_pal.fg,0);
+        lv_obj_set_pos(l,QP_PAD_X,QP_ROW_Y);
+        mk_button(row,dw-QP_PAD_X-100,3,100,QP_ROW_H-6,"设置城市",on_weather_city,NULL);
+    }
+#endif
 
 #if IS_ENABLED(CONFIG_ASTER_WIFI)
 	if (has_wifi) {

@@ -42,7 +42,7 @@ class Manifest(C.Structure):
     _fields_ = [("id", C.c_char * 48), ("version", C.c_uint32),
                 ("backgrounds", (C.c_char * 64) * 16),
                 ("sprite_count", C.c_uint32), ("cache_bytes", C.c_uint32),
-                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32), ("weather_sky", (C.c_char * 64) * 4), ("widget_mask", C.c_uint32), ("widgets", Widget * 7)]
+                ("sprites", Sprite * 32), ("schema", C.c_uint32), ("ui", Rect * 8)] + [(n,C.c_uint32) for n in ("day_text","night_text","panel_bg","panel_fg","panel_surface","panel_accent")] + [("light_rgb", C.c_uint32*16), ("light_strength", C.c_uint32*16), ("actor_count", C.c_uint32*2), ("period_count", C.c_uint32), ("period_start", C.c_uint32*16), ("night_mask", C.c_uint32), ("weather_sky", (C.c_char * 64) * 4), ("widget_mask", C.c_uint32), ("widgets", Widget * 8)]
 
 
 class Plan(C.Structure):
@@ -495,6 +495,14 @@ class SceneTest(unittest.TestCase):
         self.assertEqual(m.widgets[3].rect.width,226)
         self.assertEqual(m.widgets[3].action,3)
         self.assertEqual(m.widgets[4].visible,0)
+        self.assertEqual(m.widgets[7].visible,0)
+        fairy=dict(VALID,id="prism.fairy")
+        self.assertEqual(self.parsed(fairy).widgets[7].visible,1)
+        # Custom layouts cannot accidentally be covered by the legacy fallback.
+        blocker=dict(kind="volume",rect=[37,154,200,28],visible=1,font=16,
+            opacity=0,radius=0,z=5,action="none",day=[0,0,0],night=[0,0,0])
+        self.assertEqual(self.parsed(dict(fairy,widgets=dict(version=1,items=[blocker]))).widgets[7].visible,0)
+        self.assertEqual(self.parsed(dict(fairy,widgets=dict(version=1,items=[dict(blocker,kind="weather",visible=0)]))).widgets[7].visible,0)
         music=dict(kind="music",rect=[20,190,230,165],visible=1,font=20,
             opacity=210,radius=18,z=4,action="transport",day=[0x123456,0xffffff,0x669944],
             night=[0xffffff,0x112233,0x8899aa])

@@ -440,7 +440,7 @@ static bool widget_palette(reader_t *r,uint32_t *fg,uint32_t *bg,uint32_t *accen
 }
 static bool widget_item(reader_t *r,prism_scene_manifest_t *m)
 {
-    static const char *const kinds[]={"clock","date","partner","music","battery","volume","audio"};
+    static const char *const kinds[]={"clock","date","partner","music","battery","volume","audio","weather"};
     static const char *const actions[]={"none","settings","partner","transport"};
     prism_widget_t w={0};
     unsigned seen=0,kind=PRISM_WIDGET_COUNT;
@@ -536,6 +536,17 @@ static bool resolve_widgets(prism_scene_manifest_t *m)
             for(unsigned j=PRISM_UI_APPS;j<=PRISM_UI_RESCUE;j++)
                 if(widget_overlap(&w->rect,&m->ui[j]))return false;
         }
+    }
+    /* Existing Fairy exports predate the weather widget. Install a safe default
+     * only when the reserved space is free; explicit layouts always win. */
+    if(!strcmp(m->id,"prism.fairy") && !(m->widget_mask&(1u<<PRISM_WIDGET_WEATHER))){
+        prism_widget_t *w=&m->widgets[PRISM_WIDGET_WEATHER];
+        w->rect=(prism_scene_rect_t){37,154,209,28};
+        w->font=18;w->visible=1;
+        for(unsigned i=0;i<PRISM_WIDGET_WEATHER;i++)
+            if(m->widgets[i].visible&&widget_overlap(&w->rect,&m->widgets[i].rect))w->visible=0;
+        for(unsigned i=0;i<PRISM_UI_COUNT;i++)
+            if(widget_overlap(&w->rect,&m->ui[i])&&(i==PRISM_UI_BRAND||(i>=PRISM_UI_APPS&&i<=PRISM_UI_RESCUE)))w->visible=0;
     }
     /* Explicitly configured interactive widgets may not obscure each other.
      * Legacy-only layouts remain byte-for-byte backwards compatible. */
