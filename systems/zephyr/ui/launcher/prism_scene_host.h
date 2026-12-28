@@ -8,10 +8,12 @@
 typedef struct {
     uint32_t ready, worker, phase, live, peak, frames, period;
     uint32_t counts[2], active[2], pending, rollback;
+    uint32_t weather,particles,env_updates,env_skips;
     uint32_t action[2],action_starts[2],action_fallbacks;
 } prism_scene_host_stats_t;
 bool prism_scene_host_minute(int minute);
 bool prism_scene_host_playing(int playing);
+bool prism_scene_host_weather(int weather);
 bool prism_scene_host_actor(unsigned slot,unsigned variant);
 void prism_scene_host_stats(prism_scene_host_stats_t *out);
 void prism_scene_host_shutdown(void);

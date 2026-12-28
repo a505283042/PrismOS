@@ -980,3 +980,66 @@ bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
     *out = p;
     return true;
 }
+
+/* PEN/1: small, independent, procedural overlays. No frame files or allocation. */
+static unsigned env_u16(const uint8_t *p) {return p[0]|((unsigned)p[1]<<8);}
+bool prism_environment_parse(const uint8_t *data,size_t size,prism_environment_t *out)
+{
+    if(!data || !out || size<PRISM_ENV_HEADER || memcmp(data,"PEN1",4) ||
+       env_u16(data+4)!=1 || env_u16(data+6)>PRISM_WEATHER_FOG ||
+       env_u16(data+8)>PRISM_ENV_KINDS || env_u16(data+10)!=0 ||
+       size!=PRISM_ENV_HEADER+env_u16(data+8)*PRISM_ENV_RECORD)return false;
+    prism_environment_t result={0};
+    result.weather=(uint16_t)env_u16(data+6);result.count=(uint16_t)env_u16(data+8);
+    unsigned total=0,seen=0;
+    for(unsigned i=0;i<result.count;i++){
+        const uint8_t *p=data+PRISM_ENV_HEADER+i*PRISM_ENV_RECORD;
+        unsigned kind=env_u16(p),count=env_u16(p+2),period=env_u16(p+4),weather=env_u16(p+6),
+                 speed=env_u16(p+8),opa=env_u16(p+10),x=env_u16(p+12),y=env_u16(p+14),
+                 w=env_u16(p+16),h=env_u16(p+18);
+        if(kind>=PRISM_ENV_KINDS || (seen&(1u<<kind)) || !count || count>PRISM_ENV_MAX ||
+           !period || period>3 || !weather || weather>127 || !speed || speed>5 || !opa || opa>255 ||
+           w<2 || h<2 || w>460 || h>460 || x>460-w || y>460-h || p[23])return false;
+        total+=count;if(total>PRISM_ENV_MAX)return false;
+        seen|=1u<<kind;
+        result.effects[i]=(prism_env_effect_t){kind,count,period,weather,speed,opa,x,y,w,h,
+            (uint32_t)p[20]|((uint32_t)p[21]<<8)|((uint32_t)p[22]<<16)};
+    }
+    *out=result;return true;
+}
+unsigned prism_environment_frame(const prism_environment_t *env,bool night,
+    prism_scene_weather_t weather,uint32_t elapsed,prism_env_particle_t out[PRISM_ENV_MAX])
+{
+    if(!env || !out || env->count>PRISM_ENV_KINDS || (unsigned)weather>PRISM_WEATHER_FOG)return 0;
+    unsigned n=0;
+    for(unsigned i=0;i<env->count;i++){
+        const prism_env_effect_t *e=&env->effects[i];
+        if(!(e->periods&(night?2u:1u)) || !(e->weather&(1u<<weather)))continue;
+        uint32_t t=elapsed/200u*e->speed;
+        for(unsigned k=0;k<e->count && n<PRISM_ENV_MAX;k++){
+            unsigned w=3,h=3,dx=0,dy=0,alpha=e->opacity;
+            uint32_t seed=37u+k*79u+e->kind*53u;
+            unsigned pulse=(t+seed)%20u;pulse=pulse>10?20-pulse:pulse;
+            switch(e->kind){
+                case PRISM_ENV_RAIN:w=2;h=12;dx=t*2u;dy=t*15u;break;
+                case PRISM_ENV_SNOW:w=h=3+k%3;dx=pulse*2;dy=t*3;break;
+                case PRISM_ENV_LEAF:w=7;h=4;dx=t*2+pulse;dy=t*2;break;
+                case PRISM_ENV_PETAL:w=5;h=4;dx=t+pulse*2;dy=t*2;break;
+                case PRISM_ENV_FIREFLY:w=h=5;dx=pulse*2;dy=(t+seed)%15;alpha=alpha*(3+pulse)/13;break;
+                case PRISM_ENV_STAR:w=h=3;alpha=alpha*(5+pulse)/15;break;
+                case PRISM_ENV_CLOUD:w=40;h=12;dx=t/2;break;
+                case PRISM_ENV_LAMP:w=h=12;alpha=alpha*(8+pulse)/18;break;
+                case PRISM_ENV_HALO:w=h=32;alpha=alpha*(8+pulse)/18;break;
+                default:continue;
+            }
+            if(w>e->w)w=e->w;
+            if(h>e->h)h=e->h;
+            unsigned x=e->x+(seed*97u+dx)%(e->w-w+1),y=e->y+(seed*43u+dy)%(e->h-h+1);
+            if(e->kind==PRISM_ENV_LAMP || e->kind==PRISM_ENV_HALO){
+                x=e->x+(e->w-w)/2;y=e->y+(e->h-h)/2;
+            }
+            out[n++]=(prism_env_particle_t){x,y,w,h,alpha,e->kind,e->color};
+        }
+    }
+    return n;
+}

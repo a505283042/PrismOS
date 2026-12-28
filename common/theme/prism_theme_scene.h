@@ -236,4 +236,17 @@ typedef struct {
  * False means the index is inactive for this weather. */
 bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
                            unsigned index, prism_scene_particle_t *out);
+/* PEN/1 optional environment overlay (bounded independently of PAL pixels). */
+#define PRISM_ENV_MAX 12u
+#define PRISM_ENV_HEADER 12u
+#define PRISM_ENV_RECORD 24u
+#define PRISM_ENV_KINDS 9u
+#define PRISM_ENV_FILE_MAX (PRISM_ENV_HEADER+PRISM_ENV_KINDS*PRISM_ENV_RECORD)
+enum {PRISM_ENV_RAIN,PRISM_ENV_SNOW,PRISM_ENV_LEAF,PRISM_ENV_PETAL,PRISM_ENV_FIREFLY,
+      PRISM_ENV_STAR,PRISM_ENV_CLOUD,PRISM_ENV_LAMP,PRISM_ENV_HALO};
+typedef struct {uint16_t kind,count,periods,weather,speed,opacity,x,y,w,h;uint32_t color;} prism_env_effect_t;
+typedef struct {uint16_t weather,count;prism_env_effect_t effects[PRISM_ENV_KINDS];} prism_environment_t;
+typedef struct {uint16_t x,y,w,h,opacity,kind;uint32_t color;} prism_env_particle_t;
+bool prism_environment_parse(const uint8_t *,size_t,prism_environment_t *);
+unsigned prism_environment_frame(const prism_environment_t *,bool,prism_scene_weather_t,uint32_t,prism_env_particle_t out[PRISM_ENV_MAX]);
 #endif

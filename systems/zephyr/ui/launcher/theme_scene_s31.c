@@ -39,6 +39,9 @@ typedef struct {
     prism_scene_manifest_t manifest;
     prism_board_scene_t renderer;
     unsigned minute, bank, background_choice;
+    prism_scene_weather_t weather,last_weather;
+    bool weather_explicit;
+    prism_environment_t environment;
     bool playing, selecting, dynamic, prefetching;
     uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
@@ -62,6 +65,11 @@ static lv_obj_t *layer_image[3];
 static uint8_t layer_front[3];
 static prism_anim_governor_t governor;
 static unsigned stagger, background_mode, shown_period, target_fps;
+static unsigned weather_mode=UINT32_MAX,shown_weather;
+static lv_obj_t *environment_layer;
+static prism_env_particle_t env_particles[PRISM_ENV_MAX],env_next[PRISM_ENV_MAX];
+static unsigned env_count;
+static uint32_t env_last,env_elapsed,env_updates,env_skips;
 static uint32_t actor_presented[2];
 static uint32_t stable_peak,stable_hits,stable_reads;
 static bool stable_layered;
@@ -85,7 +93,7 @@ static lv_obj_t *music_controls[3],*music_glyphs[3][2];
 static bool music_known;
 static unsigned music_state;
 #ifdef PRISM_SCENE_HOST_BACKEND
-static int host_minute=-1,host_playing=-1;
+static int host_minute=-1,host_playing=-1,host_weather=-1;
 static uint32_t host_peak,host_period,host_actions[2],host_starts[2],host_fallbacks;
 #endif
 
@@ -250,15 +258,20 @@ static int render_behavior(scene_job_t *j)
 {
     const uint32_t active[2]={1,1};
     prism_scene_plan_t plan;
-    if (!prism_scene_plan_selected(&j->manifest,j->minute,PRISM_WEATHER_UNKNOWN,j->playing,active,&plan)) return -1;
+    if (!prism_scene_plan_selected(&j->manifest,j->minute,j->weather,j->playing,active,&plan)) return -1;
     bool night=(j->manifest.night_mask & (1u<<plan.period))!=0;
     bool idle=!j->playing && !night;
     unsigned events=0,taps=atomic_exchange(&behavior_taps,0);
     if(j->context_valid) {
         if(j->last_playing!=j->playing) events|=j->playing?PRISM_EV_PLAY:PRISM_EV_STOP;
         if(j->last_night!=night) events|=night?PRISM_EV_NIGHT:PRISM_EV_DAWN;
+        if(j->last_weather!=j->weather) {
+            events|=PRISM_EV_WEATHER;
+            if(j->weather==PRISM_WEATHER_RAIN)events|=PRISM_EV_RAIN;
+            if(j->weather==PRISM_WEATHER_SNOW)events|=PRISM_EV_SNOW;
+        }
     }
-    j->context_valid=true;j->last_night=night;j->last_playing=j->playing;
+    j->context_valid=true;j->last_night=night;j->last_playing=j->playing;j->last_weather=j->weather;
     bool permit=aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION);
     if (!permit && idle) aster_audio_qos_note_defer();
     bool signals[2]={false,false};
@@ -285,12 +298,12 @@ static int render_behavior(scene_job_t *j)
     j->peer[0]=signals[1];j->peer[1]=signals[0];
     bool optional=j->renderer.action_id[0] || j->renderer.action_id[1];
     int rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
-                    PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
+                    j->weather,j->playing,active,j->elapsed);
     if (rc<0 && optional && !atomic_load(&stop)) {
         aster_service_logf(3,"scene-action: optional frame rollback");
         j->action_fallbacks++;reset_behavior(j);prism_board_scene_action_recover(&j->renderer);
         rc=prism_board_scene_render(&j->renderer,j->bank,j->minute,
-                    PRISM_WEATHER_UNKNOWN,j->playing,active,j->elapsed);
+                    j->weather,j->playing,active,j->elapsed);
     }
     return rc;
 }
@@ -330,6 +343,14 @@ static bool load_manifest(scene_job_t *j)
         !strcmp(j->manifest.id,"prism.fairy");
     psram_free(NULL,bytes); psram_free(NULL,scratch);
     if (!ok || !load_library(j) || !prism_scene_check_assets(&j->manifest,asset_check,NULL)) return false;
+    uint8_t env_data[PRISM_ENV_FILE_MAX];
+    if(stat_size("environment.pen",&n)) {
+        if(n<PRISM_ENV_HEADER || n>sizeof(env_data) ||
+           !read_range(NULL,"environment.pen",(uint32_t)n,0,env_data,(size_t)n) ||
+           !prism_environment_parse(env_data,(size_t)n,&j->environment))
+            aster_service_logf(3,"scene-env: invalid optional PEN; disabled");
+    }
+    if(!j->weather_explicit)j->weather=(prism_scene_weather_t)j->environment.weather;
     for (unsigned i=0;i<2;i++) {
         uint32_t n=j->dynamic?j->library_counts[i]:j->manifest.actor_count[i];
         j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
@@ -362,13 +383,13 @@ static void worker_main(void *context)
                 prism_scene_sprite_t candidate[3];
                 bool ok=load_actor(j,slot,j->choices[slot-1],candidate);
                 rc=prism_board_scene_replace_actor(&j->renderer,&j->manifest,slot,
-                    ok?candidate:NULL,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,j->playing,j->elapsed);
+                    ok?candidate:NULL,j->bank,j->minute,j->weather,j->playing,j->elapsed);
                 if (rc==1) load_actions(j,slot,j->choices[slot-1]);
             } else rc=render_behavior(j);
         } else rc=j->selecting?
-            prism_board_scene_select(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
+            prism_board_scene_select(&j->renderer,j->bank,j->minute,j->weather,
                                      j->playing,j->previous,j->choices,j->elapsed):
-            prism_board_scene_render(&j->renderer,j->bank,j->minute,PRISM_WEATHER_UNKNOWN,
+            prism_board_scene_render(&j->renderer,j->bank,j->minute,j->weather,
                                      j->playing,j->choices,j->elapsed);
         if (rc==2) memcpy(j->choices,j->previous,sizeof(j->choices));
         atomic_store(&phase,rc<0?JOB_FAILED:rc==2?JOB_ROLLED_BACK:rc?JOB_READY:JOB_UNCHANGED);
@@ -398,9 +419,12 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     j->minute=(!aster_ui_shell_wall_clock(&t) && t.hour<24 && t.minute<60)?t.hour*60u+t.minute:480u;
     aster_player_info_t player={.size=sizeof(player),.version=1};
     j->playing=!aster_player_service_info(&player) && player.state==ASTER_PLAYER_PLAYING;
+    j->weather_explicit=weather_mode<=PRISM_WEATHER_FOG;
+    j->weather=(prism_scene_weather_t)(j->weather_explicit?weather_mode:j->environment.weather);
 #ifdef PRISM_SCENE_HOST_BACKEND
     if(host_minute>=0) j->minute=(unsigned)host_minute;
     if(host_playing>=0) j->playing=host_playing!=0;
+    if(host_weather>=0){j->weather=(prism_scene_weather_t)host_weather;j->weather_explicit=true;}
 #endif
     j->background_choice=background_mode;
     if(j->background_choice && j->manifest.period_count==2)
@@ -714,6 +738,11 @@ static void on_apps(lv_event_t *event)
         lv_obj_add_flag(catalog, LV_OBJ_FLAG_HIDDEN);
 }
 
+static const char *weather_label(unsigned weather)
+{
+    const char *names[]={"未知","晴朗","多云","阴天","下雨","下雪","雾"};
+    return weather<=PRISM_WEATHER_FOG?names[weather]:names[0];
+}
 static void update_actor_panel(void)
 {
     if (!actor_panel) return;
@@ -730,8 +759,12 @@ static void update_actor_panel(void)
         selection_active?"正在加载，音频优先":
         queued_slot>=0?"等待资源调度":background_mode==1?"白天 · 选择搭档":
         background_mode==2?"夜晚 · 选择搭档":"自动昼夜 · 选择搭档";
-    aster_ui_font_warm(16,message);
-    lv_label_set_text(actor_message,message);
+    char status[100];
+    if(job && job->environment.count && !selection_failed && !selection_active && queued_slot<0)
+        snprintf(status,sizeof(status),"%s · %s",message,weather_label(weather_mode<=PRISM_WEATHER_FOG?weather_mode:job->environment.weather));
+    else snprintf(status,sizeof(status),"%s",message);
+    aster_ui_font_warm(16,status);
+    lv_label_set_text(actor_message,status);
 }
 static void on_actor_close(lv_event_t *e)
 {
@@ -753,6 +786,14 @@ static void on_background(lv_event_t *e)
 {
     if(!ready || !job || !job->dynamic)return;
     background_mode=(unsigned)(uintptr_t)lv_event_get_user_data(e);
+    update_actor_panel();
+}
+static void on_weather(lv_event_t *e)
+{
+    (void)e;
+    if(!ready || !job || !job->environment.count)return;
+    unsigned current=weather_mode<=PRISM_WEATHER_FOG?weather_mode:job->environment.weather;
+    weather_mode=current>=PRISM_WEATHER_FOG?PRISM_WEATHER_CLEAR:current+1;
     update_actor_panel();
 }
 static void on_actor_panel(lv_event_t *e)
@@ -784,6 +825,7 @@ static void on_actor_panel(lv_event_t *e)
         if(job->dynamic && (!button(actor_panel,"自动",10,163,126,40,on_background,(void *)(uintptr_t)0) ||
             !button(actor_panel,"白天",147,163,126,40,on_background,(void *)(uintptr_t)1) ||
             !button(actor_panel,"夜晚",284,163,126,40,on_background,(void *)(uintptr_t)2)))goto fail;
+        if(job->environment.count && !button(actor_panel,"天气",10,213,126,40,on_weather,NULL))goto fail;
         if (!button(actor_panel,"关闭",150,213,120,40,on_actor_close,NULL)) goto fail;
     }
     if (catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN);
@@ -923,6 +965,59 @@ static bool publish_layers(bool initial)
     }
     return true;
 }
+static lv_area_t env_area(const prism_env_particle_t *p)
+{
+    return (lv_area_t){p->x,p->y,p->x+p->w-1,p->y+p->h-1};
+}
+static void environment_draw(lv_event_t *e)
+{
+    lv_layer_t *layer=lv_event_get_layer(e);
+    if(!layer)return;
+    for(unsigned i=0;i<env_count;i++){
+        const prism_env_particle_t *p=&env_particles[i];
+        lv_area_t a=env_area(p);
+        lv_draw_rect_dsc_t d;lv_draw_rect_dsc_init(&d);
+        d.bg_color=lv_color_hex(p->color);d.bg_opa=(lv_opa_t)p->opacity;
+        d.radius=p->kind==PRISM_ENV_RAIN?1:LV_RADIUS_CIRCLE;
+        lv_draw_rect(layer,&d,&a);
+        if(p->kind==PRISM_ENV_HALO || p->kind==PRISM_ENV_FIREFLY) {
+            int inset=p->kind==PRISM_ENV_HALO?7:1;
+            a.x1+=inset;a.y1+=inset;a.x2-=inset;a.y2-=inset;
+            if(a.x1<=a.x2 && a.y1<=a.y2){d.bg_opa=(lv_opa_t)(p->opacity/2);lv_draw_rect(layer,&d,&a);}
+        }
+    }
+}
+static void environment_tick(uint32_t now,bool covered)
+{
+    if(!environment_layer || !job)return;
+    if(now-env_last<200)return;
+    env_last=now;
+    if(covered || governor.mode!=PR_ANIM_NORMAL || !aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION)){
+        env_skips++;return;
+    }
+    env_elapsed+=200;
+    bool night=(job->manifest.night_mask&(1u<<shown_period))!=0;
+    unsigned n=prism_environment_frame(&job->environment,night,(prism_scene_weather_t)shown_weather,
+                            env_elapsed,env_next);
+    /* No full-frame bitmap, no per-particle LVGL object, no SD reads.
+     * At most 12 small old/new dirty areas every 200 ms; skip unchanged ones. */
+    for(unsigned i=0;i<env_count || i<n;i++){
+        if(i<env_count && i<n && !memcmp(&env_particles[i],&env_next[i],sizeof(env_particles[i])))continue;
+        if(i<env_count && i<n) {
+            lv_area_t a=env_area(&env_particles[i]),b=env_area(&env_next[i]);
+            if(a.x1<=b.x2+16 && b.x1<=a.x2+16 && a.y1<=b.y2+16 && b.y1<=a.y2+16){
+                if(b.x1<a.x1)a.x1=b.x1;
+                if(b.y1<a.y1)a.y1=b.y1;
+                if(b.x2>a.x2)a.x2=b.x2;
+                if(b.y2>a.y2)a.y2=b.y2;
+                lv_obj_invalidate_area(environment_layer,&a);continue;
+            }
+        }
+        if(i<env_count){lv_area_t a=env_area(&env_particles[i]);lv_obj_invalidate_area(environment_layer,&a);}
+        if(i<n){lv_area_t a=env_area(&env_next[i]);lv_obj_invalidate_area(environment_layer,&a);}
+    }
+    memcpy(env_particles,env_next,n*sizeof(*env_particles));env_count=n;env_updates++;
+}
 static bool show(void)
 {
     if (ready) return true;
@@ -953,6 +1048,17 @@ static bool show(void)
                .w=460,.h=460,.stride=920},.data_size=PRISM_SCENE_BG_BYTES,.data=job->renderer.canvas[i]};
         lv_image_set_src(image,&desc[front]);
     }
+    if(job->environment.count){
+        environment_layer=lv_obj_create(root);
+        if(environment_layer){
+            lv_obj_remove_style_all(environment_layer);lv_obj_set_pos(environment_layer,0,0);
+            lv_obj_set_size(environment_layer,460,460);
+            lv_obj_clear_flag(environment_layer,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_add_event_cb(environment_layer,environment_draw,LV_EVENT_DRAW_MAIN,NULL);
+        }
+    }
+    env_count=env_elapsed=env_updates=env_skips=0;env_last=aster_os_uptime32();
+    shown_weather=job->weather;
     brand=scene_label("FakePod",24,PRISM_UI_BRAND);
     if(!brand||!widgets_create())return false;
     memcpy(selected,job->choices,sizeof(selected));
@@ -1004,7 +1110,8 @@ static void hide(aster_ui_hide_reason_t reason)
     for(unsigned k=0;k<3;k++)for(unsigned b=0;b<2;b++)
         if(layer_desc[k][b].data)lv_image_cache_drop(&layer_desc[k][b]);
     memset(layer_desc,0,sizeof(layer_desc));memset(layer_image,0,sizeof(layer_image));
-    root=image=clock_label=date_label=status_label=brand=catalog=notice=NULL;
+    root=image=clock_label=date_label=status_label=brand=catalog=notice=environment_layer=NULL;
+    env_count=0;env_updates=env_skips=0;shown_weather=0;
     music_reset();
     memset(widget_objects,0,sizeof(widget_objects));device_updated=0;
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
@@ -1076,6 +1183,7 @@ static void tick(void)
             front=job->bank;lv_image_set_src(image,&desc[front]);
         }
         if(shown_period!=job->renderer.period){colors();shown_period=job->renderer.period;}
+        shown_weather=job->weather;
         frames++;live=job->renderer.live;
         stable_peak=job->renderer.peak;stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
 #ifdef PRISM_SCENE_HOST_BACKEND
@@ -1092,6 +1200,7 @@ static void tick(void)
         }
         atomic_store(&phase,JOB_IDLE);
     } else if(p==JOB_UNCHANGED) {
+        shown_weather=job->weather;
         /* A valid different variant has a different active mask, so
          * normally cannot be unchanged. Keep the displayed choices. */
         if (selection_active) { selection_active=false; selection_failed=true; update_actor_panel(); }
@@ -1101,6 +1210,7 @@ static void tick(void)
         atomic_store(&phase,JOB_IDLE);
     }
     uint32_t now=aster_os_uptime32();
+    environment_tick(now,covered || (actor_panel && !lv_obj_has_flag(actor_panel,LV_OBJ_FLAG_HIDDEN)));
     /* Normal PAL cadence is independent of audio sample rate. The existing
      * measured PCM pressure and compressed watermark still gate I/O. */
     unsigned fps=prism_anim_target_fps(governor.mode,job->dynamic?PRISM_BOARD_NORMAL_FPS:5u);
@@ -1132,6 +1242,9 @@ static void tick(void)
 }
 void prism_scene_stable_diagnostics(void)
 {
+    printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u\n",
+        shown_weather,env_count,(unsigned)env_updates,(unsigned)env_skips,PRISM_ENV_MAX,
+        (unsigned)(sizeof(env_particles)+sizeof(env_next)));
     printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
            "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u\n",
            (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,
@@ -1157,6 +1270,11 @@ bool prism_scene_host_playing(int playing)
     if (playing< -1 || playing>1) return false;
     host_playing=playing; return true;
 }
+bool prism_scene_host_weather(int weather)
+{
+    if(weather< -1 || weather>PRISM_WEATHER_FOG)return false;
+    host_weather=weather;return true;
+}
 bool prism_scene_host_actor(unsigned slot,unsigned variant)
 {
     if (!ready || slot<1 || slot>2 || !variant || variant>actor_counts[slot-1] ||
@@ -1174,6 +1292,7 @@ void prism_scene_host_stats(prism_scene_host_stats_t *out)
         .counts={ready?actor_counts[0]:0,ready?actor_counts[1]:0},
         .active={ready?selected[0]:0,ready?selected[1]:0},
         .pending=selection_active || queued_slot>=0,.rollback=selection_failed,
+        .weather=shown_weather,.particles=env_count,.env_updates=env_updates,.env_skips=env_skips,
         .action={ready?host_actions[0]:0,ready?host_actions[1]:0},
         .action_starts={ready?host_starts[0]:0,ready?host_starts[1]:0},.action_fallbacks=ready?host_fallbacks:0};
 }

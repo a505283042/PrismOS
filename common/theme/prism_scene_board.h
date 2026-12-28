@@ -14,7 +14,7 @@
 enum { PRISM_ACTION_RESPOND=1, PRISM_ACTION_SIGNAL=2 };
 enum { PRISM_EV_IDLE=1, PRISM_EV_PEER=2, PRISM_EV_TAP=4,
        PRISM_EV_PLAY=8, PRISM_EV_STOP=16, PRISM_EV_DAWN=32, PRISM_EV_NIGHT=64,
-       PRISM_EV_ALL=127 };
+       PRISM_EV_RAIN=128, PRISM_EV_SNOW=256, PRISM_EV_WEATHER=512, PRISM_EV_ALL=1023 };
 enum { PRISM_COND_DAY=1, PRISM_COND_NIGHT=2, PRISM_COND_IDLE=4, PRISM_COND_PLAYING=8 };
 typedef struct { uint16_t x,y,w,h,frames,fps,weight,repeats,cooldown,flags,events,conditions,priority; } prism_action_clip_t;
 typedef struct {
