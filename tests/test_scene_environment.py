@@ -25,7 +25,10 @@ int main(void){
     assert(memcmp(a,c,4*sizeof(*a)));
     assert(prism_environment_frame(&e,true,PRISM_WEATHER_CLEAR,200,a)==8);
     for(unsigned i=0;i<8;i++)assert(a[i].x+a[i].w<=460&&a[i].y+a[i].h<=460);
-    b[14]=5;assert(!prism_environment_parse(b,sizeof(b),&e));assert(e.count==3);b[14]=4;
+    b[14]=12;assert(prism_environment_parse(b,sizeof(b),&e));
+    assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,0,a)==12);
+    assert(prism_environment_frame(&e,true,PRISM_WEATHER_CLEAR,0,a)==8);
+    b[38]=12;assert(!prism_environment_parse(b,sizeof(b),&e));assert(e.count==3);b[38]=4;
     b[23]=0xff;assert(!prism_environment_parse(b,sizeof(b),&e));
     prism_action_catalog_t cat={.count=1,.interval=10,.chance=0};
     cat.clips[0]=(prism_action_clip_t){.frames=3,.fps=10,.weight=100,.repeats=1,.events=PRISM_EV_RAIN,.conditions=15,.priority=6};

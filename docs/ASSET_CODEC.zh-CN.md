@@ -12,3 +12,7 @@
 - Python/C 交叉解码、随机页、重复页、差分、半透明、错误 token、原始文件退化：tests/test_prism_asset_codec.py。
 - 模拟器：desktop/smoke_scene_action_library.py --compressed，检查 PAL/PAD、压力门、昼夜、选择和 FLUX 回收。
 - 真机：保留原 raw 包，先验证 FLUX 96k/24bit FLAC，再 Fairy raw 和 PZC1 同曲各 20 秒。使用现有 tools/s31_fairy_baseline.py；对比听感、PCM 空事件、内存、人物帧率。串口 aster ui fairy stats 增加 FAIRY CODEC 的已解码页、缓存命中和页读取字节（不包含文件头、其他资源及文件系统开销）。不声称模拟器测试等价于真机。
+
+## d.18.1
+Studio 5.3.1 显示转帧、逐页 PZC1 压缩、打包与部署进度，编码可取消。PEN/1 校验改为每个实际天气与昼夜组合最多 12 个同时活动粒子，允许互斥天气配置合计超过 12；格式和渲染预算不变。旧 Runtime 对新环境配置可能拒绝，须同步更新。
+用户实测完整资源：586462498 → 199380683 字节（节省约 66.0%），报告 pixel_exact=true；真机音频/帧率尚待复测。

@@ -994,6 +994,13 @@ bool prism_scene_particle(prism_scene_weather_t weather, uint32_t elapsed_ms,
 
 /* PEN/1: small, independent, procedural overlays. No frame files or allocation. */
 static unsigned env_u16(const uint8_t *p) {return p[0]|((unsigned)p[1]<<8);}
+static bool env_active(const prism_env_effect_t *e,bool night,prism_scene_weather_t weather)
+{
+    return weather!=PRISM_WEATHER_UNKNOWN && (e->periods&(night?2u:1u)) &&
+        (e->weather&(1u<<weather)) &&
+        (e->kind!=PRISM_ENV_RAIN || weather==PRISM_WEATHER_RAIN) &&
+        (e->kind!=PRISM_ENV_SNOW || weather==PRISM_WEATHER_SNOW);
+}
 bool prism_environment_parse(const uint8_t *data,size_t size,prism_environment_t *out)
 {
     if(!data || !out || size<PRISM_ENV_HEADER || memcmp(data,"PEN1",4) ||
@@ -1002,7 +1009,7 @@ bool prism_environment_parse(const uint8_t *data,size_t size,prism_environment_t
        size!=PRISM_ENV_HEADER+env_u16(data+8)*PRISM_ENV_RECORD)return false;
     prism_environment_t result={0};
     result.weather=(uint16_t)env_u16(data+6);result.count=(uint16_t)env_u16(data+8);
-    unsigned total=0,seen=0;
+    unsigned seen=0;
     for(unsigned i=0;i<result.count;i++){
         const uint8_t *p=data+PRISM_ENV_HEADER+i*PRISM_ENV_RECORD;
         unsigned kind=env_u16(p),count=env_u16(p+2),period=env_u16(p+4),weather=env_u16(p+6),
@@ -1011,10 +1018,17 @@ bool prism_environment_parse(const uint8_t *data,size_t size,prism_environment_t
         if(kind>=PRISM_ENV_KINDS || (seen&(1u<<kind)) || !count || count>PRISM_ENV_MAX ||
            !period || period>3 || !weather || weather>127 || !speed || speed>5 || !opa || opa>255 ||
            w<2 || h<2 || w>460 || h>460 || x>460-w || y>460-h || p[23])return false;
-        total+=count;if(total>PRISM_ENV_MAX)return false;
         seen|=1u<<kind;
         result.effects[i]=(prism_env_effect_t){kind,count,period,weather,speed,opa,x,y,w,h,
             (uint32_t)p[20]|((uint32_t)p[21]<<8)|((uint32_t)p[22]<<16)};
+    }
+    /* Counts are independent across mutually exclusive weather/period states.
+     * Bound only the number that the renderer can draw simultaneously. */
+    for(unsigned night=0;night<2;night++)for(unsigned weather=1;weather<=PRISM_WEATHER_FOG;weather++){
+        unsigned active=0;
+        for(unsigned i=0;i<result.count;i++)
+            if(env_active(&result.effects[i],night!=0,(prism_scene_weather_t)weather))active+=result.effects[i].count;
+        if(active>PRISM_ENV_MAX)return false;
     }
     *out=result;return true;
 }
@@ -1042,9 +1056,7 @@ unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     unsigned n=0;
     for(unsigned i=0;i<env->count;i++){
         const prism_env_effect_t *e=&env->effects[i];
-        if(weather==PRISM_WEATHER_UNKNOWN || !(e->periods&(night?2u:1u)) || !(e->weather&(1u<<weather)))continue;
-        if((e->kind==PRISM_ENV_RAIN && weather!=PRISM_WEATHER_RAIN) ||
-           (e->kind==PRISM_ENV_SNOW && weather!=PRISM_WEATHER_SNOW))continue;
+        if(!env_active(e,night,weather))continue;
         uint32_t t=elapsed/200u*e->speed;
         for(unsigned k=0;k<e->count && n<PRISM_ENV_MAX;k++){
             unsigned w=3,h=3,dx=0,dy=0,alpha=e->opacity;
