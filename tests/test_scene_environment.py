@@ -75,6 +75,18 @@ int main(void){
     prism_action_upgrade_default(&c3);
     assert(c3.interval==7&&c3.chance==90&&c3.clips[0].cooldown==6&&c3.clips[1].cooldown==15);
     c3.interval=10;c3.chance=70;prism_action_upgrade_default(&c3);assert(c3.interval==10&&c3.chance==70);
+    static uint8_t pixels[PRISM_CLOUD_PIXEL_FILE]={'P','C','L','2',0xcc,1,0xcc,1};
+    pixels[8]=0xe4; /* 00,01,10,11 */
+    assert(prism_cloud_pixel_mask_valid(pixels,sizeof(pixels)));
+    assert(!prism_cloud_pixel_mask_valid(pixels,sizeof(pixels)-1));
+    assert(prism_cloud_pixel_alpha(pixels+8,0,0)==0);
+    assert(prism_cloud_pixel_alpha(pixels+8,1,0)==85);
+    assert(prism_cloud_pixel_alpha(pixels+8,2,0)==170);
+    assert(prism_cloud_pixel_alpha(pixels+8,3,0)==255);
+    assert(prism_cloud_pixel_alpha(pixels+8,460,0)==0);
+    uint8_t src[4]={255,240,150,120},dst[4]={0};
+    prism_cloud_mask_tile(dst,src,4,1,pixels+8,0,0);
+    assert(dst[0]==0&&dst[1]==80&&dst[2]==100&&dst[3]==120);
     puts("PASS: automatic fallback and no fabricated weather");
     puts("PASS: PEN bounds, weather/day-night, deterministic motion, weather behavior, QoS");
 }

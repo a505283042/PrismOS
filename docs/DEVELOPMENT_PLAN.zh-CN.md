@@ -1510,3 +1510,8 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 ### P1.4.2d.19k — 云彩遮挡与天气测试
 
 - 模拟器临时天气选择，云彩独立远景层、PCL1 昼夜矩形可见区和 Studio V5.4.2 可视化遮罩。旧 PAD 默认档 7 秒/90%/6 秒，保留 QoS 与条件；主机合约及实际像素预览通过，真机待验收。详见 [CLOUD_OCCLUSION](CLOUD_OCCLUSION.zh-CN.md)。
+
+
+### P1.4.2d.19l — 云彩真实轮廓遮罩
+
+- PCL2 双时段 A2 像素遮罩，树叶空隙与山脊轮廓、软边，PMO 背景逆变换；Studio V5.4.3 配套原版遮罩及导入。固定 PSRAM 151888 字节计入 3MiB、动画无新增 SD 读取。PCL1 备用。主机测试通过，原生像素、真机音频验收待执行。详见 [CLOUD_PIXEL_MASK](CLOUD_PIXEL_MASK.zh-CN.md)。

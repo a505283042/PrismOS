@@ -1205,6 +1205,25 @@ bool prism_cloud_mask_parse(const uint8_t *p,size_t size,prism_cloud_mask_t *out
     }
     *out=v;return true;
 }
+bool prism_cloud_pixel_mask_valid(const uint8_t *p,size_t n)
+{
+    return p&&n==PRISM_CLOUD_PIXEL_FILE&&!memcmp(p,"PCL2",4)&&
+           env_u16(p+4)==460&&env_u16(p+6)==460;
+}
+uint8_t prism_cloud_pixel_alpha(const uint8_t *plane,unsigned x,unsigned y)
+{
+    if(!plane||x>=460u||y>=460u)return 0;
+    unsigned i=y*460u+x;
+    return (uint8_t)(((plane[i/4u]>>((i%4u)*2u))&3u)*85u);
+}
+void prism_cloud_mask_tile(uint8_t *dst,const uint8_t *src,unsigned w,unsigned h,
+                          const uint8_t *plane,unsigned x,unsigned y)
+{
+    for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++){
+        unsigned k=j*w+i;
+        dst[k]=(uint8_t)((unsigned)src[k]*prism_cloud_pixel_alpha(plane,x+i,y+j)/255u);
+    }
+}
 /* PMO/1 is a separate optional sidecar; never mutates the PAL/PAC/PAD
  * asset identity or allocates a pixel bank. All fields little endian. */
 static uint16_t motion_u16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }

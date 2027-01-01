@@ -266,6 +266,15 @@ unsigned prism_environment_frame(const prism_environment_t *,bool,prism_scene_we
 typedef struct {uint8_t count[2];prism_scene_rect_t rect[2][PRISM_CLOUD_RECTS];} prism_cloud_mask_t;
 void prism_cloud_mask_default(prism_cloud_mask_t *);
 bool prism_cloud_mask_parse(const uint8_t *,size_t,prism_cloud_mask_t *);
+/* PCL2: two packed 2-bit visibility planes, 460x460, four pixels per byte.
+ * 0=foreground occludes, 3=fully visible, intermediate values feather edges. */
+#define PRISM_CLOUD_PIXEL_W 460u
+#define PRISM_CLOUD_PIXEL_PLANE (460u*460u/4u)
+#define PRISM_CLOUD_PIXEL_FILE (8u+2u*PRISM_CLOUD_PIXEL_PLANE)
+bool prism_cloud_pixel_mask_valid(const uint8_t *,size_t);
+uint8_t prism_cloud_pixel_alpha(const uint8_t *plane,unsigned x,unsigned y);
+void prism_cloud_mask_tile(uint8_t *dst,const uint8_t *src,unsigned w,unsigned h,
+                          const uint8_t *plane,unsigned x,unsigned y);
 /* PMO/1: optional mount-time motion sidecar for the stable PAL planes.
  * Target 0 background, 1 person, 2 pet, 3..10 widget enum order, 11 rear and 12 foreground.
  * All positions relative to the underlying resource rectangle. */
