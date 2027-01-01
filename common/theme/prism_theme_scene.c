@@ -108,7 +108,8 @@ static uint32_t scaled_extent(uint32_t size, uint32_t scale)
     return n ? n : 1u;
 }
 
-static bool mark(unsigned *seen, unsigned bit)
+/* Use the same fixed-width type for local and manifest field masks. */
+static bool mark(uint32_t *seen, uint32_t bit)
 {
     if (*seen & bit) return false;
     *seen |= bit;
@@ -160,7 +161,7 @@ static const char *const trigger_names[] = {
 
 static bool backgrounds(reader_t *r, prism_scene_manifest_t *m)
 {
-    unsigned seen = 0;
+    uint32_t seen = 0;
     if (!take(r, '{')) return false;
     do {
         char key[16];
@@ -177,7 +178,7 @@ static bool backgrounds(reader_t *r, prism_scene_manifest_t *m)
 
 static bool weather_backgrounds(reader_t *r, prism_scene_manifest_t *m)
 {
-    unsigned seen = 0;
+    uint32_t seen = 0;
     if (!take(r, '{')) return false;
     do {
         char key[16];
@@ -204,7 +205,7 @@ static bool sprite(reader_t *r, prism_scene_sprite_t *s)
     static const char *const roles[] = {"celestial","cloud","landscape","tree","ground",
                                         "character","foreground","weather","effect"};
     static const char *const motions[] = {"still", "sway-x", "sway-y", "path"};
-    unsigned seen = 0;
+    uint32_t seen = 0;
     s->anchor_x = s->anchor_y = 500u;
     if (!take(r, '{')) return false;
     do {
@@ -456,7 +457,8 @@ static bool widget_item(reader_t *r,prism_scene_manifest_t *m)
     static const char *const kinds[]={"clock","date","partner","music","battery","volume","audio","weather"};
     static const char *const actions[]={"none","settings","partner","transport"};
     prism_widget_t w={0};
-    unsigned seen=0,kind=PRISM_WIDGET_COUNT;
+    uint32_t seen=0;
+    unsigned kind=PRISM_WIDGET_COUNT;
     if(!take(r,'{'))return false;
     do {
         char key[16];
@@ -504,7 +506,7 @@ static bool widget_item(reader_t *r,prism_scene_manifest_t *m)
 }
 static bool widgets(reader_t *r,prism_scene_manifest_t *m)
 {
-    unsigned seen=0;uint32_t version;
+    uint32_t seen=0,version;
     if(!take(r,'{'))return false;
     do{
         char key[16];
@@ -580,7 +582,7 @@ static bool ui(reader_t *r, prism_scene_manifest_t *m)
                                          "panel_fg","panel_surface","panel_accent"};
     uint32_t *values[] = {&m->day_text,&m->night_text,&m->panel_bg,&m->panel_fg,
                           &m->panel_surface,&m->panel_accent};
-    unsigned seen = 0;
+    uint32_t seen = 0;
     if (!take(r, '{')) return false;
     do {
         char key[16];
@@ -666,7 +668,7 @@ bool prism_scene_parse_scratch(const void *bytes, size_t len, prism_scene_manife
     if (!bytes || !out || !m || m == out || !len || len > PRISM_SCENE_MAX_BYTES) return false;
     reader_t r = {.p = bytes, .end = (const unsigned char *)bytes + len};
     memset(m, 0, sizeof(*m));
-    unsigned seen = 0;
+    uint32_t seen = 0;
     uint32_t value;
     if (!take(&r, '{')) return false;
     do {

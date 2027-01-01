@@ -715,5 +715,38 @@ class SceneTest(unittest.TestCase):
                                      (4 if playing else 0)|(8 if weather==4 else 0))
 
 
+
+class SceneTargetAbiTest(unittest.TestCase):
+    def test_uint32_unsigned_long_parser(self):
+        """Exercise S31's distinct uint32_t/unsigned int types without linking."""
+        cc = shutil.which("gcc") or shutil.which("cc")
+        if not cc:
+            self.skipTest("GNU C compiler unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = Path(tmp)
+            # Use an ILP32 compiler mode and GCC's freestanding stdint.h.
+            # No 32-bit host libc or linker is needed.
+            (shim / "string.h").write_text(
+                "#include <stddef.h>\n"
+                "void *memcpy(void *,const void *,size_t);\n"
+                "void *memset(void *,int,size_t);\n"
+                "int memcmp(const void *,const void *,size_t);\n"
+                "size_t strlen(const char *);\n"
+                "int strcmp(const char *,const char *);\n"
+                "int strncmp(const char *,const char *,size_t);\n")
+            probe = shim / "probe.c"
+            probe.write_text(
+                "#include <stdint.h>\n"
+                '_Static_assert(sizeof(uint32_t)==4,"32-bit width");\n'
+                '_Static_assert(__builtin_types_compatible_p(uint32_t,unsigned long),"long type");\n'
+                '_Static_assert(!__builtin_types_compatible_p(uint32_t,unsigned int),"distinct types");\n')
+            cmd = [cc, "-m32", "-ffreestanding", "-U__UINT32_TYPE__",
+                   "-D__UINT32_TYPE__=long unsigned int", "-std=c11",
+                   "-Wall", "-Wextra", "-Werror", "-I", str(shim), "-fsyntax-only"]
+            if subprocess.run(cmd + [str(probe)], capture_output=True).returncode:
+                self.skipTest("compiler does not support the ILP32 unsigned-long ABI probe")
+            subprocess.run(cmd + [str(ROOT / "common/theme/prism_theme_scene.c")], check=True)
+
+
 if __name__ == "__main__":
     unittest.main()
