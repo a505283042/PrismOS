@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "stage": "19l",
+  "source_commit": "10aa21f109f64dac2af9b119e2f0c44ce6ecffc5",
+  "report_sha256": "13985c5e63b936fdca974b57995996d65cc75d95dc585efc4d99377012607781",
+  "result": "PASS",
+  "cases_passed": 12,
+  "cases_total": 12,
+  "rate": 96000,
+  "bits": 24,
+  "seconds": 60.831521,
+  "person_fps": 9.994818311381692,
+  "pet_fps": 9.994818311381692,
+  "environment_fps": 4.9645314638770905,
+  "worker_ms": 6.828990228013029,
+  "ui_render_ms": 36.99900644468314,
+  "io_calls": 0,
+  "io_bytes": 0,
+  "peak_bytes": 2977168,
+  "budget_bytes": 3145728,
+  "decoded_cache_bytes": 917280,
+  "compressed_stream_bytes": 917472,
+  "internal_min": 57056,
+  "psram_free_min": 10660024,
+  "track_change_windows": 0,
+  "screen_off_windows": 0,
+  "thresholds": {
+    "actor_fps": 9.5,
+    "environment_fps": 4.5,
+    "cloud_fps": 4.5,
+    "progress_gap_ms": 150
+  }
+}

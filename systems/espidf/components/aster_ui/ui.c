@@ -219,6 +219,23 @@ int aster_idf_ui_command(int argc, char **argv)
         return prism_memory_profiler_command(argc - 3, argv + 3);
 #endif
 #ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+    if(argc>=4&&!strcmp(argv[2],"fairy")&&(!strcmp(argv[3],"actor")||!strcmp(argv[3],"tap")||!strcmp(argv[3],"cancel"))){
+        extern bool prism_scene_lifecycle_request(unsigned,unsigned,bool);
+        extern void prism_scene_lifecycle_cancel(void);
+        if(argc==4&&!strcmp(argv[3],"cancel")){
+            prism_scene_lifecycle_cancel();puts("FAIRY LIFECYCLE cancel");return 0;
+        }
+        bool tap=!strcmp(argv[3],"tap");
+        if((tap&&argc!=5)||(!tap&&(argc!=6||strcmp(argv[3],"actor"))))return ASTER_EINVAL;
+        if(strcmp(aster_ui_shell_theme_id(),"prism.scene"))return ASTER_ESTATE;
+        char *end=NULL;long slot=strtol(argv[4],&end,10);
+        if(end==argv[4]||*end||slot<1||slot>2)return ASTER_EINVAL;
+        long variant=0;
+        if(!tap){variant=strtol(argv[5],&end,10);if(end==argv[5]||*end||variant<1||variant>128)return ASTER_EINVAL;}
+        if(!prism_scene_lifecycle_request((unsigned)slot,(unsigned)variant,tap))return ASTER_EBUSY;
+        printf("FAIRY LIFECYCLE queued slot=%u variant=%u tap=%u\n",(unsigned)slot,(unsigned)variant,(unsigned)tap);
+        return 0;
+    }
     if (argc == 6 && !strcmp(argv[2],"fairy") && !strcmp(argv[3],"test")) {
         static const char *const weather[]={"auto","unknown","clear","cloudy","overcast","rain","snow","fog"};
         static const char *const period[]={"auto","day","night"};

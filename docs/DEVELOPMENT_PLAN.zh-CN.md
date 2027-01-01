@@ -1519,3 +1519,8 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 
 ### P1.4.2d.19m — 天气云形与裁剪遮罩
 实现天气/昼夜云彩配色、PCL3有效区域遮罩和按云数量分配缓存；Studio V5.4.4 独立升级云彩。详见 [CLOUD_WEATHER_PRESETS.zh-CN.md](CLOUD_WEATHER_PRESETS.zh-CN.md)。S31 96kHz/24bit 真机验收待执行。
+
+
+## P1.4.2d.20 — Stable Scene Runtime V1.0 RC
+
+19l 全天气 96k/24 真机基线 12/12 PASS；角色 9.995 FPS、环境 4.965 FPS、稳态 SD IO 0、场景峰值 2977168 B。冻结来源与验收门槛见 [S31 Stable Runtime V1.0](S31_STABLE_RUNTIME_V1.zh-CN.md)。20a 基线冻结；20b–h 增加导出审核、角色/行为/缓存/生命周期诊断及自动验收工具，待当前导出资源与新固件真机验收。20i 保持 RC，正式封版必须通过证据门禁，不修改稳定音频或降低 10 FPS 目标。47 原始分组与实际 PAL 人物/宠物选项数量应分别统计。

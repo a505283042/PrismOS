@@ -86,12 +86,18 @@ typedef struct {
     prism_action_catalog_t actions[2];
     prism_action_state_t behavior[2];
     bool peer[2], context_valid, last_night, last_playing;
-    uint32_t action_starts[2],action_fallbacks;
+    uint32_t action_starts[2],action_fallbacks,peer_starts[2],signal_starts[2],tap_starts[2];
     uint8_t action_file[PRISM_ACTION_FILE_MAX];
 } scene_job_t;
 static scene_job_t *job;
 static atomic_int phase;
 static atomic_uint behavior_taps;
+/* Serial validation mailbox: console never accesses LVGL or live renderer.
+ * One bounded request, consumed only by the visible UI owner. */
+static atomic_uint lifecycle_request;
+static uint32_t lifecycle_accepted,lifecycle_rejected;
+static uint32_t lifecycle_actions[2],lifecycle_starts[2],lifecycle_peers[2],lifecycle_signals[2],lifecycle_taps[2],lifecycle_clips[2],lifecycle_fallbacks;
+static uint32_t lifecycle_frame_bytes[2];
 static atomic_uint prefetch_preferred,prefetch_deadline;
 static atomic_bool stop, allow_prefetch;
 static aster_os_task_t worker;
@@ -606,7 +612,13 @@ static int render_behavior(scene_job_t *j)
             aster_service_logf(3,"scene-action: missing clip slot=%u",k+1);
         }
         if (!prism_board_scene_action(&j->renderer,k+1,id,id?&sprite:NULL,j->behavior[k].elapsed_ms)) return -1;
-        if (id && id!=old) j->action_starts[k]++;
+        if (id && id!=old) {
+            j->action_starts[k]++;
+            unsigned mask=j->actions[k].clips[id-1].events;
+            if((input&mask)&PRISM_EV_PEER)j->peer_starts[k]++;
+            if((input&mask)&PRISM_EV_TAP)j->tap_starts[k]++;
+            if(signals[k])j->signal_starts[k]++;
+        }
         if (id!=old) aster_service_logf(3,"scene-action: slot=%u clip=%u peer=%u",k+1,id,(unsigned)signals[k]);
     }
     /* Deliver one hop on the next permitted tick, no reciprocal response loop. */
@@ -1755,6 +1767,20 @@ static void environment_tick(uint32_t now,bool covered)
     env_cloud_updates++;
     env_applied_weather=shown_weather;env_applied_night=(unsigned)night;
 }
+static void lifecycle_snapshot(void)
+{
+    if(!job||!job->dynamic)return;
+    for(unsigned k=0;k<2;k++){
+        lifecycle_actions[k]=job->renderer.action_id[k];
+        lifecycle_starts[k]=job->action_starts[k];
+        lifecycle_peers[k]=job->peer_starts[k];
+        lifecycle_signals[k]=job->signal_starts[k];
+        lifecycle_taps[k]=job->tap_starts[k];
+        lifecycle_clips[k]=job->actions[k].count;
+        lifecycle_frame_bytes[k]=job->renderer.surfaces[k+1][job->renderer.shown[k+1]].bytes;
+    }
+    lifecycle_fallbacks=job->action_fallbacks;
+}
 static bool show(void)
 {
     if (ready) return true;
@@ -1843,6 +1869,8 @@ static bool show(void)
     host_peak=stable_peak; host_period=job->renderer.period;
     memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
 #endif
+    atomic_store(&lifecycle_request,0);
+    lifecycle_accepted=lifecycle_rejected=0;lifecycle_snapshot();
     atomic_store(&phase,JOB_IDLE);
     aster_ui_shell_settings_on_show(); aster_ui_shell_volume_discard_pending();
     aster_service_logf(3,"scene-s31: mounted bytes=%u prepare_ms=%u", (unsigned)live,
@@ -1853,6 +1881,7 @@ static void hide(aster_ui_hide_reason_t reason)
 {
     (void)reason;
     ready=want_show=launch_queued=false;
+    atomic_store(&lifecycle_request,0);
     atomic_store(&behavior_taps,0);
     atomic_store(&allow_prefetch,false);
     prism_anim_end(&governor,aster_os_uptime_ms());
@@ -1938,6 +1967,21 @@ static void tick(void)
     }
     bool covered=launch_queued || aster_qpanel_is_open() || aster_ui_shell_settings_pages_open() ||
         aster_ui_shell_input_contacts_down() || !lv_obj_has_flag(catalog,LV_OBJ_FLAG_HIDDEN);
+    if(!covered&&(!actor_panel||lv_obj_has_flag(actor_panel,LV_OBJ_FLAG_HIDDEN))&&
+       job->dynamic&&!selection_active&&queued_slot<0&&atomic_load(&phase)==JOB_IDLE){
+        unsigned request=atomic_exchange(&lifecycle_request,0);
+        if(request){
+            unsigned slot=(request>>8)&3u,variant=request&255u;
+            if(slot<1||slot>2)lifecycle_rejected++;
+            else if(request&0x10000u){
+                atomic_fetch_or(&behavior_taps,1u<<(slot-1));lifecycle_accepted++;
+            }else if(!variant||variant>actor_counts[slot-1]||variant==selected[slot-1])lifecycle_rejected++;
+            else{
+                queued_slot=(int)slot-1;queued_variant=variant;
+                selection_failed=false;lifecycle_accepted++;update_actor_panel();
+            }
+        }
+    }
     prism_anim_update(&governor,pressure(),aster_os_uptime_ms());
     atomic_store(&allow_prefetch,!covered && governor.mode==PR_ANIM_NORMAL);
     int p=atomic_load(&phase);
@@ -1977,6 +2021,7 @@ static void tick(void)
                 (unsigned)selected[0],(unsigned)selected[1],(unsigned)selection_failed);
             update_actor_panel();
         }
+        lifecycle_snapshot();
         atomic_store(&phase,JOB_IDLE);
     } else if(p==JOB_UNCHANGED) {
         if(job->dynamic){
@@ -1991,6 +2036,7 @@ static void tick(void)
 #ifdef PRISM_SCENE_HOST_BACKEND
         memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
 #endif
+        lifecycle_snapshot();
         atomic_store(&phase,JOB_IDLE);
     }
     uint32_t now=aster_os_uptime32();
@@ -2071,6 +2117,13 @@ bool prism_scene_weather_publish(unsigned weather)
     atomic_store(&system_weather,weather);return true;
 }
 /* Console may call on another task. Atomic packed override avoids touching LVGL. */
+bool prism_scene_lifecycle_request(unsigned slot,unsigned variant,bool tap)
+{
+    if(slot<1||slot>2||(!tap&&(!variant||variant>PRISM_BOARD_LIBRARY_MAX))||(tap&&variant))return false;
+    unsigned empty=0,request=(slot<<8)|variant|(tap?0x10000u:0u);
+    return atomic_compare_exchange_strong(&lifecycle_request,&empty,request);
+}
+void prism_scene_lifecycle_cancel(void){atomic_store(&lifecycle_request,0);}
 bool prism_scene_test_set(int weather,unsigned period)
 {
     if(weather< -1||weather>PRISM_WEATHER_FOG||period>2u)return false;
@@ -2104,7 +2157,7 @@ void prism_scene_stable_diagnostics(void)
         (unsigned)env_cloud_updates,(unsigned)env_cloud_reuse,(unsigned)cloud_ms,(unsigned)cloud_count,
         (unsigned)damage_rects,(unsigned)damage_pixels,(unsigned)damage_merges);
     printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
-           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u person_requests=%u pet_requests=%u drain_count=%u drain_ms=%u drain_errors=%u person_prefetch=%u pet_prefetch=%u person_prefetch_hits=%u pet_prefetch_hits=%u person_prefetch_attempts=%u pet_prefetch_attempts=%u person_offers=%u pet_offers=%u person_coalesced=%u pet_coalesced=%u person_unchanged=%u pet_unchanged=%u publish_count=%u publish_us=%u publish_pixels=%u publish_late_ms=%u publish_max_late_ms=%u\n",
+           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u person_requests=%u pet_requests=%u drain_count=%u drain_ms=%u drain_errors=%u person_prefetch=%u pet_prefetch=%u person_prefetch_hits=%u pet_prefetch_hits=%u person_prefetch_attempts=%u pet_prefetch_attempts=%u person_offers=%u pet_offers=%u person_coalesced=%u pet_coalesced=%u person_unchanged=%u pet_unchanged=%u publish_count=%u publish_us=%u publish_pixels=%u publish_late_ms=%u publish_max_late_ms=%u person_id=%u pet_id=%u person_count=%u pet_count=%u select_pending=%u select_failed=%u person_action=%u pet_action=%u person_action_starts=%u pet_action_starts=%u person_peer_starts=%u pet_peer_starts=%u person_signal_starts=%u pet_signal_starts=%u person_tap_starts=%u pet_tap_starts=%u person_clips=%u pet_clips=%u action_fallbacks=%u person_frame_bytes=%u pet_frame_bytes=%u lifecycle_pending=%u lifecycle_accepted=%u lifecycle_rejected=%u\n",
            (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,
            (unsigned)live,(unsigned)(job&&atomic_load(&job->resource_peak)>stable_peak?atomic_load(&job->resource_peak):stable_peak),(unsigned)frames,(unsigned)stable_reads,
            (unsigned)stable_hits,(unsigned)governor.mode,(unsigned long long)governor.hold_ms, target_fps,
@@ -2113,7 +2166,16 @@ void prism_scene_stable_diagnostics(void)
         (unsigned)stable_slot_attempts[0],(unsigned)stable_slot_attempts[1],
         (unsigned)actor_offers[0],(unsigned)actor_offers[1],(unsigned)actor_coalesced[0],(unsigned)actor_coalesced[1],
         (unsigned)actor_unchanged[0],(unsigned)actor_unchanged[1],(unsigned)publish_count,(unsigned)publish_us,
-        (unsigned)publish_pixels,(unsigned)publish_late_ms,(unsigned)publish_max_late_ms);
+        (unsigned)publish_pixels,(unsigned)publish_late_ms,(unsigned)publish_max_late_ms,
+        (unsigned)(ready?selected[0]:0),(unsigned)(ready?selected[1]:0),
+        (unsigned)(ready?actor_counts[0]:0),(unsigned)(ready?actor_counts[1]:0),
+        (unsigned)(ready&&(queued_slot>=0||selection_active)),(unsigned)(ready&&selection_failed),
+        (unsigned)(ready?lifecycle_actions[0]:0),(unsigned)(ready?lifecycle_actions[1]:0),
+        (unsigned)lifecycle_starts[0],(unsigned)lifecycle_starts[1],(unsigned)lifecycle_peers[0],(unsigned)lifecycle_peers[1],
+        (unsigned)lifecycle_signals[0],(unsigned)lifecycle_signals[1],(unsigned)lifecycle_taps[0],(unsigned)lifecycle_taps[1],
+        (unsigned)(ready?lifecycle_clips[0]:0),(unsigned)(ready?lifecycle_clips[1]:0),(unsigned)lifecycle_fallbacks,
+        (unsigned)(ready?lifecycle_frame_bytes[0]:0),(unsigned)(ready?lifecycle_frame_bytes[1]:0),
+        (unsigned)(atomic_load(&lifecycle_request)!=0),(unsigned)lifecycle_accepted,(unsigned)lifecycle_rejected);
 }
 const aster_ui_theme_t prism_ui_theme_scene_s31={
     .id="prism.scene",.name="Scene Engine (S31)",.init=init,.show=show,.hide=hide,
