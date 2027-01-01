@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "release": "PrismOS Stable Scene Runtime V1.0",
+  "tag": "stable-scene-runtime-v1.0.0",
+  "date": "2027-01-01",
+  "result": "PASS",
+  "scope": "FakePod S31 scene runtime; not whole OS release",
+  "gate": {
+    "schema": 1,
+    "result": "PASS",
+    "candidate": "Stable Scene Runtime V1.0",
+    "fingerprint": "5f56a701647102f23e71dd83ce12fc0c24eb01aa443b9f3ada5bace590b65099",
+    "covered_actors": 51,
+    "expected_actors": 51,
+    "missing_actors": [],
+    "findings": []
+  },
+  "gate_report_sha256": "3dc577fcd7218138f951810ad2aa8277b41d6e87c7e667bac442126e9d65f542",
+  "revisions": {
+    "tested_firmware_source": "bb8742a5b7ff8c276798c88d88ea970b7167bb3c",
+    "locked_firmware_source": "73d96417888ac231e3be38ac4a2c64bac86db86b",
+    "pre_release_metadata": "6037919b8b89fc10c030e20d2988bac25072968b",
+    "simulator": "6eb6e9fa76e643480fabbb624d2bb0084e9029d1",
+    "performance_baseline_source": "10aa21f109f64dac2af9b119e2f0c44ce6ecffc5"
+  },
+  "manual": {
+    "source": "Explicit user confirmation in project conversation",
+    "actual_96k24_flac_listening": "PASS",
+    "studio_device_visual_consistency": "PASS",
+    "real_clock_day_night_transition": "PASS"
+  },
+  "asset_scope": {
+    "original_groups": 47,
+    "person_options": 40,
+    "pet_options": 11,
+    "actions": 365,
+    "source_frames": 5905,
+    "crc_pages": 75469,
+    "physical_actor_options_covered": 51,
+    "all_actions_individually_played_on_device": false
+  },
+  "acceptance": {
+    "weather": "12/12",
+    "lifecycle": "9/9",
+    "behavior": "PASS",
+    "cache_pressure": "PASS"
+  },
+  "weather_96k24": {
+    "actor_weighted_fps": 10.061,
+    "environment_cloud_fps": 5.014,
+    "worker_ms": 6.139,
+    "ui_render_ms": 34.261,
+    "steady_sd_io": 0,
+    "pcm_empty": 0,
+    "fallback": 0,
+    "qos_timeout": 0,
+    "scene_peak_bytes": 2983888
+  },
+  "cache_pressure": {
+    "synthetic_fixture_fingerprint": "219b333cec4fe0e0f16a496d7e95c2fcdce9c494b3a3ca5f7b3125901697e195",
+    "peak_bytes": 3131704,
+    "budget_bytes": 3145728,
+    "budget_evictions": 1,
+    "decoded_arena_bytes": [
+      917280,
+      0,
+      794430
+    ],
+    "compressed_arena_bytes": 917472,
+    "compressed_hits": [
+      58,
+      62
+    ],
+    "extra_sd_io_during_recovery": 0,
+    "large_actor_fps": 10.048
+  },
+  "source_report_sha256": {
+    "scene20-pack.json": "46a54b9046cb34178bbfe597ff8dd81fd8a2a8ba1adf188f36d930acbf68ae04",
+    "scene20-person-1-10.json": "a0687a3ecea8eb2fb642416c8a4906facc7a1ee0d1f310dc5d8c0e1946719987",
+    "scene20-person-11-20.json": "0fff212eb1a0402d07427c43024a02f46292cdeec76323c16f6acab14e6d2d3d",
+    "scene20-person-21-30.json": "2b3baaa2b4b779cdf30884ff8af1772a3bef042b8661cb41551dfa62048c9566",
+    "scene20-person-31-40.json": "31b675940bc8814f7b9151a8388d00ff6c1d875ceada99780ce395c1cf026745",
+    "scene20-pet-1-11.json": "a536addfcfbf5ddd5bfdf7edf81738996211ea4055354a6a0fe0cf5d40579f89",
+    "scene20-behavior.json": "8aa91088a2dbb914881e9fc2c4332704353634fdbcfb1349ebb14e89a4a58ff4",
+    "scene20-lifecycle-final.json": "e447016bccf4b980d1c50a79fc694baf0cb7efcdf527141345db25604d815f6a",
+    "scene20-cache-pressure-verified.json": "a3ebdf97d240a36bf342573cd3e867fd9cb30e8bea3737b24e2152ca941b1c36",
+    "scene20-cache-audit.json": "e0a64e762b2a9e0d7e3b06664a86c93e8cf656e226df22a1dbf41fc335c3a310",
+    "scene20-cache-pressure.json": "d5b60532e68ad52955f46e31ce5435bbb27bcb3541b71f149555e33439792794",
+    "weather-96k-19l.json": "13985c5e63b936fdca974b57995996d65cc75d95dc585efc4d99377012607781",
+    "weather-96k-20.json": "81d6b66853cd1c5fd258d74b303e1604d256e0a59f2a3e269b8a12b592ee8f43"
+  },
+  "notes": [
+    "Raw cache pressure report REVIEW resolved by offline recheck of original snapshots; no change to runtime or safety thresholds.",
+    "Private assets and original logs remain outside Git. Synthetic cache fixture is distinct from original 51-option pack."
+  ]
+}

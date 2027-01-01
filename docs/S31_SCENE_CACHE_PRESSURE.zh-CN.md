@@ -28,4 +28,4 @@ py -3.13 tools/s31_scene_cache_accept.py restore --sd "F:/" --audit "$out/scene2
 ```powershell
 py -3.13 tools/s31_scene_cache_accept.py recheck --report artifacts/fairy-baseline/scene20-cache-pressure.json --audit artifacts/fairy-baseline/scene20-cache-audit.json --output artifacts/fairy-baseline/scene20-cache-pressure-verified.json
 ```
-已用原始报告离线复核 PASS；V1.0 门禁仅剩人工确认听感、Studio/真机视觉与实际时钟跨昼夜，SD 原资源恢复也要由用户执行。无需重跑真机或烧录固件。
+已用原始报告离线复核 PASS。2027-01-01 用户明确确认听感、Studio/真机视觉与实际时钟跨昼夜全部通过，完整 V1.0 封版门禁 PASS。SD 合成资源恢复仍按上述操作步骤执行，不改变验收证据。无需重跑真机或烧录固件。

@@ -1521,6 +1521,11 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 实现天气/昼夜云彩配色、PCL3有效区域遮罩和按云数量分配缓存；Studio V5.4.4 独立升级云彩。详见 [CLOUD_WEATHER_PRESETS.zh-CN.md](CLOUD_WEATHER_PRESETS.zh-CN.md)。S31 96kHz/24bit 真机验收待执行。
 
 
-## P1.4.2d.20 — Stable Scene Runtime V1.0 RC
+## P1.4.2d.20 — Stable Scene Runtime V1.0 正式封版（2027-01-01）
 
-19l 全天气 96k/24 真机基线 12/12 PASS；角色 9.995 FPS、环境 4.965 FPS、稳态 SD IO 0、场景峰值 2977168 B。冻结来源与验收门槛见 [S31 Stable Runtime V1.0](S31_STABLE_RUNTIME_V1.zh-CN.md)。20a 基线冻结；20b–h 增加导出审核、角色/行为/缓存/生命周期诊断及自动验收工具，待当前导出资源与新固件真机验收。20i 保持 RC，正式封版必须通过证据门禁，不修改稳定音频或降低 10 FPS 目标。47 原始分组与实际 PAL 人物/宠物选项数量应分别统计。
+- 20a–20i：完成。完整封版证据门禁 PASS（51/51、missing_actors=[]、findings=[]）；用户明确确认真实 96kHz/24bit FLAC 听感无卡顿、Studio/设备视觉一致及真实时钟自动昼夜切换三项人工验收均通过。
+- 40 人物 + 11 宠物真实切换全覆盖（47 原素材分组、365 动作、5905 图；75469 CRC 页面校验，不等于每个动作均在真机逐一播放）。12/12 天气、9/9 生命周期、随机行为/伙伴响应、独立缓存压力专项均通过。
+- 96k/24 FLAC：角色加权 10.061 FPS，环境/云 5.014 FPS，worker 6.139 ms，UI render 34.261 ms；稳态 SD IO、PCM empty、fallback、QoS timeout 均为 0。原场景峰值 2983888 B，专项压力峰值 3131704 B ≤ 3145728 B；真实预算淘汰 1 次，decoded arena 回收并重建，压缩缓存保留且重新命中，恢复阶段无额外 SD IO。
+- 冻结 Runtime 及音频策略：10 FPS 角色、5 FPS 环境、3 MiB 场景预算，FLUX 默认/救援，Fairy 内独立人物/宠物/背景/昼夜资源；不修改已验收 Runtime。后续新功能从本基线分支开发，禁止以降低目标帧率或放松音频 QoS 代替性能修复。
+- 版本标签：`stable-scene-runtime-v1.0.0`（专属场景 Runtime，不代表整个 PrismOS 操作系统 1.0）。测试固件源码 `bb8742a5b7ff8c276798c88d88ea970b7167bb3c`；锁定源 `73d96417888ac231e3be38ac4a2c64bac86db86b`（工具复核修正，Runtime 不变）；模拟器 `6eb6e9fa76e643480fabbb624d2bb0084e9029d1`。标签目标为当前封版文档提交；仅文档/证据变化，保留原源码锁。
+- 机器可读证据：[s31-stable-scene-v1.json](baselines/s31-stable-scene-v1.json)，详细验收：[S31 Stable Runtime V1.0](S31_STABLE_RUNTIME_V1.zh-CN.md)；[缓存压力专项](S31_SCENE_CACHE_PRESSURE.zh-CN.md)。私人素材、曲库、原始串口报告不入 Git。

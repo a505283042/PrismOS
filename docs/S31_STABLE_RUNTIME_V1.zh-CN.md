@@ -1,5 +1,5 @@
-# P1.4.2d.20 — Stable Scene Runtime V1.0 RC
-状态：候选版；完成测试工具与冻结基线后，必须等待 S31 真机验收，不能直接发布正式 V1.0。
+# P1.4.2d.20 — Stable Scene Runtime V1.0
+状态：正式封版验收 PASS（2027-01-01）；以下保留验收流程，最终结果见文末。
 
 ## 20a 基线
 冻结 19l 真机 96k/24 FLAC 的 12 项天气/时段报告，见 [机器可读基线](baselines/s31-19l-96k.json)。默认 10 FPS 人物/宠物、5 FPS 环境；不降低目标帧率，不修改 PCM、DMA、音频任务、19l 双缓冲/预读调度、资源协议。FLUX 保留默认救援桌面。
@@ -38,4 +38,13 @@
 
 
 ## 20e 缓存预算压力专项（无需重新烧录）
-51/51 角色与 12/12 天气、9/9 生命周期已通过；原素材没有触发整个 cache arena 回收。使用独立合法 PAL/PZC1 合成资源包触发生产分配路径，见 [专项验收](S31_SCENE_CACHE_PRESSURE.zh-CN.md)。专项工具及 host 解析/备份恢复测试通过，真机实际回收仍待报告。原素材及固件不改动。
+51/51 角色与 12/12 天气、9/9 生命周期已通过；原素材没有触发整个 cache arena 回收。使用独立合法 PAL/PZC1 合成资源包触发生产分配路径，见 [专项验收](S31_SCENE_CACHE_PRESSURE.zh-CN.md)。专项工具及 host 解析/备份恢复测试和真机实际回收均通过。原素材及固件不改动。
+
+## P1.4.2d.20 — Stable Scene Runtime V1.0 正式封版（2027-01-01）
+
+- 20a–20i：完成。完整封版证据门禁 PASS（51/51、missing_actors=[]、findings=[]）；用户明确确认真实 96kHz/24bit FLAC 听感无卡顿、Studio/设备视觉一致及真实时钟自动昼夜切换三项人工验收均通过。
+- 40 人物 + 11 宠物真实切换全覆盖（47 原素材分组、365 动作、5905 图；75469 CRC 页面校验，不等于每个动作均在真机逐一播放）。12/12 天气、9/9 生命周期、随机行为/伙伴响应、独立缓存压力专项均通过。
+- 96k/24 FLAC：角色加权 10.061 FPS，环境/云 5.014 FPS，worker 6.139 ms，UI render 34.261 ms；稳态 SD IO、PCM empty、fallback、QoS timeout 均为 0。原场景峰值 2983888 B，专项压力峰值 3131704 B ≤ 3145728 B；真实预算淘汰 1 次，decoded arena 回收并重建，压缩缓存保留且重新命中，恢复阶段无额外 SD IO。
+- 冻结 Runtime 及音频策略：10 FPS 角色、5 FPS 环境、3 MiB 场景预算，FLUX 默认/救援，Fairy 内独立人物/宠物/背景/昼夜资源；不修改已验收 Runtime。后续新功能从本基线分支开发，禁止以降低目标帧率或放松音频 QoS 代替性能修复。
+- 版本标签：`stable-scene-runtime-v1.0.0`（专属场景 Runtime，不代表整个 PrismOS 操作系统 1.0）。测试固件源码 `bb8742a5b7ff8c276798c88d88ea970b7167bb3c`；锁定源 `73d96417888ac231e3be38ac4a2c64bac86db86b`（工具复核修正，Runtime 不变）；模拟器 `6eb6e9fa76e643480fabbb624d2bb0084e9029d1`。标签目标为当前封版文档提交；仅文档/证据变化，保留原源码锁。
+- 机器可读证据：[s31-stable-scene-v1.json](baselines/s31-stable-scene-v1.json)，详细验收：[S31 Stable Runtime V1.0](S31_STABLE_RUNTIME_V1.zh-CN.md)；[缓存压力专项](S31_SCENE_CACHE_PRESSURE.zh-CN.md)。私人素材、曲库、原始串口报告不入 Git。
