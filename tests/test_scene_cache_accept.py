@@ -52,3 +52,32 @@ int main(int argc,char **argv){
             theme=ROOT/"common/theme";gfx=ROOT/"common/gfx"
             exe=t/"check";subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-I",str(theme),"-I",str(gfx),str(c),str(theme/"prism_scene_board.c"),str(theme/"prism_theme_scene.c"),str(gfx/"prism_2d.c"),"-o",str(exe)],check=True)
             subprocess.run([str(exe),str(root)],check=True)
+
+class RecoveryWindow(unittest.TestCase):
+    def test_reuse_after_reallocation_not_only_idle_window(self):
+        from unittest.mock import patch
+        import copy
+        def snap(ids=(1,1),decoded=917280,evictions=0,hits=2,frames=10):
+            return {"CODEC":{"cache_bytes":decoded,"stream_bytes":917472,
+                              "cache_evictions":evictions,"block_hits":hits,"reuse":0},
+                    "SCENE":{"person_id":ids[0],"pet_id":ids[1],
+                             "person_frame_bytes":LARGE if ids[0]==2 else 12288,
+                             "pet_frame_bytes":LARGE if ids[1]==2 else 12288,
+                             "person_frames":frames,"pet_frames":frames,
+                             "live":2600000,"peak":3131704},
+                    "THEME":{"switches":1}}
+        names=["day","night","warm","person-large","pet-large","large-hold","person-small","pet-small","rewarm"]
+        states=[snap(),snap(),snap(),snap((2,1)),snap((2,2),0,1,54),
+                snap((2,2),0,1,54,20),snap((1,2),794430,1,58,30),
+                snap((1,1),794430,1,62,40),snap((1,1),794430,1,62,50)]
+        cases=[]
+        for i,(name,end) in enumerate(zip(names,states)):
+            cases.append(dict(name=name,result="PASS",start=states[max(0,i-1)],end=end,selected=end))
+        r=dict(fixture_schema="s31-cache-pressure-v1",expected_rate=96000,counts=[2,2],restored=True,cases=cases)
+        with patch("s31_scene_cache_accept.checks",return_value=[]):
+            self.assertEqual(evaluate(r),[])
+            # No reuse after the rebuilt arena must still fail.
+            bad=copy.deepcopy(r)
+            for c in bad["cases"][6:]:
+                for k in ("start","selected","end"):c[k]["CODEC"]["block_hits"]=54
+            self.assertIn("decoded/compressed cache reuse not observed after recovery",evaluate(bad))

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real S31 allocator pressure via a separate synthetic PAL pack; no firmware hooks."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -131,13 +132,20 @@ def evaluate(r):
         f.append("decoded cache arena did not shrink")
     if pair(rewarm)!=(1,1) or not cache(rewarm,"cache_bytes") or not cache(rewarm,"stream_bytes"):
         f.append("cache did not rewarm with small actors")
-    if not any((counter_delta(cs[-1]["start"],rewarm,"CODEC",k) or 0)>0 for k in ("block_hits","reuse")):
+    # Once both pixel banks contain the two-frame loop, playback can use
+    # them forever without invoking the codec. Include the shrinking actor
+    # transitions, but require reuse AFTER actual cache reallocation.
+    recovered=next((s for c in cs[6:] for k in ("start","selected","end")
+                    if (s:=c.get(k)) is not None and cache(s,"cache_bytes")>0
+                    and cache(s,"stream_bytes")>0),None)
+    if recovered is None or not any((counter_delta(recovered,rewarm,"CODEC",k) or 0)>0
+                                    for k in ("block_hits","reuse")):
         f.append("decoded/compressed cache reuse not observed after recovery")
     f.extend(checks(cs[0]["start"],rewarm,96000))
     for c in cs:
         for a,b in ((c["start"],c["end"]),):
             f.extend(checks(a,b,96000))
-        for s in (c["start"],c["end"]):
+        for s in (c["start"],c.get("selected",c["end"]),c["end"]):
             if not 0<s["SCENE"].get("live",0)<=s["SCENE"].get("peak",0)<=LIMIT:
                 f.append("scene budget or resource accounting invalid")
     for c in (cs[5],cs[-1]):
@@ -204,17 +212,43 @@ def run(port,audit_path,out,timeout):
     if not r["findings"]:r["result"]="PASS"
     write(out,r);print(r["result"],out);return 0 if r["result"]=="PASS" else 1
 
+def recheck(report,audit_path,out):
+    """Offline correction of the original v1 observation-window false negative.
+    Preserve the source report and every captured snapshot; no hardware rerun.
+    """
+    src=Path(report);out=Path(out)
+    require(src.resolve()!=out.resolve() and not out.exists(),"choose a new verification output; preserve source")
+    data=src.read_bytes();r=json.loads(data);a=read(audit_path)
+    require(fixture_ok(a) and a.get("fixture_schema")==SCHEMA and
+            a.get("fingerprint")==a.get("compare_fingerprint")==r.get("fingerprint") and
+            a.get("original_fingerprint")==r.get("original_fingerprint"),"fixture audit/report mismatch")
+    old=list(r.get("findings",[]))
+    require(r.get("result") in ("PASS","REVIEW"),"unknown source status")
+    # Never clear an unrelated hardware, transport, audio, or cleanup fault.
+    window="decoded/compressed cache reuse not observed after recovery"
+    f=[x for x in old if x!=window]
+    f.extend(evaluate(r))
+    if r["result"]=="REVIEW" and not old:f.append("source REVIEW without findings")
+    r["recheck"]=dict(schema=1,source_sha256=hashlib.sha256(data).hexdigest(),
+                      source_result=r["result"],source_findings=old,
+                      correction="include actor downsizing after cache reallocation")
+    r["findings"]=list(dict.fromkeys(f));r["result"]="REVIEW" if r["findings"] else "PASS"
+    write(out,r);print(r["result"],out)
+    return 0 if r["result"]=="PASS" else 1
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest="cmd",required=True)
     m=s.add_parser("make");m.add_argument("--fixture",type=Path,required=True)
     i=s.add_parser("install");i.add_argument("--fixture",type=Path,required=True);i.add_argument("--sd",type=Path,required=True);i.add_argument("--original-audit",type=Path,required=True);i.add_argument("--output",type=Path,required=True)
     t=s.add_parser("run");t.add_argument("--port",required=True);t.add_argument("--audit",type=Path,required=True);t.add_argument("--output",type=Path,required=True);t.add_argument("--timeout",type=float,default=30)
     r=s.add_parser("restore");r.add_argument("--sd",type=Path,required=True);r.add_argument("--audit",type=Path,required=True);r.add_argument("--original-audit",type=Path,required=True)
+    v=s.add_parser("recheck");v.add_argument("--report",type=Path,required=True);v.add_argument("--audit",type=Path,required=True);v.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.cmd=="make":
         root,_=make(a.fixture);print("Fixture:",root,"modeled warm/pressure bytes:",WARM,PRESSURE)
     elif a.cmd=="install":install(a.fixture,a.sd,a.original_audit,a.output)
     elif a.cmd=="restore":restore(a.sd,a.audit,a.original_audit)
+    elif a.cmd=="recheck":return recheck(a.report,a.audit,a.output)
     else:return run(a.port,a.audit,a.output,a.timeout)
     return 0
 if __name__=="__main__":raise SystemExit(main())
