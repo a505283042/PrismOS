@@ -50,7 +50,8 @@ int main(void){
     assert(prism_environment_frame(&e,false,PRISM_WEATHER_RAIN,200,a)==22);
     assert(prism_environment_frame(&e,true,PRISM_WEATHER_SNOW,200,a)==24);
     assert(prism_environment_frame(&e,false,PRISM_WEATHER_CLEAR,200,a)==18);
-    unsigned expected[6][2]={{18,24},{18,20},{18,18},{22,24},{22,24},{18,18}};
+    assert(prism_environment_cloud_budget(&e)==12);
+    unsigned expected[6][2]={{18,24},{22,22},{20,18},{22,24},{24,24},{18,18}};
     for(unsigned w=1;w<=6;w++)for(unsigned n=0;n<2;n++){
         unsigned count=prism_environment_frame(&e,n,(prism_scene_weather_t)w,400,a);
         assert(count==expected[w-1][n]);
@@ -87,6 +88,18 @@ int main(void){
     uint8_t src[4]={255,240,150,120},dst[4]={0};
     prism_cloud_mask_tile(dst,src,4,1,pixels+8,0,0);
     assert(dst[0]==0&&dst[1]==80&&dst[2]==100&&dst[3]==120);
+    prism_cloud_plane_t planes[2];
+    assert(prism_cloud_pixel_parse(pixels,sizeof(pixels),planes));
+    assert(prism_cloud_plane_alpha(&planes[0],3,0)==255);
+    uint8_t crop[24]={'P','C','L','3',10,0,20,0,5,0,2,0,0,0,0,0,0,0,0,0,0xe4,3,0xff,0};
+    assert(prism_cloud_pixel_parse(crop,sizeof(crop),planes));
+    assert(prism_cloud_plane_alpha(&planes[0],11,20)==85);
+    assert(prism_cloud_plane_alpha(&planes[0],14,20)==255);
+    assert(prism_cloud_plane_alpha(&planes[0],10,21)==255);
+    assert(prism_cloud_plane_alpha(&planes[0],15,20)==0);
+    assert(prism_cloud_plane_alpha(&planes[1],10,20)==0);
+    assert(!prism_cloud_pixel_parse(crop,sizeof(crop)-1,planes));
+    crop[4]=255;crop[5]=1;assert(!prism_cloud_pixel_parse(crop,sizeof(crop),planes));
     puts("PASS: automatic fallback and no fabricated weather");
     puts("PASS: PEN bounds, weather/day-night, deterministic motion, weather behavior, QoS");
 }

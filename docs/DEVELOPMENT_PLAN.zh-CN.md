@@ -1515,3 +1515,7 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 ### P1.4.2d.19l — 云彩真实轮廓遮罩
 
 - PCL2 双时段 A2 像素遮罩，树叶空隙与山脊轮廓、软边，PMO 背景逆变换；Studio V5.4.3 配套原版遮罩及导入。固定 PSRAM 151888 字节计入 3MiB、动画无新增 SD 读取。PCL1 备用。主机测试通过，原生像素、真机音频验收待执行。详见 [CLOUD_PIXEL_MASK](CLOUD_PIXEL_MASK.zh-CN.md)。
+
+
+### P1.4.2d.19m — 天气云形与裁剪遮罩
+实现天气/昼夜云彩配色、PCL3有效区域遮罩和按云数量分配缓存；Studio V5.4.4 独立升级云彩。详见 [CLOUD_WEATHER_PRESETS.zh-CN.md](CLOUD_WEATHER_PRESETS.zh-CN.md)。S31 96kHz/24bit 真机验收待执行。

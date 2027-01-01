@@ -52,6 +52,8 @@ typedef struct {
     prism_environment_t environment;
     prism_cloud_mask_t cloud_mask;
     uint8_t *cloud_pixel_mask,*cloud_tiles;
+    prism_cloud_plane_t cloud_planes[2];
+    unsigned cloud_capacity,cloud_mask_version,cloud_bytes;
     prism_motion_scene_t motion;
     bool motion_valid;
     uint8_t *overlay_pixels[2];
@@ -454,10 +456,17 @@ static bool load_manifest(scene_job_t *j)
     if(!env_ok)prism_environment_default(&j->environment);
     prism_cloud_mask_default(&j->cloud_mask);
     uint8_t cloud_data[PRISM_CLOUD_FILE_MAX];
-    if(stat_size("cloud.pcl",&n) && n!=PRISM_CLOUD_PIXEL_FILE && !(n>=8u && n<=sizeof(cloud_data) &&
-       read_range(NULL,"cloud.pcl",(uint32_t)n,0,cloud_data,(size_t)n) &&
-       prism_cloud_mask_parse(cloud_data,(size_t)n,&j->cloud_mask)))
-        aster_service_logf(3,"scene-env: invalid cloud mask; use default");
+    uint64_t cloud_size=0;
+    bool pixel=false;
+    if(stat_size("cloud.pcl",&cloud_size)){
+        if(cloud_size>=8u&&cloud_size<=PRISM_CLOUD_PIXEL_MAX&&
+           read_range(NULL,"cloud.pcl",(uint32_t)cloud_size,0,cloud_data,4)){
+            pixel=!memcmp(cloud_data,"PCL2",4)||!memcmp(cloud_data,"PCL3",4);
+            if(!pixel&&!(cloud_size<=sizeof(cloud_data)&&read_range(NULL,"cloud.pcl",(uint32_t)cloud_size,0,cloud_data,(size_t)cloud_size)&&
+                         prism_cloud_mask_parse(cloud_data,(size_t)cloud_size,&j->cloud_mask)))
+                aster_service_logf(3,"scene-env: invalid cloud mask; use default");
+        }
+    }
     /* Optional PMO metadata is read once during resource preparation. */
     if(j->dynamic && stat_size("motion.pmo",&n) && n>=16u && n<=PRISM_MOTION_FILE_MAX){
         uint8_t *buf=psram_alloc(NULL,(size_t)n);
@@ -479,13 +488,16 @@ static bool load_manifest(scene_job_t *j)
             aster_service_logf(3,"scene-motion: invalid optional PMO; use static layout");
         }
     }
-    if(stat_size("cloud.pcl",&n) && n==PRISM_CLOUD_PIXEL_FILE){
-        const size_t bytes=PRISM_CLOUD_PIXEL_FILE+PRISM_ENV_MAX*CLOUD_TILE_BYTES;
+    j->cloud_capacity=prism_environment_cloud_budget(&j->environment);
+    if(pixel&&j->cloud_capacity){
+        const size_t aligned=((size_t)cloud_size+3u)&~(size_t)3u;
+        const size_t bytes=aligned+j->cloud_capacity*CLOUD_TILE_BYTES;
         uint8_t *storage=psram_alloc(j,bytes);
-        if(storage&&read_range(NULL,"cloud.pcl",(uint32_t)n,0,storage,(size_t)n)&&prism_cloud_pixel_mask_valid(storage,(size_t)n)){
-            j->cloud_pixel_mask=storage;j->cloud_tiles=storage+PRISM_CLOUD_PIXEL_FILE;
+        if(storage&&read_range(NULL,"cloud.pcl",(uint32_t)cloud_size,0,storage,(size_t)cloud_size)&&prism_cloud_pixel_parse(storage,(size_t)cloud_size,j->cloud_planes)){
+            j->cloud_pixel_mask=storage;j->cloud_tiles=storage+aligned;
+            j->cloud_mask_version=storage[3]-'0';j->cloud_bytes=(unsigned)bytes;
             j->overlay_bytes+=(uint32_t)bytes;
-            aster_service_logf(3,"scene-env: PCL2 pixel cloud mask mounted bytes=%u",(unsigned)bytes);
+            aster_service_logf(3,"scene-env: PCL%u mask mounted bytes=%u slots=%u",j->cloud_mask_version,(unsigned)bytes,j->cloud_capacity);
         }else{
             psram_free(NULL,storage);
             aster_service_logf(3,"scene-env: pixel cloud mask unavailable; use rectangular fallback");
@@ -1270,12 +1282,12 @@ static lv_obj_t *env_layer_create(bool cloud)
     }
     return o;
 }
-static uint8_t cloud_transformed_alpha(const uint8_t *plane,unsigned x,unsigned y,int dx,int dy,unsigned zoom)
+static uint8_t cloud_transformed_alpha(const prism_cloud_plane_t *plane,unsigned x,unsigned y,int dx,int dy,unsigned zoom)
 {
     /* Background PMO allows only translation + uniform overscan; inverse around the LVGL pivot. */
     int sx=230+((int)x-dx-230)*256/(int)zoom;
     int sy=230+((int)y-dy-230)*256/(int)zoom;
-    return prism_cloud_pixel_alpha(plane,(unsigned)sx,(unsigned)sy);
+    return prism_cloud_plane_alpha(plane,(unsigned)sx,(unsigned)sy);
 }
 static bool cloud_tiles_prepare(unsigned n,bool night)
 {
@@ -1283,33 +1295,46 @@ static bool cloud_tiles_prepare(unsigned n,bool night)
     int dx=motion_values[0].dx,dy=motion_values[0].dy;
     unsigned zoom=(unsigned)motion_values[0].scale*256u/1000u;
     bool phase_changed=cloud_mask_phase!=(int)night||cloud_dx!=dx||cloud_dy!=dy||cloud_zoom!=zoom,changed=false;
+    unsigned ordinal=0;
     for(unsigned i=0;i<PRISM_ENV_MAX;i++){
         bool live=i<n&&env_next[i].kind==PRISM_ENV_CLOUD;
-        if((live&&(phase_changed||i>=env_count||memcmp(&env_next[i],&env_particles[i],sizeof(env_next[i]))))||
-           (!live&&cloud_tile_desc[i].data)){changed=true;break;}
+        const uint8_t *dst=NULL;
+        if(live){
+            if(ordinal>=job->cloud_capacity)return false;
+            dst=job->cloud_tiles+ordinal++*CLOUD_TILE_BYTES;
+        }
+        if((live&&(phase_changed||i>=env_count||memcmp(&env_next[i],&env_particles[i],sizeof(env_next[i]))||cloud_tile_desc[i].data!=dst))||
+           (!live&&cloud_tile_desc[i].data))changed=true;
     }
     if(!changed){cloud_mask_phase=(int)night;cloud_dx=dx;cloud_dy=dy;cloud_zoom=zoom;return true;}
     if(!drain())return false;
-    const uint8_t *plane=job->cloud_pixel_mask+8u+(night?PRISM_CLOUD_PIXEL_PLANE:0u);
+    const prism_cloud_plane_t *plane=&job->cloud_planes[night?1:0];
+    ordinal=0;
+    /* Drop all obsolete descriptors before reusing dense tile storage. */
     for(unsigned i=0;i<PRISM_ENV_MAX;i++){
         bool live=i<n&&env_next[i].kind==PRISM_ENV_CLOUD;
-        if(live&&!phase_changed&&i<env_count&&!memcmp(&env_next[i],&env_particles[i],sizeof(env_next[i]))&&cloud_tile_desc[i].data)continue;
+        uint8_t *dst=live?job->cloud_tiles+ordinal++*CLOUD_TILE_BYTES:NULL;
+        if(live&&!phase_changed&&i<env_count&&!memcmp(&env_next[i],&env_particles[i],sizeof(env_next[i]))&&cloud_tile_desc[i].data==dst)continue;
         if(cloud_tile_desc[i].data)lv_image_cache_drop(&cloud_tile_desc[i]);
         memset(&cloud_tile_desc[i],0,sizeof(cloud_tile_desc[i]));
-        if(!live)continue;
+    }
+    ordinal=0;
+    for(unsigned i=0;i<n;i++){
+        if(env_next[i].kind!=PRISM_ENV_CLOUD)continue;
+        uint8_t *dst=job->cloud_tiles+ordinal++*CLOUD_TILE_BYTES;
+        if(cloud_tile_desc[i].data==dst)continue;
         const prism_env_particle_t *p=&env_next[i];
         lv_area_t a=env_area(p);unsigned x=a.x1,y=a.y1,w=a.x2-a.x1+1,h=a.y2-a.y1+1;
-        uint8_t *dst=job->cloud_tiles+i*CLOUD_TILE_BYTES;
         bool custom=job->motion_valid&&job->motion.sprite_kind==PRISM_ENV_CLOUD;
         if(custom){
             memcpy(dst,job->motion.sprite,512u);
-            if(!dx&&!dy&&zoom==256u)prism_cloud_mask_tile(dst+512u,job->motion.sprite+512u,16,16,plane,x,y);
+            if(!dx&&!dy&&zoom==256u)prism_cloud_plane_tile(dst+512u,job->motion.sprite+512u,16,16,plane,x,y);
             else for(unsigned j=0;j<16;j++)for(unsigned k=0;k<16;k++)
                 dst[512u+j*16u+k]=(uint8_t)((unsigned)job->motion.sprite[512u+j*16u+k]*cloud_transformed_alpha(plane,x+k,y+j,dx,dy,zoom)/255u);
         }else{
             unsigned sw=prism_env_art_size[PRISM_ENV_CLOUD][p->variant][0],sh=prism_env_art_size[PRISM_ENV_CLOUD][p->variant][1];
             const uint8_t *src=prism_env_art_pixels[PRISM_ENV_CLOUD][p->variant];
-            if(w==sw&&h==sh&&!dx&&!dy&&zoom==256u)prism_cloud_mask_tile(dst,src,w,h,plane,x,y);
+            if(w==sw&&h==sh&&!dx&&!dy&&zoom==256u)prism_cloud_plane_tile(dst,src,w,h,plane,x,y);
             else for(unsigned j=0;j<h;j++)for(unsigned k=0;k<w;k++)
                 dst[j*w+k]=(uint8_t)((unsigned)src[(j*sh/h)*sw+k*sw/w]*cloud_transformed_alpha(plane,x+k,y+j,dx,dy,zoom)/255u);
         }
@@ -1604,9 +1629,10 @@ void prism_scene_stable_diagnostics(void)
         (unsigned)(ready&&job&&job->motion_valid),(unsigned)motion_elapsed,
         (unsigned)(ready&&job&&job->motion_valid&&job->motion.sprite_kind!=255),
         (int)(ready?motion_values[1].dx:0),(int)(ready?motion_values[1].angle:0));
-    printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u cloud_mask=%u\n",
+    printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u cloud_mask=%u cloud_bytes=%u cloud_slots=%u\n",
         shown_weather,env_count,(unsigned)env_updates,(unsigned)env_skips,PRISM_ENV_MAX,
-        (unsigned)(sizeof(env_particles)+sizeof(env_next)),(unsigned)(ready&&job&&job->cloud_pixel_mask?2:1));
+        (unsigned)(sizeof(env_particles)+sizeof(env_next)),(unsigned)(ready&&job&&job->cloud_pixel_mask?job->cloud_mask_version:1),
+        ready&&job?job->cloud_bytes:0u,ready&&job&&job->cloud_pixel_mask?job->cloud_capacity:0u);
     printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
            "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u\n",
            (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,

@@ -1088,47 +1088,59 @@ void prism_environment_default(prism_environment_t *out)
     static const prism_env_effect_t defaults[]={
         {2,6,1,2,2,180,0,30,460,370,0xa7bf65},
         {3,8,1,2,2,205,0,40,460,360,0xf5aec4},
-        {6,4,1,2,1,55,0,10,460,110,0xfff9df},
+        {6,4,1,2,1,110,0,10,460,110,0xfffdf2},
         {4,8,2,2,1,220,20,230,420,160,0xf9e788},
-        {5,14,2,2,1,220,0,5,460,140,0xfdf5da},
+        {5,12,2,2,1,220,0,5,460,140,0xfdf5da},
+        {6,2,2,2,1,90,0,10,460,110,0xa5bcd8},
         {7,1,2,2,1,190,381,63,32,32,0xffd981},
         {8,1,2,2,1,55,369,51,56,56,0xffd981},
         {2,6,1,4,2,175,0,30,460,370,0x91ad85},
         {3,6,1,4,2,180,0,40,460,360,0xd9b6d5},
-        {6,6,1,4,1,85,0,10,460,110,0xe0e8eb},
+        {6,10,1,4,1,200,0,10,460,110,0xffffff},
         {4,10,2,4,1,195,20,230,420,160,0xc5edb3},
         {5,2,2,4,1,130,0,5,460,140,0xc5d8f2},
-        {6,6,2,4,1,70,0,10,460,110,0x819ac0},
+        {6,8,2,4,1,155,0,10,460,110,0xd6e1f2},
         {7,1,2,4,1,180,381,63,32,32,0xffd9a0},
         {8,1,2,4,1,48,369,51,56,56,0xffd9a0},
         {2,8,1,8,3,165,0,30,460,370,0x839a77},
-        {6,10,1,8,1,105,0,10,460,110,0xaabac7},
+        {6,12,1,8,1,160,0,10,460,110,0xaabac7},
         {4,6,2,8,1,175,20,230,420,160,0x9dd7c9},
-        {6,10,2,8,1,80,0,10,460,110,0x657c99},
+        {6,10,2,8,1,140,0,10,460,110,0x697d98},
         {7,1,2,8,1,180,381,63,32,32,0xffc896},
         {8,1,2,8,1,45,369,51,56,56,0xffc896},
         {0,18,1,16,4,165,0,55,460,355,0x92cbe9},
-        {6,4,1,16,2,95,0,10,460,110,0x8ea6b8},
+        {6,4,1,16,2,175,0,10,460,110,0x788c9f},
         {0,18,2,16,4,190,0,55,460,355,0x79aee5},
-        {6,4,2,16,2,80,0,10,460,110,0x536c98},
+        {6,4,2,16,2,160,0,10,460,110,0x465773},
         {7,1,2,16,1,200,381,63,32,32,0xffc58f},
         {8,1,2,16,1,55,369,51,56,56,0xffc58f},
         {1,20,1,32,2,235,0,35,460,375,0xf7fbff},
-        {6,2,1,32,1,85,0,10,460,110,0xdce9f5},
+        {6,4,1,32,1,150,0,10,460,110,0xf0f5fa},
         {1,20,2,32,2,225,0,35,460,375,0xc8e5ff},
-        {6,2,2,32,1,65,0,10,460,110,0x8fafd2},
+        {6,2,2,32,1,130,0,10,460,110,0xb8cee5},
         {7,1,2,32,1,190,381,63,32,32,0xffe1ad},
         {8,1,2,32,1,48,369,51,56,56,0xffe1ad},
         {2,6,1,64,1,100,0,30,460,370,0xa3b8a2},
-        {6,12,1,64,1,65,0,130,460,220,0xd6dedd},
+        {6,12,1,64,1,100,0,130,460,220,0xe1e8e5},
         {4,6,2,64,1,150,20,230,420,160,0xb9e0d6},
-        {6,10,2,64,1,60,0,130,460,220,0xa4bacd},
+        {6,10,2,64,1,110,0,130,460,220,0x9eafca},
         {7,1,2,64,1,170,381,63,32,32,0xffe6b0},
         {8,1,2,64,1,55,369,51,56,56,0xffe6b0},
     };
     if(!out)return;
     memset(out,0,sizeof(*out));out->weather=PRISM_WEATHER_UNKNOWN;
     out->count=sizeof(defaults)/sizeof(defaults[0]);memcpy(out->effects,defaults,sizeof(defaults));
+}
+unsigned prism_environment_cloud_budget(const prism_environment_t *env)
+{
+    unsigned max=0;
+    if(!env||env->count>PRISM_ENV_RECORDS_MAX)return 0;
+    for(unsigned n=0;n<2;n++)for(unsigned w=1;w<=PRISM_WEATHER_FOG;w++){
+        unsigned count=0;
+        for(unsigned i=0;i<env->count;i++)if(env->effects[i].kind==PRISM_ENV_CLOUD&&env_active(&env->effects[i],n!=0,(prism_scene_weather_t)w))count+=env->effects[i].count;
+        if(count>max)max=count;
+    }
+    return max>PRISM_ENV_MAX?PRISM_ENV_MAX:max;
 }
 static unsigned env_wave(uint32_t t,unsigned period)
 {
@@ -1157,7 +1169,8 @@ unsigned prism_environment_frame(const prism_environment_t *env,bool night,
                 case PRISM_ENV_PETAL:dx=t/2u+sway*2u;dy=t*(1u+depth);variant=(t/6u+seed%3u)%3u;break;
                 case PRISM_ENV_FIREFLY:dx=sway*2u;dy=env_wave(t+seed%62u,62);alpha=alpha*(2u+pulse)/18u;break;
                 case PRISM_ENV_STAR:alpha=alpha*(4u+pulse)/20u;break;
-                case PRISM_ENV_CLOUD:dx=t*(1u+depth)/4u;break;
+                case PRISM_ENV_CLOUD:dx=t*(1u+depth)/4u;
+                    variant=weather==PRISM_WEATHER_CLEAR?0u:weather==PRISM_WEATHER_CLOUDY?(seed%4u==0?0u:1u):weather==PRISM_WEATHER_SNOW?1u:2u;break;
                 case PRISM_ENV_LAMP:case PRISM_ENV_HALO:alpha=alpha*(12u+pulse)/28u;break;
                 default:continue;
             }
@@ -1222,6 +1235,41 @@ void prism_cloud_mask_tile(uint8_t *dst,const uint8_t *src,unsigned w,unsigned h
     for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++){
         unsigned k=j*w+i;
         dst[k]=(uint8_t)((unsigned)src[k]*prism_cloud_pixel_alpha(plane,x+i,y+j)/255u);
+    }
+}
+bool prism_cloud_pixel_parse(const uint8_t *p,size_t n,prism_cloud_plane_t out[2])
+{
+    if(!p||!out||n<8)return false;
+    prism_cloud_plane_t v[2]={{0}};
+    if(prism_cloud_pixel_mask_valid(p,n)){
+        for(unsigned i=0;i<2;i++)v[i]=(prism_cloud_plane_t){p+8+i*PRISM_CLOUD_PIXEL_PLANE,0,0,460,460,115};
+    }else{
+        if(n<20||memcmp(p,"PCL3",4))return false;
+        size_t at=20;
+        for(unsigned i=0;i<2;i++){
+            const uint8_t *r=p+4+i*8;
+            unsigned x=env_u16(r),y=env_u16(r+2),w=env_u16(r+4),h=env_u16(r+6);
+            if(!w||!h){if(x||y||w||h)return false;continue;}
+            if(x+w>460||y+h>460)return false;
+            unsigned stride=(w+3u)/4u;size_t bytes=(size_t)stride*h;
+            if(bytes>n-at)return false;
+            v[i]=(prism_cloud_plane_t){p+at,x,y,w,h,stride};at+=bytes;
+        }
+        if(at!=n)return false;
+    }
+    memcpy(out,v,sizeof(v));return true;
+}
+uint8_t prism_cloud_plane_alpha(const prism_cloud_plane_t *p,unsigned x,unsigned y)
+{
+    if(!p||!p->data||x<p->x||y<p->y||x-p->x>=p->w||y-p->y>=p->h)return 0;
+    x-=p->x;y-=p->y;
+    return (uint8_t)(((p->data[y*p->stride+x/4u]>>((x%4u)*2u))&3u)*85u);
+}
+void prism_cloud_plane_tile(uint8_t *dst,const uint8_t *src,unsigned w,unsigned h,
+                           const prism_cloud_plane_t *p,unsigned x,unsigned y)
+{
+    for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++){
+        unsigned k=j*w+i;dst[k]=(uint8_t)((unsigned)src[k]*prism_cloud_plane_alpha(p,x+i,y+j)/255u);
     }
 }
 /* PMO/1 is a separate optional sidecar; never mutates the PAL/PAC/PAD

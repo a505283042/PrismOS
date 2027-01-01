@@ -7,7 +7,7 @@ SIZES = (
     ((4,12),(8,18),(8,24)), ((4,4),(8,8),(12,12)),
     ((12,10),(12,10),(12,10)), ((12,12),(12,12),(12,12)),
     ((8,8),(12,12),(16,16)), ((4,4),(8,8),(8,8)),
-    ((48,16),(64,20),(80,24)), ((12,12),(16,16),(20,20)),
+    ((48,16),(80,24),(80,24)), ((12,12),(16,16),(20,20)),
     ((32,32),(40,40),(48,48)),
 )
 def mask(kind, variant):
@@ -78,12 +78,12 @@ def mask(kind, variant):
             if variant==2:
                 line([(.22,.22),(.78,.78)],150,.65);line([(.78,.22),(.22,.78)],150,.65)
     elif kind==6:
-        # Overlapping irregular lobes and translucent feathered edges.
+        # Distinct fair-weather puffs, cumulus and thin stratus silhouettes.
         clouds=[[(.04,.43,.42,.85),(.19,.23,.57,.84),(.37,.09,.76,.85),(.63,.34,.96,.84)],
-                [(.02,.39,.36,.77),(.18,.14,.51,.80),(.36,.32,.70,.85),(.56,.20,.99,.83)],
-                [(.02,.47,.52,.88),(.13,.31,.49,.85),(.37,.16,.72,.87),(.61,.37,.98,.84)]][variant]
-        for i,b in enumerate(clouds):ellipse(b,180+i%2*40)
-        im=im.filter(ImageFilter.GaussianBlur(s*1.15))
+                [(.02,.48,.34,.86),(.13,.27,.46,.89),(.31,.06,.66,.89),(.50,.20,.81,.85),(.70,.43,.98,.85)],
+                [(.02,.45,.64,.71),(.19,.29,.86,.74),(.38,.44,.98,.83),(.06,.60,.82,.87)]][variant]
+        for i,b in enumerate(clouds):ellipse(b,(235 if variant!=2 else 190)+i%2*20)
+        im=im.filter(ImageFilter.GaussianBlur(s*(1.0 if variant!=2 else 1.6)))
     return im.resize((w,h),Image.Resampling.LANCZOS).tobytes()
 def generate():
     p=argparse.ArgumentParser();p.add_argument("--header",type=Path,required=True);p.add_argument("--python",type=Path,required=True);a=p.parse_args()
