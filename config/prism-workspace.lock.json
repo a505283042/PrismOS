@@ -23,7 +23,7 @@
       "id": "prism-sim",
       "repository": "a505283042/prism-sim",
       "branch": "work/p1-4-2d18-asset-codec",
-      "revision": "9c2bd78fca386c76744fde03c29d54d247d943d6",
+      "revision": "c51eccddbb13142407fbab8b5ae01db03910fb47",
       "path": "../prism-sim",
       "role": "S31 desktop and WASM host, virtual SD, preview and regression tests"
     },
@@ -74,7 +74,7 @@
   "firmware_source": {
     "repository": "a505283042/PrismOS",
     "branch": "work/p1-4-2d18-asset-codec",
-    "revision": "10aa21f109f64dac2af9b119e2f0c44ce6ecffc5",
+    "revision": "bb8742a5b7ff8c276798c88d88ea970b7167bb3c",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
