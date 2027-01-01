@@ -8,7 +8,7 @@
   "simulator": {
     "repository": "a505283042/prism-sim",
     "branch": "work/p1-4-2d18-asset-codec",
-    "revision": "de88b6262cb810c47535c0309ed7b57d256e0363"
+    "revision": "4a47c55931836878908d54bc3aa169aa1589cbdd"
   },
   "toolchain_profile": "esp32s3-wamr-2.4.3-v6",
   "toolchain_catalog_sha256": "3eedc1d4bd51483fede0d10bae6f0d723be5735ef906a4ac26f4c1e5ae4fb1bb",
