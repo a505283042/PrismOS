@@ -48,6 +48,10 @@ typedef struct {
     unsigned minute, bank, background_choice;
     prism_scene_weather_t weather,last_weather;
     prism_environment_t environment;
+    prism_motion_scene_t motion;
+    bool motion_valid;
+    uint8_t *overlay_pixels[2];
+    uint32_t overlay_bytes;
     bool playing, selecting, dynamic, prefetching;
     uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
@@ -69,6 +73,11 @@ static lv_obj_t *root,*image,*clock_label,*date_label,*status_label,*brand,*cata
 static lv_image_dsc_t desc[2], layer_desc[3][2];
 static lv_obj_t *layer_image[3];
 static uint8_t layer_front[3];
+static prism_motion_value_t motion_values[PRISM_MOTION_TARGETS];
+static uint16_t layer_x[3],layer_y[3];
+static uint32_t motion_elapsed,motion_last;
+static lv_image_dsc_t env_sprite_desc,overlay_desc[2];
+static lv_obj_t *overlay_image[2];
 static prism_anim_governor_t governor;
 static unsigned stagger, background_mode, shown_period, target_fps;
 static atomic_uint system_weather;
@@ -108,7 +117,7 @@ static uint32_t host_peak,host_period,host_actions[2],host_starts[2],host_fallba
 static void *psram_alloc(void *ctx,size_t n)
 {
     scene_job_t *j=ctx;
-    if(j&&j->codec_scratch&&(uint64_t)j->renderer.live+n+PZC_SCRATCH>PRISM_BOARD_SCENE_LIMIT)return NULL;
+    if(j&&(uint64_t)j->renderer.live+j->overlay_bytes+n+(j->codec_scratch?PZC_SCRATCH:0)>PRISM_BOARD_SCENE_LIMIT)return NULL;
 #ifdef PRISM_SCENE_HOST_BACKEND
     return aster_os_alloc_external(n);
 #else
@@ -239,7 +248,7 @@ static bool codec_decode(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32
     if(j->codec_cached_total==m->raw&&j->codec_cached_page==page&&!strcmp(j->codec_cached_path,p)){atomic_fetch_add(&j->codec_hits,1);return true;}
     j->codec_cached_total=0;
     if(!j->codec_scratch){
-        if((uint64_t)j->renderer.live+PZC_SCRATCH>PRISM_BOARD_SCENE_LIMIT)return false;
+        if((uint64_t)j->renderer.live+j->overlay_bytes+PZC_SCRATCH>PRISM_BOARD_SCENE_LIMIT)return false;
         j->codec_scratch=psram_alloc(NULL,PZC_SCRATCH);if(!j->codec_scratch)return false;
     }
     uint8_t *input=j->codec_scratch,*out=input+PZC_PAGE,*base=out+PZC_PAGE;
@@ -431,6 +440,27 @@ static bool load_manifest(scene_job_t *j)
         if(!env_ok)aster_service_logf(3,"scene-env: invalid optional PEN; use automatic defaults");
     }
     if(!env_ok)prism_environment_default(&j->environment);
+    /* Optional PMO metadata is read once during resource preparation. */
+    if(j->dynamic && stat_size("motion.pmo",&n) && n>=16u && n<=PRISM_MOTION_FILE_MAX){
+        uint8_t *buf=psram_alloc(NULL,(size_t)n);
+        j->motion_valid=buf && read_range(NULL,"motion.pmo",(uint32_t)n,0,buf,(size_t)n) &&
+            prism_motion_parse(buf,(size_t)n,&j->motion);
+        psram_free(NULL,buf);
+        if(j->motion_valid)for(unsigned i=0;i<2;i++){
+            const uint16_t *r=j->motion.overlay[i];uint32_t bytes=(uint32_t)r[2]*r[3]*3u;
+            if(!bytes)continue;
+            j->overlay_pixels[i]=psram_alloc(j,bytes);
+            if(!j->overlay_pixels[i]||!read_range(NULL,i?"motion/foreground.rgb565a8":"motion/rear.rgb565a8",bytes,0,j->overlay_pixels[i],bytes)){
+                j->motion_valid=false;break;
+            }
+            j->overlay_bytes+=bytes;
+        }
+        if(!j->motion_valid){
+            for(unsigned i=0;i<2;i++){psram_free(NULL,j->overlay_pixels[i]);j->overlay_pixels[i]=NULL;}
+            j->overlay_bytes=0;
+            aster_service_logf(3,"scene-motion: invalid optional PMO; use static layout");
+        }
+    }
     for (unsigned i=0;i<2;i++) {
         uint32_t n=j->dynamic?j->library_counts[i]:j->manifest.actor_count[i];
         j->choices[i]=!n?0u:j->choices[i] && j->choices[i]<=n?j->choices[i]:1u;
@@ -481,7 +511,7 @@ static bool reap(void)
 {
     if (worker.handle && aster_os_task_join(&worker,0)) return false;
     if (job) {
-        prism_board_scene_drop(&job->renderer);if(job->codec_scratch)psram_free(NULL,job->codec_scratch);psram_free(NULL,job);job=NULL;
+        prism_board_scene_drop(&job->renderer);for(unsigned i=0;i<2;i++)psram_free(NULL,job->overlay_pixels[i]);if(job->codec_scratch)psram_free(NULL,job->codec_scratch);psram_free(NULL,job);job=NULL;
         stable_peak=stable_hits=stable_reads=0;stable_layered=false;
         aster_service_logf(3,"scene-stable: released worker and pixel buffers");
     }
@@ -1021,6 +1051,74 @@ static void behavior_tap(lv_event_t *e)
     unsigned slot=(unsigned)(uintptr_t)lv_event_get_user_data(e);
     if(ready && slot>=1 && slot<=2) atomic_fetch_or(&behavior_taps,1u<<(slot-1));
 }
+static void motion_image(unsigned k)
+{
+    lv_obj_t *o=k<3?layer_image[k]:overlay_image[k-11];
+    if(!o)return;
+    const prism_motion_value_t *v=&motion_values[k];
+    int32_t x=k<3?layer_x[k]:job->motion.overlay[k-11][0];
+    int32_t y=k<3?layer_y[k]:job->motion.overlay[k-11][1];
+    lv_obj_set_pos(o,x+v->dx,y+v->dy);
+    lv_image_set_scale(o,(uint32_t)v->scale*256u/1000u);
+    lv_image_set_rotation(o,v->angle);
+    lv_obj_set_style_image_opa(o,(lv_opa_t)v->opacity,0);
+}
+/* Only the UI owner changes the geometry; the worker is unaware of the
+ * display transform and retains the original frame cache keys. */
+static void motion_tick(uint32_t now,bool covered)
+{
+    if(!job->dynamic||!job->motion_valid||now-motion_last<100u)return;
+    motion_last=now;
+    if(covered||governor.mode!=PR_ANIM_NORMAL||!aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION))return;
+    motion_elapsed+=100;
+    bool night=(job->manifest.night_mask&(1u<<shown_period))!=0;
+    for(unsigned k=0;k<PRISM_MOTION_TARGETS;k++){
+        if(k==0 && motion_elapsed%200u)continue;
+        prism_motion_value_t v;
+        prism_motion_sample(&job->motion,k,night,motion_elapsed,&v);
+        const prism_motion_value_t *prev=&motion_values[k];
+        if(v.dx==prev->dx&&v.dy==prev->dy&&v.scale==prev->scale&&v.angle==prev->angle&&v.opacity==prev->opacity)continue;
+        motion_values[k]=v;
+        if(k<3||k>=11)motion_image(k);
+        else{
+            unsigned id=k-3;
+            lv_obj_t *o=widget_objects[id];const prism_widget_t *w=widget(id);
+            if(!o)continue;
+            /* Interactive controls keep their original hit boxes and
+             * do not fade away. Motion is for noninteractive widgets. */
+            if(w->action!=PRISM_WIDGET_NONE)continue;
+            int x=(int)w->rect.x+v.dx,y=(int)w->rect.y+v.dy;
+            if(x<0)x=0;
+            if(y<0)y=0;
+            if(x>460-(int)w->rect.width)x=460-(int)w->rect.width;
+            if(y>460-(int)w->rect.height)y=460-(int)w->rect.height;
+            lv_obj_set_pos(o,x,y);
+            lv_obj_set_style_opa(o,(lv_opa_t)v.opacity,0);
+        }
+    }
+    unsigned strength=job->motion.strength[night];
+    if(!(motion_elapsed%200u) && (strength||job->motion.strength[!night])){
+        unsigned phase=motion_elapsed%8000u;
+        if(phase>4000u)phase=8000u-phase;
+        unsigned opa=strength-strength/4u+(strength/4u)*phase/4000u;
+        for(unsigned k=1;k<3;k++){
+            lv_obj_set_style_image_recolor(layer_image[k],lv_color_hex(job->motion.tint[night]),0);
+            lv_obj_set_style_image_recolor_opa(layer_image[k],(lv_opa_t)opa,0);
+        }
+    }
+}
+static bool motion_overlay_create(unsigned i)
+{
+    if(!job->motion_valid||!job->overlay_pixels[i])return true;
+    const uint16_t *r=job->motion.overlay[i];
+    overlay_image[i]=lv_image_create(root);
+    if(!overlay_image[i])return false;
+    lv_obj_clear_flag(overlay_image[i],LV_OBJ_FLAG_CLICKABLE);
+    overlay_desc[i]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565A8,
+        .w=r[2],.h=r[3],.stride=r[2]*2u},.data_size=(uint32_t)r[2]*r[3]*3u,.data=job->overlay_pixels[i]};
+    lv_image_set_src(overlay_image[i],&overlay_desc[i]);lv_image_set_pivot(overlay_image[i],r[2]/2,r[3]/2);
+    motion_image(i+11u);return true;
+}
 static bool publish_layers(bool initial)
 {
     prism_board_scene_t *r=&job->renderer;
@@ -1042,15 +1140,23 @@ static bool publish_layers(bool initial)
              .cf=k?LV_COLOR_FORMAT_RGB565A8:LV_COLOR_FORMAT_RGB565,
              .w=b->w,.h=b->h,.stride=b->w*2u},.data_size=b->bytes,.data=b->pixels};
         lv_image_set_src(layer_image[k],d);
-        lv_obj_set_pos(layer_image[k],b->x,b->y);
+        layer_x[k]=(uint16_t)b->x;layer_y[k]=(uint16_t)b->y;
+        if(job->motion_valid){
+            lv_image_set_pivot(layer_image[k],b->w/2,b->h/2);
+            motion_image(k);
+        }else lv_obj_set_pos(layer_image[k],b->x,b->y);
         layer_front[k]=(uint8_t)bank;
         if(k)actor_presented[k-1]++;
+        if(initial&&k==0&&!motion_overlay_create(0))return false;
+        if(initial&&k==2&&!motion_overlay_create(1))return false;
     }
     return true;
 }
 static lv_area_t env_area(const prism_env_particle_t *p)
 {
-    return (lv_area_t){p->x,p->y,p->x+p->w-1,p->y+p->h-1};
+    unsigned w=p->w,h=p->h;
+    if(job && job->motion_valid && job->motion.sprite_kind==p->kind){w=16;h=16;}
+    return (lv_area_t){p->x,p->y,p->x+w-1,p->y+h-1};
 }
 static void environment_draw(lv_event_t *e)
 {
@@ -1059,6 +1165,11 @@ static void environment_draw(lv_event_t *e)
     for(unsigned i=0;i<env_count;i++){
         const prism_env_particle_t *p=&env_particles[i];
         lv_area_t a=env_area(p);
+        if(job->motion_valid && job->motion.sprite_kind==p->kind){
+            lv_draw_image_dsc_t sprite;lv_draw_image_dsc_init(&sprite);
+            sprite.src=&env_sprite_desc;sprite.opa=(lv_opa_t)p->opacity;
+            lv_draw_image(layer,&sprite,&a);continue;
+        }
         lv_draw_rect_dsc_t d;lv_draw_rect_dsc_init(&d);
         d.bg_color=lv_color_hex(p->color);d.bg_opa=(lv_opa_t)p->opacity;
         d.radius=p->kind==PRISM_ENV_RAIN?1:LV_RADIUS_CIRCLE;
@@ -1120,6 +1231,13 @@ static bool show(void)
     lv_obj_set_style_bg_color(root,lv_color_hex(layout.bg),0);
     lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);
     front=job->bank;
+    motion_elapsed=0;motion_last=aster_os_uptime32();
+    for(unsigned k=0;k<PRISM_MOTION_TARGETS;k++)motion_values[k]=(prism_motion_value_t){0,0,1000,0,255};
+    if(job->motion_valid && job->motion.sprite_kind!=255){
+        env_sprite_desc=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,
+            .cf=LV_COLOR_FORMAT_RGB565A8,.w=16,.h=16,.stride=32},
+            .data_size=PRISM_MOTION_SPRITE_BYTES,.data=job->motion.sprite};
+    }
     actor_presented[0]=actor_presented[1]=0;target_fps=0;
     if(job->dynamic) {
         if(!publish_layers(true))return false;
@@ -1162,12 +1280,12 @@ static bool show(void)
         !button(root,"设置",settings->x,settings->y,settings->width,settings->height,on_settings,NULL) ||
         !button(root,"FLUX",rescue->x,rescue->y,rescue->width,rescue->height,on_flux,NULL)) return false;
     colors();shown_period=job->renderer.period;update_clock();ready=true;want_show=false;
-    live=job->renderer.live;frames=1;last_request=aster_os_uptime32();
-    stable_layered=job->dynamic;stable_peak=job->renderer.peak;
+    live=job->renderer.live+job->overlay_bytes;frames=1;last_request=aster_os_uptime32();
+    stable_layered=job->dynamic;stable_peak=job->renderer.peak+job->overlay_bytes;
     stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
     stagger=0;prism_anim_begin(&governor,pressure(),aster_os_uptime_ms());
 #ifdef PRISM_SCENE_HOST_BACKEND
-    host_peak=job->renderer.peak; host_period=job->renderer.period;
+    host_peak=job->renderer.peak+job->overlay_bytes; host_period=job->renderer.period;
     memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
 #endif
     atomic_store(&phase,JOB_IDLE);
@@ -1193,8 +1311,12 @@ static void hide(aster_ui_hide_reason_t reason)
     for(unsigned k=0;k<3;k++)for(unsigned b=0;b<2;b++)
         if(layer_desc[k][b].data)lv_image_cache_drop(&layer_desc[k][b]);
     memset(layer_desc,0,sizeof(layer_desc));memset(layer_image,0,sizeof(layer_image));
+    if(env_sprite_desc.data)lv_image_cache_drop(&env_sprite_desc);
+    memset(&env_sprite_desc,0,sizeof(env_sprite_desc));
+    for(unsigned i=0;i<2;i++)if(overlay_desc[i].data)lv_image_cache_drop(&overlay_desc[i]);
+    memset(overlay_desc,0,sizeof(overlay_desc));memset(overlay_image,0,sizeof(overlay_image));
     root=image=clock_label=date_label=status_label=brand=catalog=notice=environment_layer=NULL;
-    env_count=0;env_updates=env_skips=0;shown_weather=0;
+    env_count=0;env_updates=env_skips=0;shown_weather=0;motion_elapsed=0;
     music_reset();
     memset(widget_objects,0,sizeof(widget_objects));device_updated=0;
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
@@ -1267,10 +1389,10 @@ static void tick(void)
         }
         if(shown_period!=job->renderer.period){colors();shown_period=job->renderer.period;}
         shown_weather=job->weather;
-        frames++;live=job->renderer.live;
-        stable_peak=job->renderer.peak;stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
+        frames++;live=job->renderer.live+job->overlay_bytes;
+        stable_peak=job->renderer.peak+job->overlay_bytes;stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
 #ifdef PRISM_SCENE_HOST_BACKEND
-        host_peak=job->renderer.peak; host_period=job->renderer.period;
+        host_peak=job->renderer.peak+job->overlay_bytes; host_period=job->renderer.period;
     memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
 #endif
         if (selection_active) {
@@ -1293,7 +1415,9 @@ static void tick(void)
         atomic_store(&phase,JOB_IDLE);
     }
     uint32_t now=aster_os_uptime32();
-    environment_tick(now,covered || (actor_panel && !lv_obj_has_flag(actor_panel,LV_OBJ_FLAG_HIDDEN)));
+    bool effects_covered=covered || (actor_panel && !lv_obj_has_flag(actor_panel,LV_OBJ_FLAG_HIDDEN));
+    environment_tick(now,effects_covered);
+    motion_tick(now,effects_covered);
     /* Normal PAL cadence is independent of audio sample rate. The existing
      * measured PCM pressure and compressed watermark still gate I/O. */
     unsigned fps=prism_anim_target_fps(governor.mode,job->dynamic?PRISM_BOARD_NORMAL_FPS:5u);
@@ -1334,6 +1458,10 @@ void prism_scene_stable_diagnostics(void)
 {
     if(job)printf("FAIRY CODEC pages=%u hits=%u page_read_bytes=%u scratch_limit=%u\n",
         atomic_load(&job->codec_pages),atomic_load(&job->codec_hits),atomic_load(&job->codec_bytes),PZC_SCRATCH);
+    printf("FAIRY MOTION active=%u elapsed_ms=%u sprite=%u person_dx=%d person_angle=%d\n",
+        (unsigned)(ready&&job&&job->motion_valid),(unsigned)motion_elapsed,
+        (unsigned)(ready&&job&&job->motion_valid&&job->motion.sprite_kind!=255),
+        (int)(ready?motion_values[1].dx:0),(int)(ready?motion_values[1].angle:0));
     printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u\n",
         shown_weather,env_count,(unsigned)env_updates,(unsigned)env_skips,PRISM_ENV_MAX,
         (unsigned)(sizeof(env_particles)+sizeof(env_next)));
@@ -1394,7 +1522,10 @@ void prism_scene_host_stats(prism_scene_host_stats_t *out)
         .pending=selection_active || queued_slot>=0,.rollback=selection_failed,
         .weather=shown_weather,.particles=env_count,.env_updates=env_updates,.env_skips=env_skips,
         .action={ready?host_actions[0]:0,ready?host_actions[1]:0},
-        .action_starts={ready?host_starts[0]:0,ready?host_starts[1]:0},.action_fallbacks=ready?host_fallbacks:0};
+        .action_starts={ready?host_starts[0]:0,ready?host_starts[1]:0},.action_fallbacks=ready?host_fallbacks:0,
+        .motion_active=ready&&job&&job->motion_valid,.motion_ms=ready?motion_elapsed:0,
+        .motion_sprite=ready&&job&&job->motion_valid&&job->motion.sprite_kind!=255,
+        .person_dx=ready?motion_values[1].dx:0,.person_angle=ready?motion_values[1].angle:0};
 }
 void prism_scene_host_shutdown(void)
 {

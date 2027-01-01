@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,17 @@ class Sprite(C.Structure):
         ("x", "y", "width", "height", "frames", "fps", "bytes")] + [("when", C.c_int)] + [(n, C.c_uint32) for n in
         ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)] + [(n, C.c_uint32) for n in ("lit","occluder","slot","variant")] + [("anchor_x", C.c_uint16), ("anchor_y", C.c_uint16), ("key_count", C.c_uint32), ("keys", Key * 8), ("loop", C.c_int)]
 
+
+class MotionKey(C.Structure):
+    _fields_=[("ms",C.c_uint32),("dx",C.c_int16),("dy",C.c_int16),("scale",C.c_uint16),
+              ("angle",C.c_int16),("opacity",C.c_uint8),("easing",C.c_uint8)]
+class MotionTrack(C.Structure):
+    _fields_=[(n,C.c_uint8) for n in ("target","periods","loop","count")]+[("keys",MotionKey*8)]
+class MotionScene(C.Structure):
+    _fields_=[("count",C.c_uint8),("sprite_kind",C.c_uint8),("strength",C.c_uint8*2),
+              ("tint",C.c_uint32*2),("tracks",MotionTrack*26),("sprite",C.c_uint8*768),("overlay",(C.c_uint16*4)*2)]
+class MotionValue(C.Structure):
+    _fields_=[("dx",C.c_int16),("dy",C.c_int16),("scale",C.c_uint16),("angle",C.c_int16),("opacity",C.c_uint8)]
 
 class Rect(C.Structure):
     _fields_ = [(n,C.c_uint32) for n in ("x","y","width","height")]
@@ -222,6 +234,36 @@ class SceneTest(unittest.TestCase):
                     dict(path,track=[[0,0,0,1000,255,5],[1000,100,0,1000,255]]),
                     dict(path,track=[[0,0,0,1000,255],[1000,100,0,1000,255,1]])):
             self.reject(encode(self.layered([bad])))
+
+    def test_pmo_sidecar_bounds_and_sampling(self):
+        parse=self.lib.prism_motion_parse;parse.argtypes=[C.c_void_p,C.c_size_t,C.POINTER(MotionScene)];parse.restype=C.c_bool
+        sample=self.lib.prism_motion_sample;sample.argtypes=[C.POINTER(MotionScene),C.c_uint,C.c_bool,C.c_uint32,C.POINTER(MotionValue)];sample.restype=C.c_bool
+        def track(target,period,loop,keys):
+            return struct.pack("<4B",target,period,loop,len(keys))+b"".join(struct.pack("<IhhHhBB",*k) for k in keys)
+        def blob(tracks,kind=255,sprite=b"",strength=20):
+            return struct.pack("<4s4B2I",b"PMO1",len(tracks),kind,strength,64,0x123456,0xabcdef)+b"".join(tracks)+sprite+bytes(16)
+        state=MotionScene();v=MotionValue()
+        for e,expected in enumerate((50,25,75,50,0)):
+            day=track(1,1,2,[[0,0,0,1000,0,55,e],[1000,100,-100,1500,400,255,0]])
+            night=track(1,2,1,[[0,12,0,1000,0,255,0],[400,15,0,1000,0,255,0]])
+            b=blob([day,night],3,bytes(range(256))*3)
+            self.assertTrue(parse(b,len(b),C.byref(state)))
+            self.assertEqual((state.count,state.sprite_kind,state.strength[1]),(2,3,64))
+            self.assertEqual(bytes(state.sprite),bytes(range(256))*3)
+            for t in (500,1500):
+                self.assertTrue(sample(C.byref(state),1,False,t,C.byref(v)))
+                self.assertEqual((v.dx,v.dy,v.scale,v.angle,v.opacity),(expected,-expected,1000+expected*5,expected*4,55+expected*2))
+            self.assertTrue(sample(C.byref(state),1,True,4294967295,C.byref(v)));self.assertEqual(v.dx,15)
+            self.assertFalse(sample(C.byref(state),2,True,0,C.byref(v)));self.assertEqual(v.scale,1000)
+        for bad in [blob([day,day]),blob([day],3),blob([day],strength=97),
+                    blob([track(0,1,0,[[0,10,0,1000,0,255,0],[1000,0,0,1000,0,255,0]])]),
+                    blob([track(3,1,0,[[0,0,0,1000,10,255,0],[1000,0,0,1000,0,255,0]])]),
+                    b[:-1],b+b"\x00"]:
+            self.assertFalse(parse(bad,len(bad),C.byref(state)))
+            self.assertEqual((state.count,state.sprite_kind),(0,255))
+        bg=blob([track(0,3,2,[[0,-8,0,1060,0,255,3],[1000,8,0,1060,0,255,0]])])
+        self.assertTrue(parse(bg,len(bg),C.byref(state)))
+        self.assertTrue(sample(C.byref(state),0,False,1000,C.byref(v)));self.assertEqual(v.dx,8)
 
     def test_motion_reference_parity(self):
         rng=random.Random(19)

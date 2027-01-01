@@ -1165,3 +1165,104 @@ unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     }
     return n;
 }
+
+/* PMO/1 is a separate optional sidecar; never mutates the PAL/PAC/PAD
+ * asset identity or allocates a pixel bank. All fields little endian. */
+static uint16_t motion_u16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
+static uint32_t motion_u32(const uint8_t *p) { return (uint32_t)motion_u16(p)|((uint32_t)motion_u16(p+2)<<16); }
+bool prism_motion_parse(const uint8_t *p,size_t n,prism_motion_scene_t *out)
+{
+    if(!out)return false;
+    memset(out,0,sizeof(*out));out->sprite_kind=255;
+    if(!p||n<16||n>PRISM_MOTION_FILE_MAX||memcmp(p,"PMO1",4)||p[4]>PRISM_MOTION_TRACKS||
+       (p[5]!=255 && p[5]>=PRISM_ENV_KINDS)||p[6]>96||p[7]>96||
+       motion_u32(p+8)>0xffffffu||motion_u32(p+12)>0xffffffu)return false;
+    uint8_t count=p[4],kind=p[5],seen[PRISM_MOTION_TARGETS]={0};
+    out->strength[0]=p[6];out->strength[1]=p[7];
+    out->tint[0]=motion_u32(p+8);out->tint[1]=motion_u32(p+12);
+    size_t at=16;
+    for(unsigned i=0;i<count;i++){
+        if(n-at<4)goto bad;
+        prism_motion_track_t *t=&out->tracks[i];
+        t->target=p[at];t->periods=p[at+1];t->loop=p[at+2];t->count=p[at+3];at+=4;
+        if(t->target>=PRISM_MOTION_TARGETS||!t->periods||t->periods>3||
+           (seen[t->target]&t->periods)||t->loop>PRISM_LOOP_PINGPONG||
+           t->count<2||t->count>8||n-at<(size_t)t->count*14u)goto bad;
+        seen[t->target]|=t->periods;
+        for(unsigned k=0;k<t->count;k++,at+=14){
+            prism_motion_key_t *v=&t->keys[k];
+            v->ms=motion_u32(p+at);v->dx=(int16_t)motion_u16(p+at+4);
+            v->dy=(int16_t)motion_u16(p+at+6);v->scale=motion_u16(p+at+8);
+            v->angle=(int16_t)motion_u16(p+at+10);v->opacity=p[at+12];v->easing=p[at+13];
+            if((k?v->ms<=t->keys[k-1].ms:v->ms!=0)||v->ms>600000||
+               v->dx< -128||v->dx>128||v->dy< -128||v->dy>128||
+               v->scale<500||v->scale>1500||v->angle< -450||v->angle>450||
+               v->easing>PRISM_EASE_STEP)goto bad;
+            if(t->target==0){
+                /* Overscan leaves no uncovered screen edge; no full-screen rotation. */
+                if(v->scale<1000||v->scale>1100||v->angle||v->opacity!=255)goto bad;
+                /* LVGL scale is quantized down to 1/256, allow two-pixel guard. */
+                int32_t room=(int32_t)(460u*((uint32_t)v->scale*256u/1000u-256u)/512u);
+                if(room>2)room-=2;else room=0;
+                if(v->dx< -room||v->dx>room||v->dy< -room||v->dy>room)goto bad;
+            }else if(t->target>=3&&t->target<=10){
+                if(v->scale!=1000||v->angle||v->dx< -24||v->dx>24||v->dy< -24||v->dy>24)goto bad;
+            }
+        }
+        if(t->keys[t->count-1].ms<200||t->keys[t->count-1].easing)goto bad;
+    }
+    if(n-at!=(kind==255?0u:PRISM_MOTION_SPRITE_BYTES)+16u)goto bad;
+    if(kind!=255){memcpy(out->sprite,p+at,PRISM_MOTION_SPRITE_BYTES);at+=PRISM_MOTION_SPRITE_BYTES;}
+    for(unsigned i=0;i<2;i++){
+        uint16_t *r=out->overlay[i];
+        for(unsigned j=0;j<4;j++)r[j]=motion_u16(p+at+i*8u+j*2u);
+        if(!r[2]&&!r[3]){if(r[0]||r[1])goto bad;}
+        else if(!r[2]||!r[3]||r[2]>128||r[3]>128||r[0]+r[2]>460||r[1]+r[3]>460)goto bad;
+    }
+    out->sprite_kind=kind;out->count=count;return true;
+bad:
+    memset(out,0,sizeof(*out));out->sprite_kind=255;return false;
+}
+bool prism_motion_sample(const prism_motion_scene_t *s,unsigned target,bool night,uint32_t elapsed,prism_motion_value_t *out)
+{
+    if(!out)return false;
+    *out=(prism_motion_value_t){0,0,1000,0,255};
+    if(!s||target>=PRISM_MOTION_TARGETS||s->count>PRISM_MOTION_TRACKS)return false;
+    const prism_motion_track_t *t=NULL;
+    for(unsigned i=0;i<s->count;i++)if(s->tracks[i].target==target&&(s->tracks[i].periods&(night?2u:1u))){t=&s->tracks[i];break;}
+    if(!t)return false;
+    if(t->count<2u||t->count>8u)return false;
+    uint32_t end=t->keys[t->count-1].ms;
+    if(!end)return false;
+    uint32_t time=elapsed%end;
+    if(t->loop==PRISM_LOOP_ONCE)time=elapsed<end?elapsed:end;
+    else if(t->loop==PRISM_LOOP_PINGPONG&&(elapsed/end)&1u)time=end-time;
+    unsigned i=1;while(i<t->count-1u&&time>=t->keys[i].ms)i++;
+    const prism_motion_key_t *a=&t->keys[i-1],*b=&t->keys[i];
+    if(b->ms<=a->ms||time<a->ms)return false;
+    uint32_t dt=time-a->ms,d=b->ms-a->ms;
+    if(a->easing!=PRISM_EASE_LINEAR){
+        uint32_t q=(uint32_t)((uint64_t)dt*65536u/d),inv=65536u-q;
+        switch(a->easing){
+        case PRISM_EASE_IN:q=(uint32_t)((uint64_t)q*q/65536u);break;
+        case PRISM_EASE_OUT:q=65536u-(uint32_t)((uint64_t)inv*inv/65536u);break;
+        case PRISM_EASE_IN_OUT:q=q<=32768u?(uint32_t)(2ull*q*q/65536u):65536u-(uint32_t)(2ull*inv*inv/65536u);break;
+        case PRISM_EASE_STEP:q=dt==d?65536u:0u;break;
+        default:return false;
+        }
+        dt=q;d=65536u;
+    }
+    out->dx=(int16_t)interpolate(a->dx,b->dx,dt,d);out->dy=(int16_t)interpolate(a->dy,b->dy,dt,d);
+    out->scale=(uint16_t)interpolate(a->scale,b->scale,dt,d);out->angle=(int16_t)interpolate(a->angle,b->angle,dt,d);
+    out->opacity=(uint8_t)interpolate(a->opacity,b->opacity,dt,d);
+    /* Quantization and asymmetric interpolation of scale/offset at intermediate
+     * keys must not expose an edge either. */
+    if(target==0){
+        int room=(int)(460u*((uint32_t)out->scale*256u/1000u-256u)/512u);room=room>2?room-2:0;
+        if(out->dx>room)out->dx=(int16_t)room;
+        if(out->dx< -room)out->dx=(int16_t)-room;
+        if(out->dy>room)out->dy=(int16_t)room;
+        if(out->dy< -room)out->dy=(int16_t)-room;
+    }
+    return true;
+}

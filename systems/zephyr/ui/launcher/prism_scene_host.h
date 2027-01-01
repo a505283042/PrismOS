@@ -10,6 +10,8 @@ typedef struct {
     uint32_t counts[2], active[2], pending, rollback;
     uint32_t weather,particles,env_updates,env_skips;
     uint32_t action[2],action_starts[2],action_fallbacks;
+    uint32_t motion_active,motion_ms,motion_sprite;
+    int32_t person_dx,person_angle;
 } prism_scene_host_stats_t;
 bool prism_scene_host_minute(int minute);
 bool prism_scene_host_playing(int playing);

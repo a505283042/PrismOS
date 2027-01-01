@@ -260,4 +260,23 @@ typedef struct {uint16_t x,y,w,h,opacity,kind;uint32_t color;} prism_env_particl
 bool prism_environment_parse(const uint8_t *,size_t,prism_environment_t *);
 void prism_environment_default(prism_environment_t *);
 unsigned prism_environment_frame(const prism_environment_t *,bool,prism_scene_weather_t,uint32_t,prism_env_particle_t out[PRISM_ENV_MAX]);
+/* PMO/1: optional mount-time motion sidecar for the stable PAL planes.
+ * Target 0 background, 1 person, 2 pet, 3..10 widget enum order, 11 rear and 12 foreground.
+ * All positions relative to the underlying resource rectangle. */
+#define PRISM_MOTION_TARGETS 13u
+#define PRISM_MOTION_TRACKS 26u
+#define PRISM_MOTION_SPRITE_BYTES 768u
+#define PRISM_MOTION_FILE_MAX (16u+PRISM_MOTION_TRACKS*(4u+8u*14u)+PRISM_MOTION_SPRITE_BYTES+16u)
+typedef struct { uint32_t ms; int16_t dx,dy; uint16_t scale; int16_t angle; uint8_t opacity,easing; } prism_motion_key_t;
+typedef struct { uint8_t target,periods,loop,count; prism_motion_key_t keys[8]; } prism_motion_track_t;
+typedef struct {
+    uint8_t count,sprite_kind,strength[2];
+    uint32_t tint[2];
+    prism_motion_track_t tracks[PRISM_MOTION_TRACKS];
+    uint8_t sprite[PRISM_MOTION_SPRITE_BYTES];
+    uint16_t overlay[2][4]; /* x,y,w,h; w=h=0 absent */
+} prism_motion_scene_t;
+typedef struct { int16_t dx,dy; uint16_t scale; int16_t angle; uint8_t opacity; } prism_motion_value_t;
+bool prism_motion_parse(const uint8_t *,size_t,prism_motion_scene_t *);
+bool prism_motion_sample(const prism_motion_scene_t *,unsigned target,bool night,uint32_t elapsed,prism_motion_value_t *);
 #endif
