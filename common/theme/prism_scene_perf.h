@@ -21,4 +21,25 @@ static inline bool prism_scene_damage_merge(prism_scene_damage_t *a,prism_scene_
     if(prism_scene_damage_area(u)>prism_scene_damage_area(*a)+prism_scene_damage_area(b)+64u)return false;
     *a=u;return true;
 }
+/* Inclusive union, used to intentionally cap invalidations before LVGL
+ * overflows its invalidation list and refreshes the whole display. */
+static inline prism_scene_damage_t prism_scene_damage_union(prism_scene_damage_t a,prism_scene_damage_t b)
+{
+    return (prism_scene_damage_t){a.x1<b.x1?a.x1:b.x1,a.y1<b.y1?a.y1:b.y1,
+        a.x2>b.x2?a.x2:b.x2,a.y2>b.y2?a.y2:b.y2};
+}
+static inline unsigned prism_scene_damage_compact(prism_scene_damage_t *a,unsigned n,unsigned limit)
+{
+    if(!limit)return n;
+    while(n>limit){
+        unsigned x=0,y=1;int32_t best=INT32_MAX;
+        for(unsigned i=0;i<n;i++)for(unsigned j=i+1;j<n;j++){
+            int32_t extra=(int32_t)prism_scene_damage_area(prism_scene_damage_union(a[i],a[j]))-
+                (int32_t)prism_scene_damage_area(a[i])-(int32_t)prism_scene_damage_area(a[j]);
+            if(extra<best){best=extra;x=i;y=j;}
+        }
+        a[x]=prism_scene_damage_union(a[x],a[y]);a[y]=a[--n];
+    }
+    return n;
+}
 #endif

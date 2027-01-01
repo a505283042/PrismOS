@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 HARNESS=r"""
 #include "prism_scene_perf.h"
+#include "prism_scene_stream_cache.h"
 #include "prism_scene_page_cache.h"
 #include "prism_theme_scene.h"
 #include <assert.h>
@@ -22,6 +23,26 @@ int main(void){
     assert(prism_scene_damage_merge(&a,b)&&a.x2==19);
     assert(!prism_scene_damage_merge(&a,(prism_scene_damage_t){200,200,210,210}));
     assert(!prism_scene_damage_merge(&a,(prism_scene_damage_t){19,9,22,70}));
+    prism_scene_damage_t scattered[24], original[24];
+    for(unsigned i=0;i<24;i++)scattered[i]=(prism_scene_damage_t){(int32_t)(i%6)*72,(int32_t)(i/6)*110,(int32_t)(i%6)*72+5,(int32_t)(i/6)*110+18};
+    memcpy(original,scattered,sizeof(original));
+    unsigned nr=prism_scene_damage_compact(scattered,24,12);
+    assert(nr==12);
+    for(unsigned i=0;i<24;i++){
+        bool covered=false;
+        for(unsigned j=0;j<nr;j++)if(scattered[j].x1<=original[i].x1&&scattered[j].x2>=original[i].x2&&scattered[j].y1<=original[i].y1&&scattered[j].y2>=original[i].y2)covered=true;
+        assert(covered);
+    }
+    prism_stream_key_t blocks[2]={0};uint32_t ss=UINT32_MAX-2;
+    assert(prism_stream_find(blocks,2,&ss,1,0,1)==2);
+    prism_stream_commit(&blocks[0],&ss,1,8192,8192);
+    prism_stream_commit(&blocks[1],&ss,2,8192,8192);
+    assert(prism_stream_find(blocks,2,&ss,1,16383,1)==0);
+    assert(prism_stream_find(blocks,2,&ss,1,16383,2)==2);
+    assert(prism_stream_find(blocks,2,&ss,3,8192,1)==2);
+    assert(prism_stream_victim(blocks,2,ss)==1);
+    blocks[0].bytes=0;assert(prism_stream_victim(blocks,2,ss)==0);
+    assert(PRISM_STREAM_CACHE_BYTES<900u*1024);
     uint8_t plane[32*30],src[80*24],dst[80*24];
     for(unsigned i=0;i<sizeof(plane);i++)plane[i]=(uint8_t)(i*47u);
     for(unsigned i=0;i<sizeof(src);i++)src[i]=(uint8_t)(i*7u);

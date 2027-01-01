@@ -77,6 +77,8 @@ typedef struct {
     uint8_t shown[3], *scratch;
     unsigned actor_mask, prefetch_attempted, prefetch_turn;
     uint32_t prefetch_reads,prefetch_hits;
+    uint32_t prefetch_slot_reads[2],prefetch_slot_hits[2],prefetch_slot_attempts[2];
+    unsigned prefetch_ready;
     unsigned action_id[2];
     uint32_t action_elapsed[2];
     prism_scene_sprite_t action_sprite[2];
@@ -89,6 +91,8 @@ void prism_board_scene_drop(prism_board_scene_t *);
 bool prism_board_scene_init_layered(prism_board_scene_t *, const prism_scene_manifest_t *,
                                    const prism_board_scene_io_t *);
 void prism_board_scene_prefetch(prism_board_scene_t *);
+/* Preferred actor slot 0/1; returns 1 completed, 0 no work, -1 interrupted. */
+int prism_board_scene_prefetch_one(prism_board_scene_t *,unsigned preferred);
 #define PRISM_BOARD_LAYER_SCRATCH 8190u
 bool prism_board_scene_action(prism_board_scene_t *,unsigned slot,unsigned id,
     const prism_scene_sprite_t *,uint32_t elapsed);

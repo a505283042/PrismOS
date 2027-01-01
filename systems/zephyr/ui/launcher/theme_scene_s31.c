@@ -17,6 +17,7 @@
 #include "prism_asset_codec.h"
 #include "prism_scene_perf.h"
 #include "prism_scene_page_cache.h"
+#include "prism_scene_stream_cache.h"
 #include "prism_anim_governor.h"
 #define PRISM_ENV_ART_PIXELS
 #include "prism_env_art.h"
@@ -42,8 +43,14 @@ typedef struct {
 typedef struct {
     stream_t streams[2]; /* bounded handles, worker exclusive */
     unsigned victim;
-    struct {char path[PRISM_SCENE_PATH_BYTES];uint32_t logical,physical;pzc_meta_t meta;} codecs[4];
+    struct {char path[PRISM_SCENE_PATH_BYTES];uint32_t logical,physical,id;pzc_meta_t meta;} codecs[8];
     unsigned codec_victim;
+    uint32_t codec_id,stream_stamp,last_yield_us;
+    uint8_t *stream_cache;
+    bool stream_attempted;
+    prism_stream_key_t block_keys[PRISM_STREAM_BLOCKS],index_keys[PRISM_STREAM_INDEX_SLOTS];
+    atomic_uint stream_bytes,index_hits,index_loads,block_hits,block_loads,stream_reuse_bytes;
+    atomic_uint qos_checks,qos_yields,qos_wait_us,io_seeks;
     uint8_t *codec_scratch;
     char codec_cached_path[PRISM_SCENE_PATH_BYTES];
     uint32_t codec_cached_page,codec_cached_total;
@@ -68,6 +75,9 @@ typedef struct {
     uint8_t *overlay_pixels[2];
     uint32_t overlay_bytes;
     bool playing, selecting, dynamic, prefetching;
+    int prefetch_phase;
+    unsigned warm_turn;
+    atomic_uint warm_blocks,warm_attempts,prefetch_cancels;
     uint32_t library_counts[2];
     uint32_t elapsed, choices[2], previous[2];
     prism_action_catalog_t actions[2];
@@ -79,6 +89,7 @@ typedef struct {
 static scene_job_t *job;
 static atomic_int phase;
 static atomic_uint behavior_taps;
+static atomic_uint prefetch_preferred;
 static atomic_bool stop, allow_prefetch;
 static aster_os_task_t worker;
 static bool ready,want_show,launch_queued,quarantined;
@@ -118,7 +129,7 @@ static uint32_t damage_rects,damage_pixels,damage_merges,drain_ms,drain_count,dr
 static bool tick_drained;
 static prism_env_particle_t clouds[PRISM_ENV_MAX],cloud_next[PRISM_ENV_MAX];
 static unsigned cloud_count_live;
-static uint32_t stable_peak,stable_hits,stable_reads;
+static uint32_t stable_peak,stable_hits,stable_reads,stable_slot_reads[2],stable_slot_hits[2],stable_slot_attempts[2];
 static bool stable_layered;
 static unsigned pressure(void)
 {
@@ -153,6 +164,15 @@ static void page_cache_drop(scene_job_t *j)
     memset(j->page_keys,0,sizeof(j->page_keys));
     atomic_store(&j->cache_bytes,0);
 }
+static void stream_cache_drop(scene_job_t *j)
+{
+    if(!j->stream_cache)return;
+    psram_free(NULL,j->stream_cache);j->stream_cache=NULL;
+    memset(j->block_keys,0,sizeof(j->block_keys));memset(j->index_keys,0,sizeof(j->index_keys));
+    atomic_store(&j->stream_bytes,0);
+}
+static uint32_t scene_cache_bytes(scene_job_t *j)
+{ return atomic_load(&j->cache_bytes)+atomic_load(&j->stream_bytes); }
 /* S31 has a microsecond timer; the portable host clock is millisecond
  * granularity. Unsigned deltas remain valid across timer wrap. */
 static uint32_t scene_perf_us(void)
@@ -173,7 +193,8 @@ static void *psram_alloc(void *ctx,size_t n)
     scene_job_t *j=ctx;
     if(j){
         uint64_t need=(uint64_t)j->renderer.live+j->overlay_bytes+n+(j->codec_scratch?PZC_SCRATCH:0);
-        if(need+(j->page_cache?SCENE_PAGE_CACHE_BYTES:0)>PRISM_BOARD_SCENE_LIMIT)page_cache_drop(j);
+        if(need+scene_cache_bytes(j)>PRISM_BOARD_SCENE_LIMIT)stream_cache_drop(j);
+        if(need+scene_cache_bytes(j)>PRISM_BOARD_SCENE_LIMIT)page_cache_drop(j);
         if(need>PRISM_BOARD_SCENE_LIMIT)return NULL;
     }
 #ifdef PRISM_SCENE_HOST_BACKEND
@@ -182,7 +203,7 @@ static void *psram_alloc(void *ctx,size_t n)
     void *p=heap_caps_malloc(n,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
 #endif
     if(p&&j)note_resource_peak(j,j->renderer.live+j->overlay_bytes+(uint32_t)n+
-        (j->codec_scratch?PZC_SCRATCH:0)+atomic_load(&j->cache_bytes));
+        (j->codec_scratch?PZC_SCRATCH:0)+scene_cache_bytes(j));
     return p;
 }
 static void psram_free(void *ctx,void *p) {
@@ -197,13 +218,23 @@ static bool checkpoint(void *ctx)
 {
     scene_job_t *j=ctx;
     if(j && j->prefetching) {
-        return !atomic_load(&stop) && atomic_load(&phase)==JOB_IDLE &&
+        /* Background IO gate already checks compressed and PCM watermarks. */
+        return !atomic_load(&stop) && atomic_load(&phase)==j->prefetch_phase &&
             pressure()==PR_ANIM_NORMAL && atomic_load(&allow_prefetch) &&
             aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION) &&
             aster_resource_io_try(ASTER_RESOURCE_BACKGROUND_IO,0).allowed;
     }
+    uint32_t began=scene_perf_us();
+    if(j)atomic_fetch_add(&j->qos_checks,1);
     if (!aster_audio_io_qos_wait(&stop)) return false;
-    aster_audio_io_qos_yield();
+    if(j)atomic_fetch_add(&j->qos_wait_us,scene_perf_us()-began);
+    /* Recheck compressed watermark/PCM on every checkpoint. At normal
+     * pressure avoid sleeping for every 24-byte index/cache hit. Yield at
+     * most once per 2ms of normal-pressure work; pressure uses the original eager policy. */
+    if(!j||pressure()!=PR_ANIM_NORMAL||scene_perf_us()-j->last_yield_us>=2000u){
+        aster_audio_io_qos_yield();
+        if(j){j->last_yield_us=scene_perf_us();atomic_fetch_add(&j->qos_yields,1);}
+    }
     return !atomic_load(&stop);
 }
 static bool path_for(char out[128],const char *relative)
@@ -258,6 +289,7 @@ static bool read_physical(void *ctx,const char *relative,uint32_t total,uint32_t
         if (ok) { snprintf(stream->path,sizeof(stream->path),"%s",relative); stream->total=total; }
     }
     if (ok && stream->offset!=offset) {
+        if(j)atomic_fetch_add(&j->io_seeks,1);
         aster_service_files_lock();
         ok=!aster_os_file_seek(&stream->file,offset,ASTER_OS_SEEK_SET);
         aster_service_files_unlock();
@@ -302,10 +334,78 @@ static bool asset_check(void *ctx,const char *p,uint32_t raw)
     uint32_t physical;pzc_meta_t meta;
     return inspect_pixel(ctx,p,raw,&physical,&meta);
 }
+/* One bounded PSRAM arena: four index windows (up to a full small
+ * action index) and 96 demand-filled compressed blocks. No allocation
+ * on each read; larger actions stream through the same LRU. */
+static bool stream_cache_ready(scene_job_t *j)
+{
+    if(j->stream_cache)return true;
+    if(j->stream_attempted||!j->renderer.valid)return false;
+    j->stream_attempted=true;
+    uint64_t need=(uint64_t)j->renderer.live+j->overlay_bytes+PZC_SCRATCH+
+        scene_cache_bytes(j)+PRISM_STREAM_CACHE_BYTES;
+    if(need>PRISM_BOARD_SCENE_LIMIT)return false;
+    j->stream_cache=psram_alloc(NULL,PRISM_STREAM_CACHE_BYTES);
+    if(!j->stream_cache)return false;
+    atomic_store(&j->stream_bytes,PRISM_STREAM_CACHE_BYTES);
+    note_resource_peak(j,(uint32_t)need);return true;
+}
+static uint32_t codec_file_id(scene_job_t *j,const pzc_meta_t *m)
+{
+    for(unsigned k=0;k<8;k++)if(&j->codecs[k].meta==m)return j->codecs[k].id;
+    return 0;
+}
 static bool codec_entry(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32_t i,pzc_entry_t *e)
 {
+    if(i>=m->count)return false;
+    uint32_t file=codec_file_id(j,m);
+    uint32_t off=PZC_HEAD+i*PZC_ENTRY;
+    if(file&&stream_cache_ready(j)){
+        unsigned k=prism_stream_find(j->index_keys,PRISM_STREAM_INDEX_SLOTS,&j->stream_stamp,file,off,PZC_ENTRY);
+        if(k==PRISM_STREAM_INDEX_SLOTS){
+            k=prism_stream_victim(j->index_keys,PRISM_STREAM_INDEX_SLOTS,j->stream_stamp);
+            uint32_t first=i/PRISM_STREAM_INDEX_ENTRIES*PRISM_STREAM_INDEX_ENTRIES;
+            uint32_t count=m->count-first;
+            if(count>PRISM_STREAM_INDEX_ENTRIES)count=PRISM_STREAM_INDEX_ENTRIES;
+            uint32_t start=PZC_HEAD+first*PZC_ENTRY,bytes=count*PZC_ENTRY;
+            uint8_t *dst=j->stream_cache+PRISM_STREAM_DATA_BYTES+k*PRISM_STREAM_INDEX_BYTES;
+            j->index_keys[k].bytes=0;
+            if(!read_physical(j,p,m->physical,start,dst,bytes))return false;
+            prism_stream_commit(&j->index_keys[k],&j->stream_stamp,file,start,bytes);
+            atomic_fetch_add(&j->index_loads,1);
+        }else atomic_fetch_add(&j->index_hits,1);
+        return pzc_entry(m,i,j->stream_cache+PRISM_STREAM_DATA_BYTES+k*PRISM_STREAM_INDEX_BYTES+
+            off-j->index_keys[k].offset,e);
+    }
     uint8_t data[PZC_ENTRY];
-    return i<m->count&&read_physical(j,p,m->physical,PZC_HEAD+i*PZC_ENTRY,data,sizeof(data))&&pzc_entry(m,i,data,e);
+    return read_physical(j,p,m->physical,off,data,sizeof(data))&&pzc_entry(m,i,data,e);
+}
+static bool codec_payload(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32_t off,uint8_t *dst,uint32_t bytes)
+{
+    uint32_t file=codec_file_id(j,m);
+    if(!file||strncmp(p,"layers/",7)||!stream_cache_ready(j))
+        return read_physical(j,p,m->physical,off,dst,bytes);
+    if(off>m->physical||bytes>m->physical-off)return false;
+    while(bytes){
+        if(!checkpoint(j))return false;
+        uint32_t start=off/PRISM_STREAM_BLOCK*PRISM_STREAM_BLOCK;
+        uint32_t n=PRISM_STREAM_BLOCK-off%PRISM_STREAM_BLOCK;
+        if(n>bytes)n=bytes;
+        unsigned k=prism_stream_find(j->block_keys,PRISM_STREAM_BLOCKS,&j->stream_stamp,file,off,n);
+        if(k==PRISM_STREAM_BLOCKS){
+            k=prism_stream_victim(j->block_keys,PRISM_STREAM_BLOCKS,j->stream_stamp);
+            uint32_t len=m->physical-start;if(len>PRISM_STREAM_BLOCK)len=PRISM_STREAM_BLOCK;
+            j->block_keys[k].bytes=0;
+            if(!read_physical(j,p,m->physical,start,j->stream_cache+k*PRISM_STREAM_BLOCK,len))return false;
+            prism_stream_commit(&j->block_keys[k],&j->stream_stamp,file,start,len);
+            atomic_fetch_add(&j->block_loads,1);
+        }else{
+            atomic_fetch_add(&j->block_hits,1);atomic_fetch_add(&j->stream_reuse_bytes,n);
+        }
+        memcpy(dst,j->stream_cache+k*PRISM_STREAM_BLOCK+off-j->block_keys[k].offset,n);
+        dst+=n;off+=n;bytes-=n;
+    }
+    return true;
 }
 /* Worker-only validated decoded-page cache. Identity includes path, raw and
  * physical sizes; dedup payload aliases are accepted only for non-delta pages. */
@@ -327,18 +427,18 @@ static bool codec_decode(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32
     if(!j->codec_scratch){
         if((uint64_t)j->renderer.live+j->overlay_bytes+PZC_SCRATCH>PRISM_BOARD_SCENE_LIMIT)return false;
         j->codec_scratch=psram_alloc(NULL,PZC_SCRATCH);if(!j->codec_scratch)return false;
-        note_resource_peak(j,j->renderer.live+j->overlay_bytes+PZC_SCRATCH+atomic_load(&j->cache_bytes));
+        note_resource_peak(j,j->renderer.live+j->overlay_bytes+PZC_SCRATCH+scene_cache_bytes(j));
     }
     bool actor=!strncmp(p,"layers/",7);
     /* Optional allocation only after initial surfaces are valid. Preserve
      * scene allocation priority; a later larger actor can evict it. */
     if(actor&&j->renderer.valid&&!j->cache_attempted&&
-       (uint64_t)j->renderer.live+j->overlay_bytes+PZC_SCRATCH+SCENE_PAGE_CACHE_BYTES<=PRISM_BOARD_SCENE_LIMIT){
+       (uint64_t)j->renderer.live+j->overlay_bytes+PZC_SCRATCH+SCENE_PAGE_CACHE_BYTES+atomic_load(&j->stream_bytes)<=PRISM_BOARD_SCENE_LIMIT){
         j->cache_attempted=true;
         j->page_cache=psram_alloc(NULL,SCENE_PAGE_CACHE_BYTES);
         if(j->page_cache){
             atomic_store(&j->cache_bytes,SCENE_PAGE_CACHE_BYTES);
-            note_resource_peak(j,j->renderer.live+j->overlay_bytes+PZC_SCRATCH+SCENE_PAGE_CACHE_BYTES);
+            note_resource_peak(j,j->renderer.live+j->overlay_bytes+PZC_SCRATCH+scene_cache_bytes(j));
         }
     }
     uint8_t *input=j->codec_scratch,*out=input+PZC_PAGE,*base=out+PZC_PAGE;
@@ -351,7 +451,7 @@ static bool codec_decode(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32
         if(!codec_entry(j,p,m,e.ref,&ref)||ref.mode==5||ref.raw!=e.raw)return false;
         if(actor&&page_cache_get(j,p,m,e.ref,&ref,base))atomic_fetch_add(&j->cache_base_hits,1);
         else {
-            if(!read_physical(j,p,m->physical,ref.offset,input,ref.stored))return false;
+            if(!codec_payload(j,p,m,ref.offset,input,ref.stored))return false;
             uint32_t cpu=scene_perf_us();
             if(!pzc_decode(ref.mode,input,ref.stored,base,ref.raw)||pzc_crc(base,ref.raw)!=ref.crc)return false;
             atomic_fetch_add(&j->decode_cpu_us,scene_perf_us()-cpu);
@@ -359,7 +459,7 @@ static bool codec_decode(scene_job_t *j,const char *p,const pzc_meta_t *m,uint32
             if(actor)page_cache_put(j,p,m,e.ref,&ref,base);
         }
     }
-    if(!read_physical(j,p,m->physical,e.offset,input,e.stored)||!checkpoint(j))return false;
+    if(!codec_payload(j,p,m,e.offset,input,e.stored)||!checkpoint(j))return false;
     uint32_t cpu=scene_perf_us();
     if(!pzc_decode(e.mode,input,e.stored,out,e.raw))return false;
     if(e.mode==5)for(uint32_t i=0;i<e.raw;i++)out[i]^=base[i];
@@ -378,12 +478,13 @@ static bool read_range(void *ctx,const char *p,uint32_t total,uint32_t offset,ui
     if(!j||!pixel_path(p))return read_physical(ctx,p,total,offset,pixels,n);
     if(!pixels||!n||offset>total||n>total-offset)return false;
     unsigned k;
-    for(k=0;k<4;k++)if(j->codecs[k].logical==total&&!strcmp(j->codecs[k].path,p))break;
-    if(k==4){
+    for(k=0;k<8;k++)if(j->codecs[k].logical==total&&!strcmp(j->codecs[k].path,p))break;
+    if(k==8){
         uint32_t physical;pzc_meta_t meta;
         if(!inspect_pixel(j,p,total,&physical,&meta))return false;
-        k=j->codec_victim++%4;snprintf(j->codecs[k].path,sizeof(j->codecs[k].path),"%s",p);
+        k=j->codec_victim++%8;snprintf(j->codecs[k].path,sizeof(j->codecs[k].path),"%s",p);
         j->codecs[k].logical=total;j->codecs[k].physical=physical;j->codecs[k].meta=meta;
+        j->codecs[k].id=++j->codec_id;
     }
     const pzc_meta_t *m=&j->codecs[k].meta;
     if(!m->count)return read_physical(j,p,total,offset,pixels,n);
@@ -613,21 +714,68 @@ static void apply_test_period(scene_job_t *j)
         }
     }
 }
+/* During JOB_READY UI may still be rendering the previous bank. Only
+ * warm one compressed block, never touch frame surfaces or descriptors. */
+static bool warm_next_block(scene_job_t *j)
+{
+    if(!j->stream_cache||!j->renderer.valid)return false;
+    for(unsigned i=0;i<2;i++){
+        unsigned k=1u+((j->warm_turn+i)&1u);
+        const prism_board_surface_t *a=&j->renderer.surfaces[k][j->renderer.shown[k]];
+        if(!a->valid||a->frames<2)continue;
+        unsigned c;
+        for(c=0;c<8;c++)if(j->codecs[c].logical==a->total&&!strcmp(j->codecs[c].path,a->path))break;
+        if(c==8||!j->codecs[c].meta.count)continue;
+        const pzc_meta_t *m=&j->codecs[c].meta;
+        uint32_t file=j->codecs[c].id,page=((a->frame+1u)%a->frames)*pzc_per_frame(m);
+        uint32_t off=PZC_HEAD+page*PZC_ENTRY;
+        unsigned ix=prism_stream_find(j->index_keys,PRISM_STREAM_INDEX_SLOTS,&j->stream_stamp,file,off,PZC_ENTRY);
+        if(ix==PRISM_STREAM_INDEX_SLOTS)continue; /* don't load a new table speculatively */
+        pzc_entry_t e;
+        if(!pzc_entry(m,page,j->stream_cache+PRISM_STREAM_DATA_BYTES+ix*PRISM_STREAM_INDEX_BYTES+
+            off-j->index_keys[ix].offset,&e))continue;
+        uint32_t start=e.offset/PRISM_STREAM_BLOCK*PRISM_STREAM_BLOCK;
+        uint32_t bytes=m->physical-start;
+        if(bytes>PRISM_STREAM_BLOCK)bytes=PRISM_STREAM_BLOCK;
+        if(prism_stream_find(j->block_keys,PRISM_STREAM_BLOCKS,&j->stream_stamp,file,start,bytes)!=PRISM_STREAM_BLOCKS)continue;
+        unsigned b=prism_stream_victim(j->block_keys,PRISM_STREAM_BLOCKS,j->stream_stamp);
+        j->block_keys[b].bytes=0;j->warm_turn=k&1u;
+        atomic_fetch_add(&j->warm_attempts,1);
+        if(!read_physical(j,a->path,m->physical,start,j->stream_cache+b*PRISM_STREAM_BLOCK,bytes))return false;
+        prism_stream_commit(&j->block_keys[b],&j->stream_stamp,file,start,bytes);
+        atomic_fetch_add(&j->block_loads,1);atomic_fetch_add(&j->warm_blocks,1);return true;
+    }
+    return false;
+}
 static void worker_main(void *context)
 {
     scene_job_t *j=context;
     bool loaded=load_manifest(j);
     if (!loaded) { atomic_store(&phase,JOB_FAILED); return; }
     apply_test_period(j);
+    bool warmed=false;
     while(!atomic_load(&stop)) {
-        if (atomic_load(&phase)!=JOB_REQUEST) {
-            if (atomic_load(&phase)==JOB_IDLE && j->dynamic && atomic_load(&allow_prefetch) &&
-                pressure()==PR_ANIM_NORMAL &&
+        int p=atomic_load(&phase);
+        if (p!=JOB_REQUEST) {
+            bool work=false;
+            if ((p==JOB_IDLE||(p==JOB_READY&&!warmed)) && j->dynamic && atomic_load(&allow_prefetch) &&
+                pressure()==PR_ANIM_NORMAL && aster_audio_qos_permit_kind(ASTER_QOS_ANIMATION) &&
                 aster_resource_io_try(ASTER_RESOURCE_BACKGROUND_IO,0).allowed) {
-                j->prefetching=true;prism_board_scene_prefetch(&j->renderer);j->prefetching=false;
+                j->prefetching=true;j->prefetch_phase=p;
+                if(p==JOB_READY){warmed=true;work=warm_next_block(j);}
+                else{
+                    int result=prism_board_scene_prefetch_one(&j->renderer,atomic_load(&prefetch_preferred));
+                    if(result<0)atomic_fetch_add(&j->prefetch_cancels,1);
+                    work=result>0;
+                }
+                j->prefetching=false;
             }
-            aster_os_sleep_ms(5); continue;
+            /* Successful prefetch can immediately try the other actor;
+             * idle/canceled work backs off instead of spinning. */
+            if(!work)aster_os_sleep_ms(2);
+            continue;
         }
+        warmed=false;
         uint32_t worker_began=aster_os_uptime32();
         int rc;
         if (j->dynamic) {
@@ -656,8 +804,10 @@ static bool reap(void)
 {
     if (worker.handle && aster_os_task_join(&worker,0)) return false;
     if (job) {
-        prism_board_scene_drop(&job->renderer);for(unsigned i=0;i<2;i++)psram_free(NULL,job->overlay_pixels[i]);psram_free(NULL,job->cloud_pixel_mask);if(job->codec_scratch)psram_free(NULL,job->codec_scratch);page_cache_drop(job);psram_free(NULL,job);job=NULL;
+        prism_board_scene_drop(&job->renderer);for(unsigned i=0;i<2;i++)psram_free(NULL,job->overlay_pixels[i]);psram_free(NULL,job->cloud_pixel_mask);if(job->codec_scratch)psram_free(NULL,job->codec_scratch);page_cache_drop(job);stream_cache_drop(job);psram_free(NULL,job);job=NULL;
         stable_peak=stable_hits=stable_reads=0;stable_layered=false;
+        memset(stable_slot_reads,0,sizeof(stable_slot_reads));memset(stable_slot_hits,0,sizeof(stable_slot_hits));
+        memset(stable_slot_attempts,0,sizeof(stable_slot_attempts));
         aster_service_logf(3,"scene-stable: released worker and pixel buffers");
     }
     atomic_store(&phase,JOB_IDLE);
@@ -702,6 +852,11 @@ static int prepare(void)
     atomic_init(&job->decode_ms,0);atomic_init(&job->decode_count,0);
     atomic_init(&job->worker_ms,0);atomic_init(&job->worker_count,0);
     atomic_init(&job->io_us,0);atomic_init(&job->io_calls,0);atomic_init(&job->io_bytes,0);atomic_init(&job->decode_cpu_us,0);atomic_init(&job->resource_peak,0);
+    atomic_init(&job->stream_bytes,0);atomic_init(&job->index_hits,0);atomic_init(&job->index_loads,0);
+    atomic_init(&job->block_hits,0);atomic_init(&job->block_loads,0);atomic_init(&job->stream_reuse_bytes,0);
+    atomic_init(&job->qos_checks,0);atomic_init(&job->qos_yields,0);atomic_init(&job->qos_wait_us,0);atomic_init(&job->io_seeks,0);
+    atomic_init(&job->warm_blocks,0);atomic_init(&job->warm_attempts,0);atomic_init(&job->prefetch_cancels,0);
+    atomic_store(&prefetch_preferred,0);
     atomic_store(&behavior_taps,0);
     started=aster_os_uptime32(); sample(job,0,0);
     memcpy(job->choices,selected,sizeof(selected));
@@ -1530,6 +1685,11 @@ static void env_publish(lv_obj_t *plane,prism_env_particle_t *current,unsigned *
         if(i<*count)damage_add(env_area(&current[i]));
         if(i<n)damage_add(env_area(&next[i]));
     }
+    if(shown_weather==PRISM_WEATHER_RAIN){
+        unsigned old=damage_n;
+        damage_n=prism_scene_damage_compact(damage,damage_n,plane==cloud_layer?6u:12u);
+        damage_merges+=old-damage_n;
+    }
     for(unsigned i=0;i<damage_n;i++){
         prism_scene_damage_t r=damage[i];lv_area_t a={r.x1,r.y1,r.x2,r.y2};
         lv_obj_invalidate_area(plane,&a);damage_rects++;damage_pixels+=prism_scene_damage_area(r);
@@ -1635,10 +1795,13 @@ static bool show(void)
         !button(root,"设置",settings->x,settings->y,settings->width,settings->height,on_settings,NULL) ||
         !button(root,"FLUX",rescue->x,rescue->y,rescue->width,rescue->height,on_flux,NULL)) return false;
     colors();shown_period=job->renderer.period;update_clock();ready=true;want_show=false;
-    live=job->renderer.live+job->overlay_bytes+atomic_load(&job->cache_bytes)+(job->codec_scratch?PZC_SCRATCH:0);frames=1;last_request=aster_os_uptime32();
+    live=job->renderer.live+job->overlay_bytes+scene_cache_bytes(job)+(job->codec_scratch?PZC_SCRATCH:0);frames=1;last_request=aster_os_uptime32();
     stable_layered=job->dynamic;stable_peak=atomic_load(&job->resource_peak);
     if(live>stable_peak)stable_peak=live;
     stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
+        memcpy(stable_slot_reads,job->renderer.prefetch_slot_reads,sizeof(stable_slot_reads));
+        memcpy(stable_slot_hits,job->renderer.prefetch_slot_hits,sizeof(stable_slot_hits));
+        memcpy(stable_slot_attempts,job->renderer.prefetch_slot_attempts,sizeof(stable_slot_attempts));
     actor_due[0]=last_request+100;actor_due[1]=last_request+150;
     actor_requests[0]=actor_requests[1]=0;scheduled_fps=10;
     stagger=0;prism_anim_begin(&governor,pressure(),aster_os_uptime_ms());
@@ -1751,10 +1914,13 @@ static void tick(void)
         }
         if(shown_period!=job->renderer.period){colors();shown_period=job->renderer.period;}
         shown_weather=job->weather;
-        frames++;live=job->renderer.live+job->overlay_bytes+atomic_load(&job->cache_bytes)+(job->codec_scratch?PZC_SCRATCH:0);
+        frames++;live=job->renderer.live+job->overlay_bytes+scene_cache_bytes(job)+(job->codec_scratch?PZC_SCRATCH:0);
         stable_peak=atomic_load(&job->resource_peak);
         if(live>stable_peak)stable_peak=live;
         stable_reads=job->renderer.prefetch_reads;stable_hits=job->renderer.prefetch_hits;
+        memcpy(stable_slot_reads,job->renderer.prefetch_slot_reads,sizeof(stable_slot_reads));
+        memcpy(stable_slot_hits,job->renderer.prefetch_slot_hits,sizeof(stable_slot_hits));
+        memcpy(stable_slot_attempts,job->renderer.prefetch_slot_attempts,sizeof(stable_slot_attempts));
 #ifdef PRISM_SCENE_HOST_BACKEND
         host_peak=stable_peak; host_period=job->renderer.period;
     memcpy(host_actions,job->renderer.action_id,sizeof(host_actions));memcpy(host_starts,job->action_starts,sizeof(host_starts));host_fallbacks=job->action_fallbacks;
@@ -1790,6 +1956,7 @@ static void tick(void)
     if(fps!=scheduled_fps){
         scheduled_fps=fps;actor_due[0]=now;actor_due[1]=now+(fps?500u/fps:0);
     }
+    atomic_store(&prefetch_preferred,(int32_t)(actor_due[0]-actor_due[1])<=0?0u:1u);
     if (!covered && atomic_load(&phase)==JOB_IDLE) {
         unsigned interval=fps?(1000u+fps-1u)/fps:1000u;
         unsigned due=0;
@@ -1845,11 +2012,15 @@ bool prism_scene_test_set(int weather,unsigned period)
 }
 void prism_scene_stable_diagnostics(void)
 {
-    if(job)printf("FAIRY CODEC pages=%u hits=%u page_read_bytes=%u scratch_limit=%u cache_bytes=%u reuse=%u base_hits=%u decode_count=%u decode_ms=%u worker_count=%u worker_ms=%u io_us=%u io_calls=%u io_bytes=%u decode_cpu_us=%u\n",
+    if(job)printf("FAIRY CODEC pages=%u hits=%u page_read_bytes=%u scratch_limit=%u cache_bytes=%u reuse=%u base_hits=%u decode_count=%u decode_ms=%u worker_count=%u worker_ms=%u io_us=%u io_calls=%u io_bytes=%u decode_cpu_us=%u stream_bytes=%u index_hits=%u index_loads=%u block_hits=%u block_loads=%u stream_reuse_bytes=%u io_seeks=%u qos_checks=%u qos_yields=%u qos_wait_us=%u warm_blocks=%u warm_attempts=%u prefetch_cancels=%u\n",
         atomic_load(&job->codec_pages),atomic_load(&job->codec_hits),atomic_load(&job->codec_bytes),PZC_SCRATCH,
         atomic_load(&job->cache_bytes),atomic_load(&job->cache_reuse),atomic_load(&job->cache_base_hits),
         atomic_load(&job->decode_count),atomic_load(&job->decode_ms),atomic_load(&job->worker_count),atomic_load(&job->worker_ms),
-        atomic_load(&job->io_us),atomic_load(&job->io_calls),atomic_load(&job->io_bytes),atomic_load(&job->decode_cpu_us));
+        atomic_load(&job->io_us),atomic_load(&job->io_calls),atomic_load(&job->io_bytes),atomic_load(&job->decode_cpu_us),atomic_load(&job->stream_bytes),
+        atomic_load(&job->index_hits),atomic_load(&job->index_loads),atomic_load(&job->block_hits),
+        atomic_load(&job->block_loads),atomic_load(&job->stream_reuse_bytes),atomic_load(&job->io_seeks),
+        atomic_load(&job->qos_checks),atomic_load(&job->qos_yields),atomic_load(&job->qos_wait_us),
+        atomic_load(&job->warm_blocks),atomic_load(&job->warm_attempts),atomic_load(&job->prefetch_cancels));
     printf("FAIRY MOTION active=%u elapsed_ms=%u sprite=%u person_dx=%d person_angle=%d\n",
         (unsigned)(ready&&job&&job->motion_valid),(unsigned)motion_elapsed,
         (unsigned)(ready&&job&&job->motion_valid&&job->motion.sprite_kind!=255),
@@ -1865,11 +2036,13 @@ void prism_scene_stable_diagnostics(void)
         (unsigned)env_cloud_updates,(unsigned)env_cloud_reuse,(unsigned)cloud_ms,(unsigned)cloud_count,
         (unsigned)damage_rects,(unsigned)damage_pixels,(unsigned)damage_merges);
     printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
-           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u person_requests=%u pet_requests=%u drain_count=%u drain_ms=%u drain_errors=%u\n",
+           "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u person_requests=%u pet_requests=%u drain_count=%u drain_ms=%u drain_errors=%u person_prefetch=%u pet_prefetch=%u person_prefetch_hits=%u pet_prefetch_hits=%u person_prefetch_attempts=%u pet_prefetch_attempts=%u\n",
            (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,
            (unsigned)live,(unsigned)(job&&atomic_load(&job->resource_peak)>stable_peak?atomic_load(&job->resource_peak):stable_peak),(unsigned)frames,(unsigned)stable_reads,
            (unsigned)stable_hits,(unsigned)governor.mode,(unsigned long long)governor.hold_ms, target_fps,
-           (unsigned)actor_presented[0],(unsigned)actor_presented[1],(unsigned)actor_requests[0],(unsigned)actor_requests[1],(unsigned)drain_count,(unsigned)drain_ms,(unsigned)drain_errors);
+           (unsigned)actor_presented[0],(unsigned)actor_presented[1],(unsigned)actor_requests[0],(unsigned)actor_requests[1],(unsigned)drain_count,(unsigned)drain_ms,(unsigned)drain_errors,
+        (unsigned)stable_slot_reads[0],(unsigned)stable_slot_reads[1],(unsigned)stable_slot_hits[0],(unsigned)stable_slot_hits[1],
+        (unsigned)stable_slot_attempts[0],(unsigned)stable_slot_attempts[1]);
 }
 const aster_ui_theme_t prism_ui_theme_scene_s31={
     .id="prism.scene",.name="Scene Engine (S31)",.init=init,.show=show,.hide=hide,

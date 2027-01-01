@@ -12,7 +12,7 @@ PERIOD = dict(day=1, night=2)
 
 def matches(s, weather, period, pcl3=False):
     e, sc, th = s.get("ENV", {}), s.get("SCENE", {}), s["THEME"]
-    return (th["active"] == "prism.scene" and not th["app"] and not th["fault"]
+    return (th["active"] == "prism.scene" and not th["app"] and not th["fault"] and not th.get("off",0)
             and all(sc.get(k) == 1 for k in ("ready", "worker", "layered"))
             and e.get("test_weather") == WEATHER[weather]
             and e.get("test_period") == PERIOD[period]
@@ -22,6 +22,10 @@ def matches(s, weather, period, pcl3=False):
             and e.get("updates", 0) > 0
             and (not pcl3 or (e.get("cloud_mask") == 3 and e.get("cloud_slots", 0) > 0
                               and e.get("cloud_bytes", 0) > 0)))
+
+
+def screen_off(*samples):
+    return any(s["THEME"].get("off",0) for s in samples)
 
 
 def audio_ready(s, rate, seconds=0):
@@ -87,8 +91,8 @@ def render_findings(case, a, b, elapsed, args):
     case["deltas"]={}
     for section,keys in {
         "ENV":("skip_covered","skip_qos","skip_drain","skip_capacity","cloud_reuse","cloud_count","cloud_ms","damage_rects","damage_pixels","damage_merges"),
-        "SCENE":("person_requests","pet_requests","drain_count","drain_ms","drain_errors"),
-        "CODEC":("pages","hits","reuse","base_hits","page_read_bytes","decode_count","decode_ms","worker_count","worker_ms","io_calls","io_us","io_bytes","decode_cpu_us"),
+        "SCENE":("person_requests","pet_requests","drain_count","drain_ms","drain_errors","person_prefetch","pet_prefetch","person_prefetch_hits","pet_prefetch_hits","person_prefetch_attempts","pet_prefetch_attempts"),
+        "CODEC":("pages","hits","reuse","base_hits","page_read_bytes","decode_count","decode_ms","worker_count","worker_ms","io_calls","io_us","io_bytes","decode_cpu_us","index_hits","index_loads","block_hits","block_loads","stream_reuse_bytes","io_seeks","qos_checks","qos_yields","qos_wait_us","warm_blocks","warm_attempts","prefetch_cancels"),
         "UI":("frames","render_us","flushes","flush_us","bytes","pump_us"),
     }.items():
         case["deltas"][section]={k:counter_delta(a,b,section,k) for k in keys}
@@ -100,6 +104,11 @@ def render_findings(case, a, b, elapsed, args):
             f.append(section+" "+key+" diagnostics missing")
     if args.require_perf and any(case["deltas"]["CODEC"][k] is None for k in ("reuse","worker_ms","decode_ms","io_us","decode_cpu_us")):
         f.append("codec diagnostics missing")
+    if getattr(args,"require_stream",False):
+        if not b.get("CODEC",{}).get("stream_bytes") or any(case["deltas"]["CODEC"][k] is None for k in ("index_hits","index_loads","block_hits","block_loads","qos_checks","qos_yields","warm_blocks")):
+            f.append("stream cache unavailable or diagnostics missing")
+        if any(case["deltas"]["SCENE"][k] is None for k in ("person_prefetch","pet_prefetch","person_prefetch_hits","pet_prefetch_hits")):
+            f.append("actor prefetch diagnostics missing")
     if not 0<b["SCENE"]["live"]<=b["SCENE"]["peak"]<=3*1024*1024:
         f.append("scene pixel budget exceeded")
 
@@ -154,6 +163,8 @@ def main():
     ap.add_argument("--expect-rate", type=int, choices=(44100, 48000, 88200, 96000))
     ap.add_argument("--require-pcl3", action="store_true")
     ap.add_argument("--require-perf", action="store_true", help="Require 19j diagnostics")
+    ap.add_argument("--require-stream", action="store_true", help="Require 19k stream diagnostics")
+    ap.add_argument("--screen-retries", type=int, default=2)
     ap.add_argument("--min-actor-fps", type=float, default=8)
     ap.add_argument("--min-env-fps", type=float, default=4)
     ap.add_argument("--min-cloud-fps", type=float, default=4)
@@ -161,7 +172,7 @@ def main():
     ap.add_argument("--track-retries", type=int, default=2)
     ap.add_argument("--output", type=Path, required=True)
     a = ap.parse_args()
-    if a.seconds < 2 or a.settle_timeout < 5 or a.track_retries<0 or min(a.min_actor_fps,a.min_env_fps,a.min_cloud_fps,a.max_progress_gap_ms)<0:
+    if a.seconds < 2 or a.settle_timeout < 5 or min(a.track_retries,a.screen_retries)<0 or min(a.min_actor_fps,a.min_env_fps,a.min_cloud_fps,a.max_progress_gap_ms)<0:
         ap.error("seconds >= 2, settle-timeout >= 5; thresholds and retries nonnegative")
     import serial
     a.output.parent.mkdir(parents=True, exist_ok=True)
@@ -169,7 +180,7 @@ def main():
                   expected_rate=a.expect_rate, require_pcl3=a.require_pcl3, require_perf=a.require_perf,
                   thresholds=dict(actor_fps=a.min_actor_fps, environment_fps=a.min_env_fps,
                                   cloud_fps=a.min_cloud_fps, progress_gap_ms=a.max_progress_gap_ms),
-                  track_change_windows=0)
+                  track_change_windows=0, screen_off_windows=0, require_stream=a.require_stream)
     periods = list(PERIOD) if a.period == "both" else [a.period]
     matrix = [(w,p) for p in periods for w in (a.weather or WEATHER)]
     report["requested_cases"] = len(matrix)
@@ -189,7 +200,9 @@ def main():
                         f=case["findings"]
                         # Allow normal automatic track transitions, but never
                         # certify a window spanning two playback sessions.
-                        for attempt in range(a.track_retries+1):
+                        track_retries, screen_retries = a.track_retries, a.screen_retries
+                        valid_screen=True
+                        while True:
                             end=time.monotonic()+a.settle_timeout
                             while True:
                                 start=link.snapshot()
@@ -197,27 +210,42 @@ def main():
                                 if matches(start,weather,period,a.require_pcl3) and audio_ready(start,a.expect_rate,a.seconds):
                                     break
                                 if time.monotonic()>=end:
-                                    raise TimeoutError(f"{period}/{weather}: effect or stable audio not ready; close panels, use long FLAC")
+                                    raise TimeoutError(f"{period}/{weather}: effect or stable audio not ready; wake screen, close panels, use long FLAC")
                                 time.sleep(.5)
                             if first is None:
                                 first=start
-                            time.sleep(a.seconds)
+                            deadline=time.monotonic()+a.seconds
+                            time.sleep(a.seconds/2)
+                            mid=link.snapshot()
+                            time.sleep(max(0,deadline-time.monotonic()))
                             last=link.snapshot()
+                            case["mid"]=mid
                             case["end"]=last
-                            if a.expect_rate and start["MEDIA"]["session"]!=last["MEDIA"]["session"]:
+                            valid_screen=not screen_off(start,mid,last)
+                            if not valid_screen:
+                                report["screen_off_windows"]+=1
+                                case.setdefault("discarded_windows",[]).append(dict(start=start,mid=mid,end=last,reason="screen off"))
+                                if screen_retries:
+                                    screen_retries-=1
+                                    print("Screen off; wake display; retrying this weather only",flush=True)
+                                    continue
+                                f.append("no bright-screen window after retries")
+                                break
+                            if a.expect_rate and len({s["MEDIA"]["session"] for s in (start,mid,last)})!=1:
                                 report["track_change_windows"]+=1
                                 case.setdefault("discarded_windows",[]).append(dict(start=start,end=last,reason="track changed"))
-                                if attempt<a.track_retries:
+                                if track_retries:
+                                    track_retries-=1
                                     print("Track changed; retrying this weather only",flush=True)
                                     continue
                                 f.append("no stable track window after retries")
                             break
-                        if not matches(last,weather,period,a.require_pcl3):
+                        if valid_screen and not all(matches(s,weather,period,a.require_pcl3) for s in (mid,last)):
                             f.append("effect no longer applied")
                         elapsed=(last["header"]["uptime_us"]-start["header"]["uptime_us"])/1e6
-                        if elapsed<=0 or any(s["THEME"]["switches"]!=first["THEME"]["switches"] for s in (start,last)):
+                        if elapsed<=0 or any(s["THEME"]["switches"]!=first["THEME"]["switches"] for s in (start,mid,last)):
                             f.append("uptime reset or theme switched")
-                        else:
+                        elif valid_screen:
                             render_findings(case,start,last,elapsed,a)
                         f.extend(audio_findings(start,last,a.expect_rate,a.max_progress_gap_ms))
                         case["result"] = "PASS" if not f else "REVIEW"

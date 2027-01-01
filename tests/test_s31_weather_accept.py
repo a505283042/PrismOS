@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
-from s31_weather_accept import matches, audio_findings, audio_ready, render_findings
+from s31_weather_accept import matches, audio_findings, audio_ready, render_findings, screen_off
 import argparse
 import copy
 from test_s31_fairy_baseline import records
@@ -21,6 +21,11 @@ class WeatherAccept(unittest.TestCase):
         sample = [s for l in lines if (s := parser.feed(l)) is not None][0]
         self.assertTrue(matches(sample, "rain", "night", True))
         self.assertFalse(matches(sample, "rain", "day"))
+        off=copy.deepcopy(sample)
+        off["THEME"]["off"]=1
+        self.assertTrue(screen_off(sample,off,sample))
+        self.assertFalse(screen_off(sample,sample))
+        self.assertFalse(matches(off,"rain","night",True))
         sample["ENV"]["applied_weather"] = 1
         self.assertFalse(matches(sample, "rain", "night"))
         sample["ENV"]["applied_weather"] = 4
@@ -58,6 +63,10 @@ class WeatherAccept(unittest.TestCase):
         case=dict(findings=[])
         render_findings(case,a,b,5,args)
         self.assertEqual(case["findings"],[])
+        args.require_stream=True
+        render_findings(case,a,b,5,args)
+        self.assertIn("stream cache unavailable or diagnostics missing",case["findings"])
+        args.require_stream=False
         b["ENV"]["cloud_updates"]=1
         render_findings(case,a,b,5,args)
         self.assertIn("cloud update FPS below target",case["findings"])

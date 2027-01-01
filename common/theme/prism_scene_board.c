@@ -97,8 +97,13 @@ static bool surface_stage(prism_board_scene_t *s,unsigned k,uint8_t *candidate,
     unsigned front=s->shown[k],back=front^1u;
     prism_board_surface_t *a=&s->surfaces[k][front], *b=&s->surfaces[k][back];
     if(surface_match(a,path,frame,total,x,y,w,h)) {*candidate=(uint8_t)front;return true;}
-    if(surface_match(b,path,frame,total,x,y,w,h))s->prefetch_hits++;
-    else if(!surface_load(s,b,path,total,frame,frames,x,y,w,h,k!=0))return false;
+    if(surface_match(b,path,frame,total,x,y,w,h)){
+        s->prefetch_hits++;
+        if(k&&(s->prefetch_ready&(1u<<k)))s->prefetch_slot_hits[k-1]++;
+    }else if(!surface_load(s,b,path,total,frame,frames,x,y,w,h,k!=0)){
+        s->prefetch_ready&=~(1u<<k);return false;
+    }
+    s->prefetch_ready&=~(1u<<k);
     *candidate=(uint8_t)back;return true;
 }
 static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_weather_t weather,
@@ -129,21 +134,26 @@ static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_wea
     memcpy(s->shown,next,sizeof(next));s->period=plan.period;s->mask=plan.sprite_mask;
     s->sky=sky;s->valid=true;return change?1:0;
 }
-void prism_board_scene_prefetch(prism_board_scene_t *s)
+int prism_board_scene_prefetch_one(prism_board_scene_t *s,unsigned preferred)
 {
-    if(!s || !s->layered || !s->valid)return;
+    if(!s || !s->layered || !s->valid)return 0;
     for(unsigned i=0;i<2;i++) {
-        unsigned k=1u+((s->prefetch_turn+i)&1u);
+        unsigned k=1u+((preferred+i)&1u);
         prism_board_surface_t *a=&s->surfaces[k][s->shown[k]],*b=&s->surfaces[k][s->shown[k]^1u];
         if(!a->valid || a->frames<2 || (s->prefetch_attempted&(1u<<k)))continue;
         uint32_t next=(a->frame+1)%a->frames;
         if(surface_match(b,a->path,next,a->total,a->x,a->y,a->w,a->h))continue;
         s->prefetch_attempted|=1u<<k;s->prefetch_turn=k&1u;
-        if(surface_load(s,b,a->path,a->total,next,a->frames,a->x,a->y,a->w,a->h,true))
-            s->prefetch_reads++;
-        return; /* at most one frame per worker opportunity */
+        s->prefetch_ready&=~(1u<<k);s->prefetch_slot_attempts[k-1]++;
+        if(surface_load(s,b,a->path,a->total,next,a->frames,a->x,a->y,a->w,a->h,true)){
+            s->prefetch_reads++;s->prefetch_slot_reads[k-1]++;s->prefetch_ready|=1u<<k;return 1;
+        }
+        return -1; /* never publish incomplete staging bank */
     }
+    return 0;
 }
+void prism_board_scene_prefetch(prism_board_scene_t *s)
+{ if(s)(void)prism_board_scene_prefetch_one(s,s->prefetch_turn); }
 int prism_board_scene_render(prism_board_scene_t *s,unsigned bank,unsigned minute,
                              prism_scene_weather_t weather,bool playing,const uint32_t choices[2],
                              uint32_t elapsed)
