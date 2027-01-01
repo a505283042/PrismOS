@@ -1225,6 +1225,19 @@ static void environment_draw_particle(lv_layer_t *layer,const prism_env_particle
             if(a.x1<=a.x2 && a.y1<=a.y2){d.bg_opa=(lv_opa_t)(p->opacity/2);lv_draw_rect(layer,&d,&a);}
         }
  }
+/* LVGL versions expose area intersection under different names. Keep the
+ * inclusive clipping math local, including when out aliases either input. */
+static bool scene_area_intersect(lv_area_t *out,const lv_area_t *a,const lv_area_t *b)
+{
+    const lv_area_t r={
+        .x1=a->x1>b->x1?a->x1:b->x1,
+        .y1=a->y1>b->y1?a->y1:b->y1,
+        .x2=a->x2<b->x2?a->x2:b->x2,
+        .y2=a->y2<b->y2?a->y2:b->y2
+    };
+    *out=r;
+    return r.x1<=r.x2&&r.y1<=r.y2;
+}
 static void environment_draw(lv_event_t *e)
 {
     lv_layer_t *layer=lv_event_get_layer(e);
@@ -1259,7 +1272,7 @@ static void environment_draw(lv_event_t *e)
         for(unsigned j=0;j<job->cloud_mask.count[night];j++){
             const prism_scene_rect_t *r=&job->cloud_mask.rect[night][j];
             lv_area_t allowed={r->x,r->y,r->x+r->width-1,r->y+r->height-1},clip;
-            if(lv_area_intersect(&clip,&saved,&allowed)&&lv_area_intersect(&clip,&clip,&a)){
+            if(scene_area_intersect(&clip,&saved,&allowed)&&scene_area_intersect(&clip,&clip,&a)){
                 layer->_clip_area=clip;environment_draw_particle(layer,p);
             }
         }
