@@ -6,10 +6,14 @@ from pathlib import Path
 import random
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from prism_motion import pose as reference_pose
+
 VALID = json.loads((ROOT / "tests/fixtures/theme_scene/manifest.json").read_text())
 BG = 460 * 460 * 2
 LIMIT = 3 * 1024 * 1024
@@ -18,7 +22,7 @@ SCRATCH = 16 * 1024
 
 class Key(C.Structure):
     _fields_ = [("ms", C.c_uint32), ("x", C.c_int16), ("y", C.c_int16),
-                ("scale", C.c_uint16), ("opacity", C.c_uint8)]
+                ("scale", C.c_uint16), ("opacity", C.c_uint8), ("easing", C.c_uint8)]
 
 class Pose(C.Structure):
     _fields_ = [("x", C.c_int32), ("y", C.c_int32), ("width", C.c_uint32),
@@ -27,7 +31,7 @@ class Pose(C.Structure):
 class Sprite(C.Structure):
     _fields_ = [("path", C.c_char * 64)] + [(n, C.c_uint32) for n in
         ("x", "y", "width", "height", "frames", "fps", "bytes")] + [("when", C.c_int)] + [(n, C.c_uint32) for n in
-        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)] + [(n, C.c_uint32) for n in ("lit","occluder","slot","variant")] + [("anchor_x", C.c_uint16), ("anchor_y", C.c_uint16), ("key_count", C.c_uint32), ("keys", Key * 8)]
+        ("periods", "weather", "travel", "cycle_ms")] + [("role", C.c_int), ("motion", C.c_int)] + [(n, C.c_uint32) for n in ("lit","occluder","slot","variant")] + [("anchor_x", C.c_uint16), ("anchor_y", C.c_uint16), ("key_count", C.c_uint32), ("keys", Key * 8), ("loop", C.c_int)]
 
 
 class Rect(C.Structure):
@@ -193,6 +197,47 @@ class SceneTest(unittest.TestCase):
         m=self.parsed(self.layered([path]))
         self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),1000,C.byref(p)))
         self.assertEqual((p.x,p.y),(76,204))
+
+    def test_motion_easing_and_loop(self):
+        for easing, expected in [(0, 50), (1, 25), (2, 75), (3, 50), (4, 0)]:
+            path = self.layer("bird", width=20, height=20, motion="path",
+                              anchor=[0,0], loop="once",
+                              track=[[0,0,0,1000,0,easing],[1000,100,100,2000,200]])
+            m=self.parsed(self.layered([path]))
+            p=Pose()
+            self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),500,C.byref(p)))
+            self.assertEqual((p.x,p.y,p.width,p.opacity),(expected,expected,20+expected//5,expected*2))
+            for ms in (1000,1001,4294967295):
+                self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),ms,C.byref(p)))
+                self.assertEqual((p.x,p.y,p.width,p.opacity),(100,100,40,200))
+        path["track"]=[[0,0,0,1000,255,0],[1000,100,0,1000,255]]
+        for loop, points in [("repeat",[(1000,0),(1250,25),(2000,0)]),
+                             ("pingpong",[(1000,100),(1250,75),(2000,0),(2250,25)])]:
+            path["loop"]=loop
+            m=self.parsed(self.layered([path]))
+            for ms,x in points:
+                self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),ms,C.byref(p)))
+                self.assertEqual(p.x,x)
+        for bad in (dict(path,loop="bad"),dict(path,motion="still"),
+                    dict(path,track=[[0,0,0,1000,255,5],[1000,100,0,1000,255]]),
+                    dict(path,track=[[0,0,0,1000,255],[1000,100,0,1000,255,1]])):
+            self.reject(encode(self.layered([bad])))
+
+    def test_motion_reference_parity(self):
+        rng=random.Random(19)
+        for loop in ("repeat", "once", "pingpong"):
+            for easing in range(5):
+                path=self.layer("bird",width=31,height=47,motion="path",
+                    anchor=[333,1000],loop=loop,
+                    track=[[0,-20,500,1100,40,easing],
+                           [827,450,-100,300,245,4],
+                           [2031,15,200,2000,0]])
+                m=self.parsed(self.layered([path]))
+                p=Pose()
+                for ms in [0,1,826,827,828,2030,2031,2032,4062,4294967295] + [
+                        rng.randrange(0,10000) for _ in range(100)]:
+                    self.assertTrue(self.layer_pose(C.byref(m.sprites[0]),ms,C.byref(p)))
+                    self.assertEqual((p.x,p.y,p.width,p.height,p.opacity),reference_pose(path,ms))
 
     def test_path_contract_rejects_unbounded_or_incompatible_keys(self):
         path = self.layer("bird", width=64,height=64, motion="path",

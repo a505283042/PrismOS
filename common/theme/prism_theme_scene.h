@@ -56,12 +56,20 @@ typedef enum {
     PRISM_MOTION_STILL, PRISM_MOTION_SWAY_X, PRISM_MOTION_SWAY_Y, PRISM_MOTION_PATH
 } prism_scene_motion_t;
 
-/* Track key: time in ms, signed screen anchor, scale in permille, opacity 0..255. */
+typedef enum {
+    PRISM_EASE_LINEAR, PRISM_EASE_IN, PRISM_EASE_OUT, PRISM_EASE_IN_OUT, PRISM_EASE_STEP
+} prism_scene_easing_t;
+typedef enum {
+    PRISM_LOOP_REPEAT, PRISM_LOOP_ONCE, PRISM_LOOP_PINGPONG
+} prism_scene_loop_t;
+
+/* Track key: time in ms, signed screen anchor, scale in permille, opacity 0..255.
+ * Easing describes the outgoing segment; the last key must be linear. */
 typedef struct {
     uint32_t ms;
     int16_t x, y;
     uint16_t scale;
-    uint8_t opacity;
+    uint8_t opacity, easing;
 } prism_scene_key_t;
 typedef struct {
     int32_t x, y;
@@ -82,6 +90,7 @@ typedef struct {
     uint16_t anchor_x, anchor_y;
     uint32_t key_count;
     prism_scene_key_t keys[PRISM_SCENE_MAX_KEYS];
+    prism_scene_loop_t loop;
 } prism_scene_sprite_t;
 
 typedef struct { uint32_t x, y, width, height; } prism_scene_rect_t;

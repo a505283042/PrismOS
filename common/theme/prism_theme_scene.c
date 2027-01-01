@@ -75,14 +75,19 @@ static bool track(reader_t *r, prism_scene_sprite_t *s)
             !signed_coord(r, &k->x) || !take(r, ',') ||
             !signed_coord(r, &k->y) || !take(r, ',') ||
             !number(r, &scale) || !take(r, ',') || !number(r, &opacity) ||
-            !take(r, ']') || scale < 100u || scale > 2000u || opacity > 255u ||
+            scale < 100u || scale > 2000u || opacity > 255u ||
             k->ms > 600000u || (s->key_count ?
                 k->ms <= s->keys[s->key_count-1u].ms : k->ms != 0u))
             return false;
         k->scale = (uint16_t)scale;
         k->opacity = (uint8_t)opacity;
+        uint32_t easing = PRISM_EASE_LINEAR;
+        if (take(r, ',') && (!number(r, &easing) || easing > PRISM_EASE_STEP)) return false;
+        if (!take(r, ']')) return false;
+        k->easing = (uint8_t)easing;
         ++s->key_count;
-        if (take(r, ']')) return s->key_count >= 2u && k->ms >= 200u;
+        if (take(r, ']')) return s->key_count >= 2u && k->ms >= 200u &&
+                                  k->easing == PRISM_EASE_LINEAR;
     } while (take(r, ','));
     return false;
 }
@@ -194,7 +199,7 @@ static bool sprite(reader_t *r, prism_scene_sprite_t *s)
 {
     enum { PATH=1, X=2, Y=4, W=8, H=16, FRAMES=32, FPS=64, WHEN=128,
            PERIODS=256, WEATHER=512, ROLE=1024, MOTION=2048, TRAVEL=4096, CYCLE=8192,
-           LIT=16384, OCCLUDER=32768, SLOT=65536, VARIANT=131072, TRACK=262144, ANCHOR=524288 };
+           LIT=16384, OCCLUDER=32768, SLOT=65536, VARIANT=131072, TRACK=262144, ANCHOR=524288, LOOP=1048576 };
     static const char *const roles[] = {"celestial","cloud","landscape","tree","ground",
                                         "character","foreground","weather","effect"};
     static const char *const motions[] = {"still", "sway-x", "sway-y", "path"};
@@ -206,6 +211,13 @@ static bool sprite(reader_t *r, prism_scene_sprite_t *s)
         if (!string(r, key, sizeof(key)) || !take(r, ':')) return false;
         if (!strcmp(key, "track")) {
             if (!mark(&seen, TRACK) || !track(r, s)) return false;
+        } else if (!strcmp(key, "loop")) {
+            char value[16];
+            if (!mark(&seen, LOOP) || !string(r, value, sizeof(value))) return false;
+            if (!strcmp(value, "repeat")) s->loop = PRISM_LOOP_REPEAT;
+            else if (!strcmp(value, "once")) s->loop = PRISM_LOOP_ONCE;
+            else if (!strcmp(value, "pingpong")) s->loop = PRISM_LOOP_PINGPONG;
+            else return false;
         } else if (!strcmp(key, "anchor")) {
             if (!mark(&seen, ANCHOR) || !anchor(r, s)) return false;
         } else if (!strcmp(key, "path")) {
@@ -268,7 +280,7 @@ static bool sprite(reader_t *r, prism_scene_sprite_t *s)
                         if (scaled_extent(s->width, s->keys[i].scale) > PRISM_SCENE_PATH_MAX_EXTENT ||
                             scaled_extent(s->height, s->keys[i].scale) > PRISM_SCENE_PATH_MAX_EXTENT)
                             return false;
-                } else if (seen & (TRACK | ANCHOR)) return false;
+                } else if (seen & (TRACK | ANCHOR | LOOP)) return false;
                 else if (s->motion == PRISM_MOTION_STILL) {
                     if (s->travel || s->cycle_ms) return false;
                 } else {
@@ -864,12 +876,40 @@ bool prism_scene_layer_pose(const prism_scene_sprite_t *s, uint32_t elapsed_ms,
     /* All keys have already been validated by the manifest parser. */
     if (s->key_count < 2u || s->key_count > PRISM_SCENE_MAX_KEYS ||
         !s->keys[s->key_count-1u].ms) return false;
-    uint32_t t = elapsed_ms % s->keys[s->key_count-1u].ms;
+    uint32_t end = s->keys[s->key_count-1u].ms, t;
+    switch (s->loop) {
+    case PRISM_LOOP_REPEAT: t = elapsed_ms % end; break;
+    case PRISM_LOOP_ONCE: t = elapsed_ms < end ? elapsed_ms : end; break;
+    case PRISM_LOOP_PINGPONG:
+        /* Divide rather than multiply the duration to avoid overflow. */
+        t = elapsed_ms % end;
+        if ((elapsed_ms / end) & 1u) t = end - t;
+        break;
+    default: return false;
+    }
     unsigned i = 1;
     while (i < s->key_count-1u && t >= s->keys[i].ms) ++i;
     const prism_scene_key_t *a = &s->keys[i-1u], *b = &s->keys[i];
     if (b->ms <= a->ms || t < a->ms) return false;
     uint32_t dt = t - a->ms, duration = b->ms - a->ms;
+    /* Preserve legacy linear interpolation exactly. Other curves use Q16
+     * without floating point or heap, evaluated only once per layer pose. */
+    if (a->easing != PRISM_EASE_LINEAR) {
+        if (a->easing > PRISM_EASE_STEP) return false;
+        uint32_t q = (uint32_t)((uint64_t)dt * 65536u / duration);
+        uint32_t inv = 65536u - q;
+        switch (a->easing) {
+        case PRISM_EASE_IN: q = (uint32_t)((uint64_t)q*q / 65536u); break;
+        case PRISM_EASE_OUT: q = 65536u - (uint32_t)((uint64_t)inv*inv / 65536u); break;
+        case PRISM_EASE_IN_OUT:
+            q = q <= 32768u ? (uint32_t)(2ull*q*q / 65536u) :
+                65536u - (uint32_t)(2ull*inv*inv / 65536u);
+            break;
+        case PRISM_EASE_STEP: q = dt == duration ? 65536u : 0u; break;
+        default: return false;
+        }
+        dt = q; duration = 65536u;
+    }
     uint32_t scale = (uint32_t)interpolate(a->scale, b->scale, dt, duration);
     uint32_t w = scaled_extent(s->width, scale), h = scaled_extent(s->height, scale);
     int32_t x = interpolate(a->x, b->x, dt, duration) - (int32_t)((w*s->anchor_x+500u)/1000u);

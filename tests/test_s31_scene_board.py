@@ -93,7 +93,26 @@ int main(int argc,char **argv) {
     assert(prism_board_scene_render(&s,1,600,PRISM_WEATHER_UNKNOWN,false,choices,0)==-1);
     assert(pixel(s.canvas[0],0,0)==0x192b);
     prism_board_scene_drop(&s); assert(live==0);
-    cancel_at=0; assert(prism_board_scene_init(&s,&m,&io));
+    /* Motion changes geometry without reopening the same cached frame. */
+    cancel_at=0;
+    prism_scene_sprite_t original=m.sprites[2], *pet=&m.sprites[2];
+    pet->motion=PRISM_MOTION_PATH; pet->anchor_x=pet->anchor_y=0;
+    pet->key_count=2; pet->loop=PRISM_LOOP_ONCE;
+    pet->keys[0]=(prism_scene_key_t){0,375,294,1000,255,PRISM_EASE_IN};
+    pet->keys[1]=(prism_scene_key_t){1000,175,294,1000,255,PRISM_EASE_LINEAR};
+    assert(prism_board_scene_init(&s,&m,&io));
+    assert(prism_board_scene_render(&s,0,600,PRISM_WEATHER_UNKNOWN,false,choices,0)==1);
+    assert(pixel(s.canvas[0],420,300)==0x07e0 && pixel(s.canvas[0],370,300)==0x8df2);
+    old_reads=reads;
+    assert(prism_board_scene_render(&s,1,600,PRISM_WEATHER_UNKNOWN,false,choices,250)==1);
+    assert(reads==old_reads && pixel(s.canvas[1],420,300)==0x8df2 &&
+           pixel(s.canvas[1],370,300)==0x07e0);
+    assert(prism_board_scene_render(&s,0,600,PRISM_WEATHER_UNKNOWN,false,choices,1000)==1);
+    assert(pixel(s.canvas[0],180,300)==0x07e0);
+    assert(prism_board_scene_render(&s,1,600,PRISM_WEATHER_UNKNOWN,false,choices,1250)==0);
+    assert(reads==old_reads);
+    prism_board_scene_drop(&s); assert(live==0); m.sprites[2]=original;
+    assert(prism_board_scene_init(&s,&m,&io));
     fail_at=count+1;
     assert(prism_board_scene_render(&s,0,600,PRISM_WEATHER_UNKNOWN,false,choices,0)==-1);
     prism_board_scene_drop(&s); assert(live==0);

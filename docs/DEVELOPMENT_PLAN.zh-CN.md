@@ -1487,3 +1487,10 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 - 可选 PAD/1 侧车，全部动作流式访问；PAL/1 基础三状态兼容；日间待机权重、间隔、冷却、单次伙伴响应；音频 QoS 复用现有 worker，Pixel 3MiB 硬上限不变。
 - Studio V4.2 全动作配置与独立资源导出。原始素材保留本地，不入 Git。
 - 本地主机 C 合约/调度/渲染、旧 PAL 和全规模合成编包通过；完整 native CI、真实 Windows GUI、S31 物理音频待验收。参见 docs/FAIRY_ACTION_LIBRARY.zh-CN.md。
+
+
+### P1.4.2d.19a–c — Prism Motion Engine 第一阶段
+
+- 扩展 schema 2 关键帧缓动与 repeat/once/pingpong 播放方式；保留动态 PAL 稳定路径、10 FPS、PZC1、天气及音频 QoS。现有合成后端支持位置、缩放和透明度；旋转与动态 PAL 接入待后续。
+- 本地 C/Python 位姿一致性、实际像素与缓存读盘、Fairy/PZC1/环境主机回归通过；完整 Windows/S31 真机验收待执行。
+- 详见 [Motion Engine](MOTION_ENGINE.zh-CN.md)。
