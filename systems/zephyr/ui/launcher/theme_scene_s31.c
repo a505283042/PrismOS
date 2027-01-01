@@ -92,7 +92,10 @@ static unsigned cloud_zoom=256;
 static bool env_art_initialized;
 static lv_obj_t *overlay_image[2];
 static prism_anim_governor_t governor;
-static unsigned stagger, background_mode, shown_period, target_fps;
+static unsigned stagger, shown_period, target_fps;
+/* Test overrides are RAM only; zero is real weather + automatic period. */
+static atomic_uint scene_test_override;
+static unsigned env_applied_weather,env_applied_night;
 static atomic_uint system_weather;
 static unsigned shown_weather;
 static lv_obj_t *environment_layer,*cloud_layer;
@@ -511,13 +514,23 @@ static bool load_manifest(scene_job_t *j)
     return j->dynamic?prism_board_scene_init_layered(&j->renderer,&j->manifest,&io):
         prism_board_scene_init(&j->renderer,&j->manifest,&io);
 }
+/* Use the actual manifest's night mask, not a hard-coded night start. */
+static void apply_test_period(scene_job_t *j)
+{
+    if(!j->background_choice || !j->manifest.period_count)return;
+    bool night=j->background_choice==2u;
+    for(unsigned i=0;i<j->manifest.period_count;i++){
+        if(((j->manifest.night_mask&(1u<<i))!=0)==night){
+            j->minute=j->manifest.period_start[i];return;
+        }
+    }
+}
 static void worker_main(void *context)
 {
     scene_job_t *j=context;
     bool loaded=load_manifest(j);
     if (!loaded) { atomic_store(&phase,JOB_FAILED); return; }
-    if(j->background_choice && j->manifest.period_count==2)
-        j->minute=j->manifest.period_start[j->background_choice-1u];
+    apply_test_period(j);
     while(!atomic_load(&stop)) {
         if (atomic_load(&phase)!=JOB_REQUEST) {
             if (atomic_load(&phase)==JOB_IDLE && j->dynamic && atomic_load(&allow_prefetch) &&
@@ -577,9 +590,10 @@ static void sample(scene_job_t *j,unsigned bank,uint32_t elapsed)
     if(host_playing>=0) j->playing=host_playing!=0;
     if(host_weather>=0){j->weather=(prism_scene_weather_t)host_weather;}
 #endif
-    j->background_choice=background_mode;
-    if(j->background_choice && j->manifest.period_count==2)
-        j->minute=j->manifest.period_start[j->background_choice-1u];
+    unsigned test=atomic_load(&scene_test_override);
+    if(test&255u)j->weather=(prism_scene_weather_t)((test&255u)-1u);
+    j->background_choice=test>>8;
+    apply_test_period(j);
     j->bank=bank; j->elapsed=elapsed;
 }
 static int prepare(void)
@@ -907,13 +921,15 @@ static void update_actor_panel(void)
         aster_ui_font_warm(16,text);
         lv_label_set_text(actor_labels[slot],text);
     }
+    unsigned test=atomic_load(&scene_test_override);
+    unsigned background_mode=test>>8;
     const char *message=selection_failed?"资源加载失败，已保留原搭档":
         selection_active?"正在加载，音频优先":
         queued_slot>=0?"等待资源调度":background_mode==1?"白天 · 选择搭档":
         background_mode==2?"夜晚 · 选择搭档":"自动昼夜 · 选择搭档";
     char status[100];
     if(job && job->environment.count && !selection_failed && !selection_active && queued_slot<0)
-        snprintf(status,sizeof(status),"%s · %s",message,weather_label(shown_weather));
+        snprintf(status,sizeof(status),"%s · %s%s",message,(test&255u)?"测试":"",weather_label((test&255u)?(test&255u)-1u:shown_weather));
     else snprintf(status,sizeof(status),"%s",message);
     aster_ui_font_warm(16,status);
     lv_label_set_text(actor_message,status);
@@ -937,7 +953,16 @@ static void on_actor_step(lv_event_t *e)
 static void on_background(lv_event_t *e)
 {
     if(!ready || !job || !job->dynamic)return;
-    background_mode=(unsigned)(uintptr_t)lv_event_get_user_data(e);
+    unsigned mode=(unsigned)(uintptr_t)lv_event_get_user_data(e);
+    unsigned old=atomic_load(&scene_test_override);
+    while(!atomic_compare_exchange_weak(&scene_test_override,&old,(old&255u)|(mode<<8))){}
+    update_actor_panel();
+}
+static void on_weather_test(lv_event_t *e)
+{
+    unsigned code=(unsigned)(uintptr_t)lv_event_get_user_data(e);
+    unsigned old=atomic_load(&scene_test_override);
+    while(!atomic_compare_exchange_weak(&scene_test_override,&old,(old&~255u)|code)){}
     update_actor_panel();
 }
 static void on_actor_panel(lv_event_t *e)
@@ -950,7 +975,7 @@ static void on_actor_panel(lv_event_t *e)
         actor_panel=lv_obj_create(root);
         if (!actor_panel) return;
         lv_obj_remove_style_all(actor_panel);
-        lv_obj_set_pos(actor_panel,20,125); lv_obj_set_size(actor_panel,420,265);
+        lv_obj_set_pos(actor_panel,20,25); lv_obj_set_size(actor_panel,420,405);
         lv_obj_clear_flag(actor_panel,LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(actor_panel,lv_color_hex(layout.bg),0);
         lv_obj_set_style_bg_opa(actor_panel,LV_OPA_COVER,0);
@@ -969,7 +994,13 @@ static void on_actor_panel(lv_event_t *e)
         if(job->dynamic && (!button(actor_panel,"自动",10,163,126,40,on_background,(void *)(uintptr_t)0) ||
             !button(actor_panel,"白天",147,163,126,40,on_background,(void *)(uintptr_t)1) ||
             !button(actor_panel,"夜晚",284,163,126,40,on_background,(void *)(uintptr_t)2)))goto fail;
-        if (!button(actor_panel,"关闭",150,213,120,40,on_actor_close,NULL)) goto fail;
+        if(job->dynamic){
+            const char *names[]={"真实天气","晴朗","多云","阴天","下雨","下雪","雾"};
+            const unsigned codes[]={0,2,3,4,5,6,7};
+            for(unsigned i=0;i<7;i++)
+                if(!button(actor_panel,names[i],10+(int)(i%4)*102,218+(int)(i/4)*48,96,40,on_weather_test,(void *)(uintptr_t)codes[i]))goto fail;
+        }
+        if (!button(actor_panel,"关闭",150,329,120,40,on_actor_close,NULL)) goto fail;
     }
     if (catalog) lv_obj_add_flag(catalog,LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(actor_panel,LV_OBJ_FLAG_HIDDEN);
@@ -1038,7 +1069,7 @@ static void device_widgets_update(uint32_t now)
             snprintf(value,sizeof(value),"%s %d°C",weather_label(weather),host_temperature);
         else
 #endif
-            snprintf(value,sizeof(value),"天气 %s",weather_label(weather));
+            snprintf(value,sizeof(value),"%s %s",(atomic_load(&scene_test_override)&255u)?"测试":"天气",weather_label(weather));
         label_change(widget_objects[PRISM_WIDGET_WEATHER],value,widget(PRISM_WIDGET_WEATHER)->font);
     }
     if(widget_objects[PRISM_WIDGET_BATTERY]){
@@ -1392,6 +1423,7 @@ static void environment_tick(uint32_t now,bool covered)
         if(i<n){lv_area_t a=env_area(&env_next[i]);lv_obj_invalidate_area(env_plane(&env_next[i]),&a);}
     }
     memcpy(env_particles,env_next,n*sizeof(*env_particles));env_count=n;env_updates++;
+    env_applied_weather=shown_weather;env_applied_night=(unsigned)night;
 }
 static bool show(void)
 {
@@ -1435,7 +1467,7 @@ static bool show(void)
         environment_layer=env_layer_create(false);
         if(!cloud_layer||!environment_layer)return false;
     }
-    cloud_mask_phase=-1;env_count=env_elapsed=env_updates=env_skips=0;env_last=aster_os_uptime32();
+    cloud_mask_phase=-1;env_count=env_elapsed=env_updates=env_skips=0;env_applied_weather=env_applied_night=255u;env_last=aster_os_uptime32();
     shown_weather=job->weather;
     brand=scene_label("FakePod",24,PRISM_UI_BRAND);
     if(!brand||!widgets_create())return false;
@@ -1496,7 +1528,7 @@ static void hide(aster_ui_hide_reason_t reason)
     for(unsigned i=0;i<2;i++)if(overlay_desc[i].data)lv_image_cache_drop(&overlay_desc[i]);
     memset(overlay_desc,0,sizeof(overlay_desc));memset(overlay_image,0,sizeof(overlay_image));
     root=image=clock_label=date_label=status_label=brand=catalog=notice=environment_layer=cloud_layer=NULL;
-    env_count=0;env_updates=env_skips=0;shown_weather=0;motion_elapsed=0;
+    env_count=0;env_updates=env_skips=0;env_applied_weather=env_applied_night=255u;shown_weather=0;motion_elapsed=0;
     music_reset();
     memset(widget_objects,0,sizeof(widget_objects));device_updated=0;
     actor_panel=actor_message=NULL; memset(actor_labels,0,sizeof(actor_labels));
@@ -1634,6 +1666,13 @@ bool prism_scene_weather_publish(unsigned weather)
     if(weather>PRISM_WEATHER_FOG)return false;
     atomic_store(&system_weather,weather);return true;
 }
+/* Console may call on another task. Atomic packed override avoids touching LVGL. */
+bool prism_scene_test_set(int weather,unsigned period)
+{
+    if(weather< -1||weather>PRISM_WEATHER_FOG||period>2u)return false;
+    atomic_store(&scene_test_override,((unsigned)period<<8)|(unsigned)(weather+1));
+    return true;
+}
 void prism_scene_stable_diagnostics(void)
 {
     if(job)printf("FAIRY CODEC pages=%u hits=%u page_read_bytes=%u scratch_limit=%u\n",
@@ -1642,10 +1681,13 @@ void prism_scene_stable_diagnostics(void)
         (unsigned)(ready&&job&&job->motion_valid),(unsigned)motion_elapsed,
         (unsigned)(ready&&job&&job->motion_valid&&job->motion.sprite_kind!=255),
         (int)(ready?motion_values[1].dx:0),(int)(ready?motion_values[1].angle:0));
-    printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u cloud_mask=%u cloud_bytes=%u cloud_slots=%u\n",
+    unsigned test=atomic_load(&scene_test_override);
+    printf("FAIRY ENV weather=%u particles=%u updates=%u skips=%u limit=%u bytes=%u cloud_mask=%u cloud_bytes=%u cloud_slots=%u period=%u night=%u applied_weather=%u applied_night=%u test_weather=%d test_period=%u\n",
         shown_weather,env_count,(unsigned)env_updates,(unsigned)env_skips,PRISM_ENV_MAX,
         (unsigned)(sizeof(env_particles)+sizeof(env_next)),(unsigned)(ready&&job&&job->cloud_pixel_mask?job->cloud_mask_version:1),
-        ready&&job?job->cloud_bytes:0u,ready&&job&&job->cloud_pixel_mask?job->cloud_capacity:0u);
+        ready&&job?job->cloud_bytes:0u,ready&&job&&job->cloud_pixel_mask?job->cloud_capacity:0u,
+        ready?shown_period:0u,(unsigned)(ready&&job&&(job->manifest.night_mask&(1u<<shown_period))!=0),
+        env_applied_weather,env_applied_night,(int)(test&255u)-1,test>>8);
     printf("FAIRY SCENE ready=%u worker=%u layered=%u live=%u peak=%u frames=%u "
            "prefetch=%u cache_hits=%u pressure=%u hold_ms=%llu target_fps=%u person_frames=%u pet_frames=%u\n",
            (unsigned)ready,(unsigned)(job!=NULL),(unsigned)stable_layered,

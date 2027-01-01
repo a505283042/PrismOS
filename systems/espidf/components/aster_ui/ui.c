@@ -218,6 +218,20 @@ int aster_idf_ui_command(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[2], "memory"))
         return prism_memory_profiler_command(argc - 3, argv + 3);
 #endif
+#ifdef CONFIG_PRISM_S31_SCENE_BACKEND
+    if (argc == 6 && !strcmp(argv[2],"fairy") && !strcmp(argv[3],"test")) {
+        static const char *const weather[]={"auto","unknown","clear","cloudy","overcast","rain","snow","fog"};
+        static const char *const period[]={"auto","day","night"};
+        unsigned w=0,p=0;
+        while(w<sizeof(weather)/sizeof(weather[0])&&strcmp(argv[4],weather[w]))w++;
+        while(p<sizeof(period)/sizeof(period[0])&&strcmp(argv[5],period[p]))p++;
+        extern bool prism_scene_test_set(int weather,unsigned period);
+        if(w==sizeof(weather)/sizeof(weather[0])||p==sizeof(period)/sizeof(period[0])||
+           !prism_scene_test_set((int)w-1,p))return ASTER_EINVAL;
+        printf("FAIRY TEST weather=%d period=%u\n",(int)w-1,p);
+        return 0;
+    }
+#endif
 #if defined(PRISM_S31_BASELINE)
     if (argc == 4 && !strcmp(argv[2], "fairy") && !strcmp(argv[3], "stats")) {
         bool empty = false;

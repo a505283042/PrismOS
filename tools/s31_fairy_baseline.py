@@ -18,6 +18,8 @@ KEYS = {
     "MEDIA": "result state rate endpoint error frame decoder_bytes decoder_peak",
     "PREFETCH": "valid active buffered capacity eof waits wait_max_ms error",
 }
+ENV_KEYS = "weather particles updates skips limit bytes"
+CODEC_KEYS = "pages hits page_read_bytes scratch_limit"
 SCENE_KEYS = "ready worker layered live peak frames prefetch cache_hits pressure hold_ms"
 ADAPT_KEYS = "enabled active mode fps0 fps1 changes defers protect_ms hold_ms"
 QOS_KEYS = "active mode percent transitions protect warning critical load_waits anim_waits anim_defers timeouts"
@@ -77,10 +79,10 @@ class Parser:
                     raise ValueError("Incomplete snapshot")
                 return cur
             kind = line.split()[1]
-            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS", "ADAPT", "SCENE"):
+            if kind not in KEYS and kind not in ("I2S", "PCM", "QOS", "ADAPT", "SCENE", "ENV", "CODEC"):
                 return None
             record = fields(line)
-            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else ADAPT_KEYS if kind == "ADAPT" else SCENE_KEYS if kind == "SCENE" else KEYS[kind]
+            required = I2S_KEYS if kind == "I2S" else PCM_KEYS if kind == "PCM" else QOS_KEYS if kind == "QOS" else ADAPT_KEYS if kind == "ADAPT" else SCENE_KEYS if kind == "SCENE" else ENV_KEYS if kind == "ENV" else CODEC_KEYS if kind == "CODEC" else KEYS[kind]
             if not set(required.split()).issubset(record):
                 raise ValueError("Missing " + kind + " fields")
             for key in required.split():
@@ -339,7 +341,20 @@ def summarize(samples, invalid, args):
                 findings.append("theme " + k + " increased")
         if delta32(a["BITMAP"]["errors"], b["BITMAP"]["errors"]):
             findings.append("Fairy errors increased")
-        r["actor_present_fps"] = [delta32(a["ACTOR"][str(k)]["presented"], b["ACTOR"][str(k)]["presented"])/elapsed for k in range(2)]
+        sa,sb=a.get("SCENE",{}),b.get("SCENE",{})
+        if (a["THEME"]["active"]==b["THEME"]["active"]=="prism.scene"
+                and a["THEME"]["switches"]==b["THEME"]["switches"]
+                and all(s.get("ready") and s.get("worker") for s in (sa,sb))
+                and all(isinstance(s.get(k),int) for s in (sa,sb) for k in ("person_frames","pet_frames"))
+                and all(sb[k]>=sa[k] for k in ("person_frames","pet_frames"))):
+            r["actor_present_fps"] = [(sb[k]-sa[k])/elapsed for k in ("person_frames","pet_frames")]
+            r["actor_fps_source"]="scene"
+        elif "prism.scene" in (a["THEME"]["active"],b["THEME"]["active"]):
+            r["actor_present_fps"] = [None,None]
+            r["actor_fps_source"]="unavailable"
+        else:
+            r["actor_present_fps"] = [delta32(a["ACTOR"][str(k)]["presented"], b["ACTOR"][str(k)]["presented"])/elapsed for k in range(2)]
+            r["actor_fps_source"]="legacy"
         r["stream_bytes_per_s"] = delta32(a["STREAM"]["read_bytes"], b["STREAM"]["read_bytes"])/elapsed
         if a["header"]["schema"] != b["header"]["schema"]:
             findings.append("snapshot schema changed; interval skipped")
