@@ -1178,6 +1178,33 @@ unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     return n;
 }
 
+void prism_cloud_mask_default(prism_cloud_mask_t *out)
+{
+    /* Conservative skyline and lake clearance for the bundled Fairy meadow.
+     * Custom scenes can provide a full or independently edited sky mask. */
+    static const prism_scene_rect_t safe[]={{0,0,225,60},{30,60,210,35},{35,95,165,30},{38,181,385,45}};
+    memset(out,0,sizeof(*out));
+    for(unsigned n=0;n<2;n++){out->count[n]=sizeof(safe)/sizeof(safe[0]);memcpy(out->rect[n],safe,sizeof(safe));}
+}
+bool prism_cloud_mask_parse(const uint8_t *p,size_t size,prism_cloud_mask_t *out)
+{
+    if(!p||!out||size<8||memcmp(p,"PCL1",4)||p[4]>PRISM_CLOUD_RECTS||p[5]>PRISM_CLOUD_RECTS||
+       p[6]||p[7]||size!=8u+8u*(p[4]+p[5]))return false;
+    prism_cloud_mask_t v={0};size_t at=8;
+    for(unsigned n=0;n<2;n++){
+        v.count[n]=p[4+n];
+        for(unsigned i=0;i<v.count[n];i++,at+=8){
+            prism_scene_rect_t r={env_u16(p+at),env_u16(p+at+2),env_u16(p+at+4),env_u16(p+at+6)};
+            if(!r.width||!r.height||r.x+r.width>460||r.y+r.height>460)return false;
+            for(unsigned j=0;j<i;j++){
+                prism_scene_rect_t q=v.rect[n][j];
+                if(r.x<q.x+q.width&&q.x<r.x+r.width&&r.y<q.y+q.height&&q.y<r.y+r.height)return false;
+            }
+            v.rect[n][i]=r;
+        }
+    }
+    *out=v;return true;
+}
 /* PMO/1 is a separate optional sidecar; never mutates the PAL/PAC/PAD
  * asset identity or allocates a pixel bank. All fields little endian. */
 static uint16_t motion_u16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }

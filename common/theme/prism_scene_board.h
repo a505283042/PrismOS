@@ -28,6 +28,7 @@ typedef struct {
 } prism_action_state_t;
 bool prism_action_parse(const uint8_t *,size_t,unsigned,unsigned,prism_action_catalog_t *);
 bool prism_action_sprite(const prism_action_catalog_t *,unsigned,prism_scene_sprite_t *);
+void prism_action_upgrade_default(prism_action_catalog_t *);
 void prism_action_reset(prism_action_state_t *,uint32_t);
 unsigned prism_action_tick(prism_action_state_t *,const prism_action_catalog_t *,
     uint32_t now,bool idle,bool permitted,bool peer,bool *signal);

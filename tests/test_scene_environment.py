@@ -61,6 +61,20 @@ int main(void){
         assert(prism_environment_frame(&e,n,(prism_scene_weather_t)w,400,c)==count);
         assert(!memcmp(a,c,count*sizeof(*a)));
     }
+    prism_cloud_mask_t mask;prism_cloud_mask_default(&mask);
+    assert(mask.count[0]==4&&mask.count[1]==4);
+    uint8_t pcl[24]={'P','C','L','1',2,0,0,0};
+    put(pcl+8,0);put(pcl+10,0);put(pcl+12,100);put(pcl+14,100);
+    put(pcl+16,100);put(pcl+18,0);put(pcl+20,100);put(pcl+22,100);
+    assert(prism_cloud_mask_parse(pcl,sizeof(pcl),&mask)&&mask.count[0]==2&&mask.count[1]==0);
+    put(pcl+16,99);assert(!prism_cloud_mask_parse(pcl,sizeof(pcl),&mask)&&mask.rect[0][1].x==100);
+    put(pcl+16,461);assert(!prism_cloud_mask_parse(pcl,sizeof(pcl),&mask));
+    prism_action_catalog_t c3={.count=2,.interval=20,.chance=60};
+    c3.clips[0]=(prism_action_clip_t){.weight=30,.events=PRISM_EV_IDLE,.cooldown=15};
+    c3.clips[1]=(prism_action_clip_t){.weight=0,.events=PRISM_EV_IDLE,.cooldown=15};
+    prism_action_upgrade_default(&c3);
+    assert(c3.interval==7&&c3.chance==90&&c3.clips[0].cooldown==6&&c3.clips[1].cooldown==15);
+    c3.interval=10;c3.chance=70;prism_action_upgrade_default(&c3);assert(c3.interval==10&&c3.chance==70);
     puts("PASS: automatic fallback and no fabricated weather");
     puts("PASS: PEN bounds, weather/day-night, deterministic motion, weather behavior, QoS");
 }

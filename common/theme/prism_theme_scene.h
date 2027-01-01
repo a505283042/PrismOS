@@ -260,6 +260,12 @@ typedef struct {uint16_t x,y,w,h,opacity,kind;uint32_t color,variant;} prism_env
 bool prism_environment_parse(const uint8_t *,size_t,prism_environment_t *);
 void prism_environment_default(prism_environment_t *);
 unsigned prism_environment_frame(const prism_environment_t *,bool,prism_scene_weather_t,uint32_t,prism_env_particle_t out[PRISM_ENV_MAX]);
+/* PCL1: non-overlapping cloud-visible rectangles, day/night. */
+#define PRISM_CLOUD_RECTS 8u
+#define PRISM_CLOUD_FILE_MAX (8u+2u*PRISM_CLOUD_RECTS*8u)
+typedef struct {uint8_t count[2];prism_scene_rect_t rect[2][PRISM_CLOUD_RECTS];} prism_cloud_mask_t;
+void prism_cloud_mask_default(prism_cloud_mask_t *);
+bool prism_cloud_mask_parse(const uint8_t *,size_t,prism_cloud_mask_t *);
 /* PMO/1: optional mount-time motion sidecar for the stable PAL planes.
  * Target 0 background, 1 person, 2 pet, 3..10 widget enum order, 11 rear and 12 foreground.
  * All positions relative to the underlying resource rectangle. */

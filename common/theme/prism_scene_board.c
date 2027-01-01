@@ -410,6 +410,17 @@ bool prism_action_sprite(const prism_action_catalog_t *c,unsigned id,prism_scene
     s->role=PRISM_LAYER_CHARACTER;s->weather=127;s->periods=1;s->when=PRISM_SCENE_IDLE;
     s->anchor_x=s->anchor_y=500;return true;
 }
+/* Upgrade only the old Studio default frequency. Explicit custom timing,
+ * disabled actions and conditional/priority rules remain intact. */
+void prism_action_upgrade_default(prism_action_catalog_t *c)
+{
+    if(!c||c->count>PRISM_ACTION_MAX||c->interval!=20||c->chance!=60)return;
+    c->interval=7;c->chance=90;
+    for(unsigned i=0;i<c->count;i++){
+        prism_action_clip_t *a=&c->clips[i];
+        if((a->events&PRISM_EV_IDLE)&&a->weight&&a->cooldown==15)a->cooldown=6;
+    }
+}
 void prism_action_reset(prism_action_state_t *s,uint32_t seed)
 {
     memset(s,0,sizeof(*s));s->rng=seed?seed:1;
