@@ -54,7 +54,12 @@ int main(void){
     for(unsigned w=1;w<=6;w++)for(unsigned n=0;n<2;n++){
         unsigned count=prism_environment_frame(&e,n,(prism_scene_weather_t)w,400,a);
         assert(count==expected[w-1][n]);
-        for(unsigned i=0;i<count;i++)assert(a[i].x+a[i].w<=460&&a[i].y+a[i].h<=460);
+        for(unsigned i=0;i<count;i++){
+            assert(a[i].x+a[i].w<=460&&a[i].y+a[i].h<=460);
+            assert(a[i].variant<3&&a[i].opacity<=255);
+        }
+        assert(prism_environment_frame(&e,n,(prism_scene_weather_t)w,400,c)==count);
+        assert(!memcmp(a,c,count*sizeof(*a)));
     }
     puts("PASS: automatic fallback and no fabricated weather");
     puts("PASS: PEN bounds, weather/day-night, deterministic motion, weather behavior, QoS");

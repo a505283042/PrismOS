@@ -16,6 +16,8 @@
 #include "prism_scene_board.h"
 #include "prism_asset_codec.h"
 #include "prism_anim_governor.h"
+#define PRISM_ENV_ART_PIXELS
+#include "prism_env_art.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
 #ifdef PRISM_SCENE_HOST_BACKEND
 #include "prism_scene_host.h"
@@ -77,6 +79,8 @@ static prism_motion_value_t motion_values[PRISM_MOTION_TARGETS];
 static uint16_t layer_x[3],layer_y[3];
 static uint32_t motion_elapsed,motion_last;
 static lv_image_dsc_t env_sprite_desc,overlay_desc[2];
+static lv_image_dsc_t env_art_desc[PRISM_ENV_KINDS][3];
+static bool env_art_initialized;
 static lv_obj_t *overlay_image[2];
 static prism_anim_governor_t governor;
 static unsigned stagger, background_mode, shown_period, target_fps;
@@ -1154,20 +1158,35 @@ static bool publish_layers(bool initial)
 }
 static lv_area_t env_area(const prism_env_particle_t *p)
 {
-    unsigned w=p->w,h=p->h;
-    if(job && job->motion_valid && job->motion.sprite_kind==p->kind){w=16;h=16;}
-    return (lv_area_t){p->x,p->y,p->x+w-1,p->y+h-1};
+    unsigned x=p->x,y=p->y,w=p->w,h=p->h;
+    if(job && job->motion_valid && job->motion.sprite_kind==p->kind){w=16;h=16;if(x>444)x=444;if(y>444)y=444;}
+    return (lv_area_t){x,y,x+w-1,y+h-1};
 }
 static void environment_draw(lv_event_t *e)
 {
     lv_layer_t *layer=lv_event_get_layer(e);
     if(!layer)return;
+    if(!env_art_initialized){
+        for(unsigned k=0;k<PRISM_ENV_KINDS;k++)for(unsigned v=0;v<3;v++){
+            unsigned w=prism_env_art_size[k][v][0],h=prism_env_art_size[k][v][1];
+            env_art_desc[k][v]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,
+                .cf=LV_COLOR_FORMAT_A8,.w=w,.h=h,.stride=w},.data_size=w*h,.data=prism_env_art_pixels[k][v]};
+        }
+        env_art_initialized=true;
+    }
     for(unsigned i=0;i<env_count;i++){
         const prism_env_particle_t *p=&env_particles[i];
         lv_area_t a=env_area(p);
         if(job->motion_valid && job->motion.sprite_kind==p->kind){
             lv_draw_image_dsc_t sprite;lv_draw_image_dsc_init(&sprite);
             sprite.src=&env_sprite_desc;sprite.opa=(lv_opa_t)p->opacity;
+            lv_draw_image(layer,&sprite,&a);continue;
+        }
+        if(p->kind<PRISM_ENV_KINDS && p->variant<3 &&
+           p->w==prism_env_art_size[p->kind][p->variant][0] && p->h==prism_env_art_size[p->kind][p->variant][1]){
+            lv_draw_image_dsc_t sprite;lv_draw_image_dsc_init(&sprite);
+            sprite.src=&env_art_desc[p->kind][p->variant];sprite.opa=(lv_opa_t)p->opacity;
+            sprite.recolor=lv_color_hex(p->color);sprite.recolor_opa=LV_OPA_COVER;
             lv_draw_image(layer,&sprite,&a);continue;
         }
         lv_draw_rect_dsc_t d;lv_draw_rect_dsc_init(&d);
@@ -1312,6 +1331,7 @@ static void hide(aster_ui_hide_reason_t reason)
         if(layer_desc[k][b].data)lv_image_cache_drop(&layer_desc[k][b]);
     memset(layer_desc,0,sizeof(layer_desc));memset(layer_image,0,sizeof(layer_image));
     if(env_sprite_desc.data)lv_image_cache_drop(&env_sprite_desc);
+    if(env_art_initialized)for(unsigned k=0;k<PRISM_ENV_KINDS;k++)for(unsigned v=0;v<3;v++)lv_image_cache_drop(&env_art_desc[k][v]);
     memset(&env_sprite_desc,0,sizeof(env_sprite_desc));
     for(unsigned i=0;i<2;i++)if(overlay_desc[i].data)lv_image_cache_drop(&overlay_desc[i]);
     memset(overlay_desc,0,sizeof(overlay_desc));memset(overlay_image,0,sizeof(overlay_image));

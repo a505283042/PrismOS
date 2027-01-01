@@ -256,7 +256,7 @@ enum {PRISM_ENV_RAIN,PRISM_ENV_SNOW,PRISM_ENV_LEAF,PRISM_ENV_PETAL,PRISM_ENV_FIR
       PRISM_ENV_STAR,PRISM_ENV_CLOUD,PRISM_ENV_LAMP,PRISM_ENV_HALO};
 typedef struct {uint16_t kind,count,periods,weather,speed,opacity,x,y,w,h;uint32_t color;} prism_env_effect_t;
 typedef struct {uint16_t weather,count;prism_env_effect_t effects[PRISM_ENV_RECORDS_MAX];} prism_environment_t;
-typedef struct {uint16_t x,y,w,h,opacity,kind;uint32_t color;} prism_env_particle_t;
+typedef struct {uint16_t x,y,w,h,opacity,kind;uint32_t color,variant;} prism_env_particle_t;
 bool prism_environment_parse(const uint8_t *,size_t,prism_environment_t *);
 void prism_environment_default(prism_environment_t *);
 unsigned prism_environment_frame(const prism_environment_t *,bool,prism_scene_weather_t,uint32_t,prism_env_particle_t out[PRISM_ENV_MAX]);

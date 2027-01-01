@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "prism_theme_scene.h"
+#include "prism_env_art.h"
 #include <string.h>
 
 typedef struct {
@@ -1129,6 +1130,10 @@ void prism_environment_default(prism_environment_t *out)
     memset(out,0,sizeof(*out));out->weather=PRISM_WEATHER_UNKNOWN;
     out->count=sizeof(defaults)/sizeof(defaults[0]);memcpy(out->effects,defaults,sizeof(defaults));
 }
+static unsigned env_wave(uint32_t t,unsigned period)
+{
+    unsigned v=t%period;return v>period/2?period-v:v;
+}
 unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     prism_scene_weather_t weather,uint32_t elapsed,prism_env_particle_t out[PRISM_ENV_MAX])
 {
@@ -1136,31 +1141,38 @@ unsigned prism_environment_frame(const prism_environment_t *env,bool night,
     unsigned n=0;
     for(unsigned i=0;i<env->count;i++){
         const prism_env_effect_t *e=&env->effects[i];
-        if(!env_active(e,night,weather))continue;
+        if(!env_active(e,night,weather) || e->kind>=PRISM_ENV_KINDS)continue;
         uint32_t t=elapsed/200u*e->speed;
         for(unsigned k=0;k<e->count && n<PRISM_ENV_MAX;k++){
-            unsigned w=3,h=3,dx=0,dy=0,alpha=e->opacity;
-            uint32_t seed=37u+k*79u+e->kind*53u;
-            unsigned pulse=(t+seed)%20u;pulse=pulse>10?20-pulse:pulse;
+            uint32_t seed=(k+1u)*0x9e3779b9u ^ (e->kind+1u)*0x85ebca6bu;
+            seed^=seed>>16;seed*=0x7feb352du;seed^=seed>>16;
+            unsigned variant=seed%3u,depth=(seed>>8)%3u,alpha=e->opacity;
+            uint32_t dx=0,dy=0;
+            unsigned sway=env_wave(t+seed%48u,48);
+            unsigned pulse=env_wave(t+seed%32u,32);
             switch(e->kind){
-                case PRISM_ENV_RAIN:w=2;h=12;dx=t*2u;dy=t*15u;break;
-                case PRISM_ENV_SNOW:w=h=3+k%3;dx=pulse*2;dy=t*3;break;
-                case PRISM_ENV_LEAF:w=7;h=4;dx=t*2+pulse;dy=t*2;break;
-                case PRISM_ENV_PETAL:w=5;h=4;dx=t+pulse*2;dy=t*2;break;
-                case PRISM_ENV_FIREFLY:w=h=5;dx=pulse*2;dy=(t+seed)%15;alpha=alpha*(3+pulse)/13;break;
-                case PRISM_ENV_STAR:w=h=3;alpha=alpha*(5+pulse)/15;break;
-                case PRISM_ENV_CLOUD:w=40;h=12;dx=t/2;break;
-                case PRISM_ENV_LAMP:w=h=12;alpha=alpha*(8+pulse)/18;break;
-                case PRISM_ENV_HALO:w=h=32;alpha=alpha*(8+pulse)/18;break;
+                case PRISM_ENV_RAIN:dx=t*(depth+2u);dy=t*(8u+depth*3u);alpha=alpha*(7u+depth)/9u;break;
+                case PRISM_ENV_SNOW:dx=t/3u+sway*(depth+1u);dy=t*(1u+depth);break;
+                case PRISM_ENV_LEAF:dx=t*(depth+1u)+sway*2u;dy=t*(1u+depth);variant=(t/5u+seed%3u)%3u;break;
+                case PRISM_ENV_PETAL:dx=t/2u+sway*2u;dy=t*(1u+depth);variant=(t/6u+seed%3u)%3u;break;
+                case PRISM_ENV_FIREFLY:dx=sway*2u;dy=env_wave(t+seed%62u,62);alpha=alpha*(2u+pulse)/18u;break;
+                case PRISM_ENV_STAR:alpha=alpha*(4u+pulse)/20u;break;
+                case PRISM_ENV_CLOUD:dx=t*(1u+depth)/4u;break;
+                case PRISM_ENV_LAMP:case PRISM_ENV_HALO:alpha=alpha*(12u+pulse)/28u;break;
                 default:continue;
             }
+            unsigned w=prism_env_art_size[e->kind][variant][0],h=prism_env_art_size[e->kind][variant][1];
             if(w>e->w)w=e->w;
             if(h>e->h)h=e->h;
-            unsigned x=e->x+(seed*97u+dx)%(e->w-w+1),y=e->y+(seed*43u+dy)%(e->h-h+1);
-            if(e->kind==PRISM_ENV_LAMP || e->kind==PRISM_ENV_HALO){
-                x=e->x+(e->w-w)/2;y=e->y+(e->h-h)/2;
+            unsigned x=(seed*97u+dx)%(e->w-w+1),y=(seed*43u+dy)%(e->h-h+1);
+            /* Fade near wrap edges rather than popping into view. */
+            if(e->kind<=PRISM_ENV_PETAL || e->kind==PRISM_ENV_CLOUD){
+                unsigned pos=e->kind==PRISM_ENV_CLOUD?x:y, span=e->kind==PRISM_ENV_CLOUD?e->w-w:e->h-h;
+                unsigned edge=pos<span-pos?pos:span-pos;
+                if(span>=24u && edge<12u)alpha=alpha*(edge+2u)/14u;
             }
-            out[n++]=(prism_env_particle_t){x,y,w,h,alpha,e->kind,e->color};
+            if(e->kind==PRISM_ENV_LAMP || e->kind==PRISM_ENV_HALO){x=(e->w-w)/2;y=(e->h-h)/2;}
+            out[n++]=(prism_env_particle_t){e->x+x,e->y+y,w,h,alpha,e->kind,e->color,variant};
         }
     }
     return n;

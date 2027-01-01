@@ -1500,3 +1500,8 @@ prism-themes 维护原图与可分发主题资源/清单（发布前核对授权
 
 - 稳定 PAL 平面对象变换、独立前后景、背景视差、昼夜染色、图片粒子、非交互 Widget 动画；可选 PMO/1，保持旧包、PCM/QoS、10 FPS 和 FLUX。Studio V5.4 支持编排、导出和固定目录部署。
 - 48 项主机固件回归通过；Studio 15 项通过，Tk 1 项跳过；C/Python 导出交叉验收通过。原生 smoke 已加入自动门，Windows 及 S31 真实音频/内存/帧率尚未验收。细节与限制见 [PMO Runtime](MOTION_PMO_RUNTIME.zh-CN.md)。
+
+
+### P1.4.2d.19j — 自然环境粒子
+
+- 27 张内置 A8 图形、独立速度与柔边、昼夜天气色，PEN2/PMO 兼容，无新增 SD 读取；保留 24/5 FPS 与音频优先。Studio V5.4.1 同步。主机合约/运动一致性通过，原生及 S31 性能待验收。详见 [环境图形](ENVIRONMENT_ART.zh-CN.md)。
