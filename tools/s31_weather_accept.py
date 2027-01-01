@@ -91,8 +91,8 @@ def render_findings(case, a, b, elapsed, args):
     case["deltas"]={}
     for section,keys in {
         "ENV":("skip_covered","skip_qos","skip_drain","skip_capacity","cloud_reuse","cloud_count","cloud_ms","damage_rects","damage_pixels","damage_merges"),
-        "SCENE":("person_requests","pet_requests","drain_count","drain_ms","drain_errors","person_prefetch","pet_prefetch","person_prefetch_hits","pet_prefetch_hits","person_prefetch_attempts","pet_prefetch_attempts"),
-        "CODEC":("pages","hits","reuse","base_hits","page_read_bytes","decode_count","decode_ms","worker_count","worker_ms","io_calls","io_us","io_bytes","decode_cpu_us","index_hits","index_loads","block_hits","block_loads","stream_reuse_bytes","io_seeks","qos_checks","qos_yields","qos_wait_us","warm_blocks","warm_attempts","prefetch_cancels"),
+        "SCENE":("person_requests","pet_requests","drain_count","drain_ms","drain_errors","person_prefetch","pet_prefetch","person_prefetch_hits","pet_prefetch_hits","person_prefetch_attempts","pet_prefetch_attempts","person_offers","pet_offers","person_coalesced","pet_coalesced","person_unchanged","pet_unchanged","publish_count","publish_us","publish_pixels","publish_late_ms"),
+        "CODEC":("pages","hits","reuse","base_hits","page_read_bytes","decode_count","decode_ms","worker_count","worker_ms","io_calls","io_us","io_bytes","decode_cpu_us","index_hits","index_loads","block_hits","block_loads","stream_reuse_bytes","io_seeks","qos_checks","qos_yields","qos_wait_us","warm_blocks","warm_attempts","prefetch_cancels","cache_evictions","resumed_frames","resumed_pixels","converted_pixels"),
         "UI":("frames","render_us","flushes","flush_us","bytes","pump_us"),
     }.items():
         case["deltas"][section]={k:counter_delta(a,b,section,k) for k in keys}
@@ -109,6 +109,17 @@ def render_findings(case, a, b, elapsed, args):
             f.append("stream cache unavailable or diagnostics missing")
         if any(case["deltas"]["SCENE"][k] is None for k in ("person_prefetch","pet_prefetch","person_prefetch_hits","pet_prefetch_hits")):
             f.append("actor prefetch diagnostics missing")
+    if getattr(args,"require_pipeline",False):
+        for section,keys in (("SCENE",("person_offers","pet_offers","person_coalesced","pet_coalesced","person_unchanged","pet_unchanged","publish_count","publish_us","publish_pixels","publish_late_ms")),
+                             ("CODEC",("cache_evictions","resumed_frames","resumed_pixels","converted_pixels"))):
+            if any(case["deltas"][section][k] is None for k in keys):
+                f.append(section+" pipeline diagnostics missing")
+        sc=case["deltas"]["SCENE"];codec=case["deltas"]["CODEC"]
+        count=sc["publish_count"]
+        case["pipeline"]=dict(publish_mean_us=sc["publish_us"]/count if count and sc["publish_us"] is not None else None,
+                              publish_mean_late_ms=sc["publish_late_ms"]/count if count and sc["publish_late_ms"] is not None else None,
+                              resumed_pixels=codec["resumed_pixels"], cache_evictions=codec["cache_evictions"],
+                              max_late_ms_since_mount=b["SCENE"].get("publish_max_late_ms"))
     if not 0<b["SCENE"]["live"]<=b["SCENE"]["peak"]<=3*1024*1024:
         f.append("scene pixel budget exceeded")
 
@@ -163,6 +174,7 @@ def main():
     ap.add_argument("--expect-rate", type=int, choices=(44100, 48000, 88200, 96000))
     ap.add_argument("--require-pcl3", action="store_true")
     ap.add_argument("--require-perf", action="store_true", help="Require 19j diagnostics")
+    ap.add_argument("--require-pipeline", action="store_true", help="Require 19l pipeline diagnostics")
     ap.add_argument("--require-stream", action="store_true", help="Require 19k stream diagnostics")
     ap.add_argument("--screen-retries", type=int, default=2)
     ap.add_argument("--min-actor-fps", type=float, default=8)
@@ -180,7 +192,7 @@ def main():
                   expected_rate=a.expect_rate, require_pcl3=a.require_pcl3, require_perf=a.require_perf,
                   thresholds=dict(actor_fps=a.min_actor_fps, environment_fps=a.min_env_fps,
                                   cloud_fps=a.min_cloud_fps, progress_gap_ms=a.max_progress_gap_ms),
-                  track_change_windows=0, screen_off_windows=0, require_stream=a.require_stream)
+                  track_change_windows=0, screen_off_windows=0, require_stream=a.require_stream, require_pipeline=a.require_pipeline)
     periods = list(PERIOD) if a.period == "both" else [a.period]
     matrix = [(w,p) for p in periods for w in (a.weather or WEATHER)]
     report["requested_cases"] = len(matrix)

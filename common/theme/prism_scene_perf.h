@@ -8,6 +8,24 @@ static inline bool prism_scene_due(uint32_t now,uint32_t deadline)
 { return (int32_t)(now-deadline)>=0; }
 static inline uint32_t prism_scene_next_due(uint32_t now,uint32_t deadline,unsigned interval)
 { return deadline+((now-deadline)/interval+1u)*interval; }
+/* UI-owned one-entry mailbox per actor. An overdue deadline replaces
+ * older work; frames never queue indefinitely. Capture the latest due
+ * slot (or the next slot inside the lead window), not arbitrary UI time. */
+typedef struct {uint32_t due, sample; bool pending;} prism_scene_slot_t;
+static inline bool prism_scene_slot_offer(prism_scene_slot_t *s,uint32_t now,unsigned interval,unsigned lead)
+{
+    if(!interval||!prism_scene_due(now+lead,s->due))return false;
+    uint32_t sample=s->due;
+    if(prism_scene_due(now,sample))sample+=((now-sample)/interval)*interval;
+    bool changed=!s->pending||sample!=s->sample;
+    s->sample=sample;s->pending=true;return changed;
+}
+static inline uint32_t prism_scene_slot_take(prism_scene_slot_t *s,unsigned interval)
+{
+    uint32_t t=s->sample;s->due=t+interval;s->pending=false;return t;
+}
+static inline unsigned prism_scene_slot_mask(const prism_scene_slot_t s[2])
+{return (s[0].pending?1u:0u)|(s[1].pending?2u:0u);}
 /* Merge only when the bounding box is not substantially larger than
  * the two source rectangles. Inclusive coordinates, bounded 460x460. */
 typedef struct { int32_t x1,y1,x2,y2; } prism_scene_damage_t;

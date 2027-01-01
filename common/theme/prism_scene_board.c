@@ -63,33 +63,42 @@ static bool surface_load(prism_board_scene_t *s,prism_board_surface_t *b,
                          uint32_t x,uint32_t y,uint32_t w,uint32_t h,bool alpha)
 {
     uint32_t pixels=w*h, bytes=pixels*(alpha?3u:2u);
-    b->valid=false;
     if (!bytes || frame>=frames || total!=(uint64_t)bytes*frames) return false;
+    /* A cancelled prefetch keeps only its validated, fully converted prefix.
+     * Never resume a different frame/clip, or publish a partially filled bank. */
+    bool resume=alpha&&!b->valid&&b->pixels&&b->capacity==bytes&&b->converted&&
+        b->converted<pixels&&b->frame==frame&&b->frames==frames&&b->total==total&&
+        b->x==x&&b->y==y&&b->w==w&&b->h==h&&!strcmp(b->path,path);
+    b->valid=false;
     if (b->capacity!=bytes) {
-        drop(s,&b->pixels,b->capacity);b->capacity=0;
+        drop(s,&b->pixels,b->capacity);b->capacity=0;b->converted=0;
         b->pixels=take(s,bytes);if(!b->pixels)return false;b->capacity=bytes;
     }
+    if(!resume)b->converted=0;
+    else {s->resumed_frames++;s->resumed_pixels+=b->converted;}
+    b->bytes=bytes;b->frame=frame;b->frames=frames;b->total=total;
+    b->x=x;b->y=y;b->w=w;b->h=h;
+    snprintf(b->path,sizeof(b->path),"%s",path);
     if (!alpha) {
         if (!s->io.read(s->io.ctx,path,total,0,b->pixels,bytes)) return false;
     } else {
-        for (uint32_t at=0;at<pixels;) {
+        for (uint32_t at=b->converted;at<pixels;) {
             if (!s->io.checkpoint(s->io.ctx)) return false;
             uint32_t n=pixels-at;
             if(n>PRISM_BOARD_LAYER_SCRATCH/3)n=PRISM_BOARD_LAYER_SCRATCH/3;
             if(!s->io.read(s->io.ctx,path,total,frame*bytes+at*3u,s->scratch,n*3u)) return false;
-            for(uint32_t i=0;i<n;i++) {
-                b->pixels[(at+i)*2u]=s->scratch[i*3u];
-                b->pixels[(at+i)*2u+1u]=s->scratch[i*3u+1u];
-                b->pixels[pixels*2u+at+i]=s->scratch[i*3u+2u];
+            /* Sequential destination pointers: byte-exact, alignment independent. */
+            const uint8_t *src=s->scratch;uint8_t *rgb=b->pixels+at*2u,*a=b->pixels+pixels*2u+at;
+            for(uint32_t i=0;i<n;i++,src+=3,rgb+=2) {
+                rgb[0]=src[0];rgb[1]=src[1];*a++=src[2];
             }
-            at+=n;
+            at+=n;b->converted=at;s->converted_pixels+=n;
         }
     }
-    b->bytes=bytes;b->frame=frame;b->frames=frames;b->total=total;
-    b->x=x;b->y=y;b->w=w;b->h=h;
-    snprintf(b->path,sizeof(b->path),"%s",path);b->valid=true;
+    b->valid=true;
     return true;
 }
+
 static bool surface_stage(prism_board_scene_t *s,unsigned k,uint8_t *candidate,
                           const char *path,uint32_t total,uint32_t frame,uint32_t frames,
                           uint32_t x,uint32_t y,uint32_t w,uint32_t h)
@@ -121,6 +130,14 @@ static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_wea
         const prism_scene_sprite_t *a=&m->sprites[i];uint32_t t=elapsed;
         if(s->action_id[k]){a=&s->action_sprite[k];t=s->action_elapsed[k];}
         if(a->lit || a->occluder || a->motion!=PRISM_MOTION_STILL)return -1;
+        if(s->timed_mask&(1u<<k)){
+            if(!s->action_id[k])t=s->frame_elapsed[k];
+            else {
+                int32_t offset=(int32_t)(s->frame_elapsed[k]-elapsed);
+                if(offset<0){uint32_t d=0u-(uint32_t)offset;t=t>d?t-d:0;}
+                else t+=(uint32_t)offset;
+            }
+        }
         uint32_t frame=prism_scene_frame_at(a,t);
         prism_board_surface_t *front=&s->surfaces[k+1][s->shown[k+1]];
         /* Under pressure stagger same-clip reads; state/actor changes still
@@ -130,7 +147,11 @@ static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_wea
                           a->x,a->y,a->width,a->height))return -1;
     }
     bool change=!s->valid || s->period!=plan.period || memcmp(next,s->shown,sizeof(next));
-    for(unsigned k=1;k<3;k++)if(next[k]!=s->shown[k])s->prefetch_attempted&=~(1u<<k);
+    s->published_mask=0;
+    for(unsigned k=0;k<3;k++)if(next[k]!=s->shown[k]||!s->valid){
+        s->published_mask|=1u<<k;
+        if(k)s->prefetch_attempted&=~(1u<<k);
+    }
     memcpy(s->shown,next,sizeof(next));s->period=plan.period;s->mask=plan.sprite_mask;
     s->sky=sky;s->valid=true;return change?1:0;
 }

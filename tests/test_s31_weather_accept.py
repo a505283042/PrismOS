@@ -67,6 +67,12 @@ class WeatherAccept(unittest.TestCase):
         render_findings(case,a,b,5,args)
         self.assertIn("stream cache unavailable or diagnostics missing",case["findings"])
         args.require_stream=False
+        args.require_pipeline=True
+        case=dict(findings=[])
+        render_findings(case,a,b,5,args)
+        self.assertIn("SCENE pipeline diagnostics missing",case["findings"])
+        self.assertIn("CODEC pipeline diagnostics missing",case["findings"])
+        args.require_pipeline=False
         b["ENV"]["cloud_updates"]=1
         render_findings(case,a,b,5,args)
         self.assertIn("cloud update FPS below target",case["findings"])

@@ -60,6 +60,7 @@ typedef struct {
 typedef struct {
     uint8_t *pixels;
     uint32_t capacity, bytes, frame, frames, total, x,y,w,h;
+    uint32_t converted; /* verified planar prefix of inactive bank */
     char path[PRISM_SCENE_PATH_BYTES];
     bool valid;
 } prism_board_surface_t;
@@ -79,6 +80,8 @@ typedef struct {
     uint32_t prefetch_reads,prefetch_hits;
     uint32_t prefetch_slot_reads[2],prefetch_slot_hits[2],prefetch_slot_attempts[2];
     unsigned prefetch_ready;
+    unsigned timed_mask, published_mask;
+    uint32_t frame_elapsed[2], resumed_frames, resumed_pixels, converted_pixels;
     unsigned action_id[2];
     uint32_t action_elapsed[2];
     prism_scene_sprite_t action_sprite[2];

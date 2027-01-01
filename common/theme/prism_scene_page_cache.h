@@ -5,6 +5,7 @@
 #include "prism_theme_scene.h"
 #include <stdio.h>
 #define SCENE_PAGE_CACHE_SLOTS 64u
+#define SCENE_PAGE_CACHE_MAX_SLOTS 112u
 #define SCENE_PAGE_CACHE_BYTES (SCENE_PAGE_CACHE_SLOTS*PZC_PAGE)
 typedef struct {
     char path[PRISM_SCENE_PATH_BYTES];
@@ -13,11 +14,11 @@ typedef struct {
 } prism_scene_page_key_t;
 /* Callers exclusively own the cache and store only CRC-verified pages.
  * Cache is scoped to one mounted scene (immutable asset files). */
-static inline bool prism_scene_page_get(uint8_t *cache,prism_scene_page_key_t *keys,uint32_t *stamp,
+static inline bool prism_scene_page_get_slots(uint8_t *cache,prism_scene_page_key_t *keys,unsigned slots,uint32_t *stamp,
     const char *path,const pzc_meta_t *m,uint32_t page,const pzc_entry_t *entry,uint8_t *out)
 {
-    if(!cache)return false;
-    for(unsigned i=0;i<SCENE_PAGE_CACHE_SLOTS;i++){
+    if(!cache||!slots||slots>SCENE_PAGE_CACHE_MAX_SLOTS)return false;
+    for(unsigned i=0;i<slots;i++){
         prism_scene_page_key_t *k=&keys[i];
         if(k->total!=m->raw||k->physical!=m->physical||strcmp(k->path,path))continue;
         bool alias=entry&&entry->mode!=5&&k->entry.mode!=5&&
@@ -29,12 +30,12 @@ static inline bool prism_scene_page_get(uint8_t *cache,prism_scene_page_key_t *k
     }
     return false;
 }
-static inline void prism_scene_page_put(uint8_t *cache,prism_scene_page_key_t *keys,uint32_t *stamp,
+static inline void prism_scene_page_put_slots(uint8_t *cache,prism_scene_page_key_t *keys,unsigned slots,uint32_t *stamp,
     const char *path,const pzc_meta_t *m,uint32_t page,const pzc_entry_t *entry,const uint8_t *src)
 {
-    if(!cache||!entry->raw||entry->raw>PZC_PAGE)return;
+    if(!cache||!slots||slots>SCENE_PAGE_CACHE_MAX_SLOTS||!entry->raw||entry->raw>PZC_PAGE)return;
     unsigned victim=0;
-    for(unsigned i=0;i<SCENE_PAGE_CACHE_SLOTS;i++){
+    for(unsigned i=0;i<slots;i++){
         if(!keys[i].total){victim=i;break;}
         if(*stamp-keys[i].stamp>*stamp-keys[victim].stamp)victim=i;
     }
@@ -44,4 +45,10 @@ static inline void prism_scene_page_put(uint8_t *cache,prism_scene_page_key_t *k
         .stamp=++*stamp,.entry=*entry};
     snprintf(k->path,sizeof(k->path),"%s",path);
 }
+static inline bool prism_scene_page_get(uint8_t *cache,prism_scene_page_key_t *keys,uint32_t *stamp,
+    const char *path,const pzc_meta_t *m,uint32_t page,const pzc_entry_t *entry,uint8_t *out)
+{return prism_scene_page_get_slots(cache,keys,SCENE_PAGE_CACHE_SLOTS,stamp,path,m,page,entry,out);}
+static inline void prism_scene_page_put(uint8_t *cache,prism_scene_page_key_t *keys,uint32_t *stamp,
+    const char *path,const pzc_meta_t *m,uint32_t page,const pzc_entry_t *entry,const uint8_t *src)
+{prism_scene_page_put_slots(cache,keys,SCENE_PAGE_CACHE_SLOTS,stamp,path,m,page,entry,src);}
 #endif
