@@ -74,7 +74,7 @@
   "firmware_source": {
     "repository": "a505283042/PrismOS",
     "branch": "work/p1-4-2d18-asset-codec",
-    "revision": "958d06e8626cb9821e55a7fd131497128dac3476",
+    "revision": "98b303e2f6d8f4365b2d3239db5e645af14a4fba",
     "policy": "source-exact-metadata-only-descendants"
   }
 }
