@@ -132,12 +132,13 @@ static int render_layered(prism_board_scene_t *s,unsigned minute,prism_scene_wea
 void prism_board_scene_prefetch(prism_board_scene_t *s)
 {
     if(!s || !s->layered || !s->valid)return;
-    for(unsigned k=1;k<3;k++) {
+    for(unsigned i=0;i<2;i++) {
+        unsigned k=1u+((s->prefetch_turn+i)&1u);
         prism_board_surface_t *a=&s->surfaces[k][s->shown[k]],*b=&s->surfaces[k][s->shown[k]^1u];
         if(!a->valid || a->frames<2 || (s->prefetch_attempted&(1u<<k)))continue;
         uint32_t next=(a->frame+1)%a->frames;
         if(surface_match(b,a->path,next,a->total,a->x,a->y,a->w,a->h))continue;
-        s->prefetch_attempted|=1u<<k;
+        s->prefetch_attempted|=1u<<k;s->prefetch_turn=k&1u;
         if(surface_load(s,b,a->path,a->total,next,a->frames,a->x,a->y,a->w,a->h,true))
             s->prefetch_reads++;
         return; /* at most one frame per worker opportunity */

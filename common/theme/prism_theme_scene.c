@@ -1270,8 +1270,28 @@ uint8_t prism_cloud_plane_alpha(const prism_cloud_plane_t *p,unsigned x,unsigned
 void prism_cloud_plane_tile(uint8_t *dst,const uint8_t *src,unsigned w,unsigned h,
                            const prism_cloud_plane_t *p,unsigned x,unsigned y)
 {
-    for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++){
-        unsigned k=j*w+i;dst[k]=(uint8_t)((unsigned)src[k]*prism_cloud_plane_alpha(p,x+i,y+j)/255u);
+    /* PCL3: clip once per row, then unpack its 2-bit alpha directly.
+     * Multiplication by level/3 is pixel-exact with level*85/255. */
+    if(!p||!p->data||x>=460u||y>=460u){memset(dst,0,(size_t)w*h);return;}
+    for(unsigned j=0;j<h;j++){
+        uint8_t *d=dst+(size_t)j*w;const uint8_t *s=src+(size_t)j*w;
+        if(j>=460u-y||y+j<p->y||y+j-p->y>=p->h){
+            memset(d,0,w);continue;
+        }
+        unsigned left=x<p->x?p->x-x:0;
+        unsigned right=x<p->x+p->w?p->x+p->w-x:0;
+        if(right>w)right=w;
+        if(left>=right){memset(d,0,w);continue;}
+        memset(d,0,left);memset(d+right,0,w-right);
+        const uint8_t *row=p->data+(y+j-p->y)*p->stride;
+        for(unsigned i=left;i<right;){
+            unsigned px=x+i-p->x;
+            uint8_t v=row[px/4u];
+            if(!(px%4u)&&right-i>=4u&&(v==0||v==255)){
+                if(v)memcpy(d+i,s+i,4);else memset(d+i,0,4);
+                i+=4;
+            }else{d[i]=(uint8_t)((unsigned)s[i]*((v>>((px%4u)*2u))&3u)/3u);i++;}
+        }
     }
 }
 /* PMO/1 is a separate optional sidecar; never mutates the PAL/PAC/PAD

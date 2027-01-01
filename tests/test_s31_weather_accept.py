@@ -3,7 +3,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
-from s31_weather_accept import matches, audio_findings
+from s31_weather_accept import matches, audio_findings, audio_ready, render_findings
+import argparse
+import copy
 from test_s31_fairy_baseline import records
 from s31_fairy_baseline import Parser
 
@@ -27,6 +29,41 @@ class WeatherAccept(unittest.TestCase):
         self.assertTrue(matches(sample, "rain", "night"))
         self.assertFalse(audio_findings(sample, sample, None))
         self.assertTrue(audio_findings(sample, sample, 96000))
+
+    def test_track_boundary_and_stable_window(self):
+        p=Parser()
+        s=[x for l in records(theme="prism.scene") if (x:=p.feed(l)) is not None][0]
+        s["PLAYER"].update(rate=96000,bits=24,state=2,position_ms=99990,duration_ms=100000)
+        s["MEDIA"].update(rate=96000,state=2,codec=2,session=1,seeks=0,frame=9600000)
+        s["PCM"]=dict(active=1,empty=0,fallback=0)
+        s["QOS"]=dict(active=1,timeouts=0)
+        self.assertFalse(audio_ready(s,96000,5))
+        new=copy.deepcopy(s)
+        new["PLAYER"].update(position_ms=2000,duration_ms=100000)
+        new["MEDIA"].update(session=2,frame=192000)
+        new["header"]["uptime_us"]+=1000000
+        self.assertTrue(audio_ready(new,96000,5))
+        self.assertIn("audio session/seek changed",audio_findings(s,new,96000))
+        last=copy.deepcopy(new)
+        last["MEDIA"]["frame"]+=480000
+        last["header"]["uptime_us"]+=5000000
+        self.assertEqual(audio_findings(new,last,96000),[])
+        last["PCM"]["empty"]=1
+        self.assertIn("PCM empty increased",audio_findings(new,last,96000))
+
+    def test_performance_gate(self):
+        a=dict(ENV=dict(updates=0,cloud_updates=0),SCENE=dict(person_frames=0,pet_frames=0))
+        b=dict(ENV=dict(updates=25,cloud_updates=25),SCENE=dict(person_frames=45,pet_frames=45,live=123,peak=123))
+        args=argparse.Namespace(min_env_fps=4,min_actor_fps=8,min_cloud_fps=4,require_perf=False)
+        case=dict(findings=[])
+        render_findings(case,a,b,5,args)
+        self.assertEqual(case["findings"],[])
+        b["ENV"]["cloud_updates"]=1
+        render_findings(case,a,b,5,args)
+        self.assertIn("cloud update FPS below target",case["findings"])
+        b["SCENE"]["person_frames"]=20
+        render_findings(case,a,b,5,args)
+        self.assertIn("person_frames FPS below target",case["findings"])
 
 
 if __name__ == "__main__":

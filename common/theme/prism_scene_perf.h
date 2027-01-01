@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef PRISM_SCENE_PERF_H
+#define PRISM_SCENE_PERF_H
+#include <stdint.h>
+#include <stdbool.h>
+/* Wrap-safe deadlines; drop missed ticks instead of queuing old frames. */
+static inline bool prism_scene_due(uint32_t now,uint32_t deadline)
+{ return (int32_t)(now-deadline)>=0; }
+static inline uint32_t prism_scene_next_due(uint32_t now,uint32_t deadline,unsigned interval)
+{ return deadline+((now-deadline)/interval+1u)*interval; }
+/* Merge only when the bounding box is not substantially larger than
+ * the two source rectangles. Inclusive coordinates, bounded 460x460. */
+typedef struct { int32_t x1,y1,x2,y2; } prism_scene_damage_t;
+static inline uint32_t prism_scene_damage_area(prism_scene_damage_t a)
+{ return (uint32_t)(a.x2-a.x1+1)*(uint32_t)(a.y2-a.y1+1); }
+static inline bool prism_scene_damage_merge(prism_scene_damage_t *a,prism_scene_damage_t b)
+{
+    if(a->x1>b.x2+4||b.x1>a->x2+4||a->y1>b.y2+4||b.y1>a->y2+4)return false;
+    prism_scene_damage_t u={a->x1<b.x1?a->x1:b.x1,a->y1<b.y1?a->y1:b.y1,
+        a->x2>b.x2?a->x2:b.x2,a->y2>b.y2?a->y2:b.y2};
+    if(prism_scene_damage_area(u)>prism_scene_damage_area(*a)+prism_scene_damage_area(b)+64u)return false;
+    *a=u;return true;
+}
+#endif

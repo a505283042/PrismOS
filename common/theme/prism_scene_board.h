@@ -75,7 +75,7 @@ typedef struct {
     bool valid, layered;
     prism_board_surface_t surfaces[3][2];
     uint8_t shown[3], *scratch;
-    unsigned actor_mask, prefetch_attempted;
+    unsigned actor_mask, prefetch_attempted, prefetch_turn;
     uint32_t prefetch_reads,prefetch_hits;
     unsigned action_id[2];
     uint32_t action_elapsed[2];

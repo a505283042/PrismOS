@@ -24,27 +24,84 @@ def matches(s, weather, period, pcl3=False):
                               and e.get("cloud_bytes", 0) > 0)))
 
 
-def audio_findings(a, b, rate):
+def audio_ready(s, rate, seconds=0):
+    if not rate:
+        return True
+    p, m, pcm, qos = s["PLAYER"], s["MEDIA"], s.get("PCM", {}), s.get("QOS", {})
+    if not (p["rate"] == m["rate"] == rate and p["bits"] == 24 and p["state"] == m["state"] == 2
+            and not p["result"] and not m["result"] and not m["error"]
+            and m.get("codec") == 2 and isinstance(m.get("session"), int)
+            and pcm.get("active") == qos.get("active") == 1):
+        return False
+    return not seconds or (p["duration_ms"]-p["position_ms"]) >= (seconds+1)*1000
+
+
+def audio_findings(a, b, rate, max_gap=150):
     if not rate:
         return []
     findings = []
-    for s in (a, b):
-        p, m, pcm, qos = s["PLAYER"], s["MEDIA"], s.get("PCM", {}), s.get("QOS", {})
-        if not (p["rate"] == m["rate"] == rate and p["bits"] == 24 and p["state"] == m["state"] == 2
-                and not p["result"] and not m["result"] and not m["error"]
-                and m.get("codec") == 2 and isinstance(m.get("session"), int)
-                and pcm.get("active") == qos.get("active") == 1):
-            findings.append("expected active 24-bit FLAC, PCM and QoS")
-    if findings:
-        return findings
+    if not all(audio_ready(s, rate) for s in (a,b)):
+        return ["expected active 24-bit FLAC, PCM and QoS"]
     if a["MEDIA"]["session"] != b["MEDIA"]["session"] or a["MEDIA"].get("seeks") != b["MEDIA"].get("seeks"):
-        findings.append("audio session/seek changed")
-    if b["MEDIA"]["frame"] <= a["MEDIA"]["frame"]:
-        findings.append("audio progress stopped")
+        return ["audio session/seek changed"]
+    frames=b["MEDIA"]["frame"]-a["MEDIA"]["frame"]
+    elapsed=(b["header"]["uptime_us"]-a["header"]["uptime_us"])/1e6
+    if frames<=0 or elapsed<=0:
+        findings.append("audio progress stopped or uptime reset")
+    elif abs(elapsed*1000-frames*1000/rate)>max_gap:
+        findings.append("audio progress gap exceeds threshold")
     for section, key in (("PCM", "empty"), ("QOS", "timeouts")):
         if delta32(a[section][key], b[section][key]):
             findings.append(section + " " + key + " increased")
+    if delta32(a["PCM"]["fallback"],b["PCM"]["fallback"]):
+        findings.append("PCM fallback increased")
     return findings
+
+
+def counter_delta(a,b,section,key):
+    x,y=a.get(section,{}).get(key),b.get(section,{}).get(key)
+    return delta32(x,y) if isinstance(x,int) and isinstance(y,int) else None
+
+
+def render_findings(case, a, b, elapsed, args):
+    f=case["findings"]
+    case["environment_fps"]=delta32(a["ENV"]["updates"],b["ENV"]["updates"])/elapsed
+    if case["environment_fps"]<args.min_env_fps:
+        f.append("environment FPS below target")
+    case["actor_fps"]={}
+    for k in ("person_frames","pet_frames"):
+        n=counter_delta(a,b,"SCENE",k)
+        if n is not None:
+            case["actor_fps"][k]=n/elapsed
+            if n/elapsed<args.min_actor_fps:
+                f.append(k+" FPS below target")
+        else:
+            f.append(k+" diagnostics missing")
+    n=counter_delta(a,b,"ENV","cloud_updates")
+    if n is not None:
+        case["cloud_fps"]=n/elapsed
+        if n/elapsed<args.min_cloud_fps:
+            f.append("cloud update FPS below target")
+    elif args.require_perf:
+        f.append("cloud FPS diagnostics missing")
+    case["deltas"]={}
+    for section,keys in {
+        "ENV":("skip_covered","skip_qos","skip_drain","skip_capacity","cloud_reuse","cloud_count","cloud_ms","damage_rects","damage_pixels","damage_merges"),
+        "SCENE":("person_requests","pet_requests","drain_count","drain_ms","drain_errors"),
+        "CODEC":("pages","hits","reuse","base_hits","page_read_bytes","decode_count","decode_ms","worker_count","worker_ms","io_calls","io_us","io_bytes","decode_cpu_us"),
+        "UI":("frames","render_us","flushes","flush_us","bytes","pump_us"),
+    }.items():
+        case["deltas"][section]={k:counter_delta(a,b,section,k) for k in keys}
+    for section,key in (("ENV","skip_capacity"),("SCENE","drain_errors"),("ENV","skip_drain")):
+        n=case["deltas"][section][key]
+        if n:
+            f.append(section+" "+key+" increased")
+        elif n is None and args.require_perf:
+            f.append(section+" "+key+" diagnostics missing")
+    if args.require_perf and any(case["deltas"]["CODEC"][k] is None for k in ("reuse","worker_ms","decode_ms","io_us","decode_cpu_us")):
+        f.append("codec diagnostics missing")
+    if not 0<b["SCENE"]["live"]<=b["SCENE"]["peak"]<=3*1024*1024:
+        f.append("scene pixel budget exceeded")
 
 
 class Link:
@@ -96,14 +153,23 @@ def main():
     ap.add_argument("--settle-timeout", type=float, default=20)
     ap.add_argument("--expect-rate", type=int, choices=(44100, 48000, 88200, 96000))
     ap.add_argument("--require-pcl3", action="store_true")
+    ap.add_argument("--require-perf", action="store_true", help="Require 19j diagnostics")
+    ap.add_argument("--min-actor-fps", type=float, default=8)
+    ap.add_argument("--min-env-fps", type=float, default=4)
+    ap.add_argument("--min-cloud-fps", type=float, default=4)
+    ap.add_argument("--max-progress-gap-ms", type=float, default=150)
+    ap.add_argument("--track-retries", type=int, default=2)
     ap.add_argument("--output", type=Path, required=True)
     a = ap.parse_args()
-    if a.seconds < 2 or a.settle_timeout < 5:
-        ap.error("seconds >= 2, settle-timeout >= 5")
+    if a.seconds < 2 or a.settle_timeout < 5 or a.track_retries<0 or min(a.min_actor_fps,a.min_env_fps,a.min_cloud_fps,a.max_progress_gap_ms)<0:
+        ap.error("seconds >= 2, settle-timeout >= 5; thresholds and retries nonnegative")
     import serial
     a.output.parent.mkdir(parents=True, exist_ok=True)
-    report = dict(schema=1, result="REVIEW", cases=[], restored=False, findings=[],
-                  expected_rate=a.expect_rate, require_pcl3=a.require_pcl3)
+    report = dict(schema=2, result="REVIEW", cases=[], restored=False, findings=[],
+                  expected_rate=a.expect_rate, require_pcl3=a.require_pcl3, require_perf=a.require_perf,
+                  thresholds=dict(actor_fps=a.min_actor_fps, environment_fps=a.min_env_fps,
+                                  cloud_fps=a.min_cloud_fps, progress_gap_ms=a.max_progress_gap_ms),
+                  track_change_windows=0)
     periods = list(PERIOD) if a.period == "both" else [a.period]
     matrix = [(w,p) for p in periods for w in (a.weather or WEATHER)]
     report["requested_cases"] = len(matrix)
@@ -120,36 +186,40 @@ def main():
                         report["cases"].append(case)
                         print(f"Testing {period}/{weather}...", flush=True)
                         link.override(weather, period)
-                        end = time.monotonic() + a.settle_timeout
-                        while True:
-                            start = link.snapshot()
-                            case["start"] = start
-                            if matches(start, weather, period, a.require_pcl3):
-                                break
-                            if time.monotonic() >= end:
-                                raise TimeoutError(f"{period}/{weather}: effect not applied; close panels and check environment resources")
-                            time.sleep(.5)
-                        if first is None:
-                            first = start
-                        time.sleep(a.seconds)
-                        last = link.snapshot()
-                        case["end"] = last
-                        f = case["findings"]
-                        if not matches(last, weather, period, a.require_pcl3):
+                        f=case["findings"]
+                        # Allow normal automatic track transitions, but never
+                        # certify a window spanning two playback sessions.
+                        for attempt in range(a.track_retries+1):
+                            end=time.monotonic()+a.settle_timeout
+                            while True:
+                                start=link.snapshot()
+                                case["start"]=start
+                                if matches(start,weather,period,a.require_pcl3) and audio_ready(start,a.expect_rate,a.seconds):
+                                    break
+                                if time.monotonic()>=end:
+                                    raise TimeoutError(f"{period}/{weather}: effect or stable audio not ready; close panels, use long FLAC")
+                                time.sleep(.5)
+                            if first is None:
+                                first=start
+                            time.sleep(a.seconds)
+                            last=link.snapshot()
+                            case["end"]=last
+                            if a.expect_rate and start["MEDIA"]["session"]!=last["MEDIA"]["session"]:
+                                report["track_change_windows"]+=1
+                                case.setdefault("discarded_windows",[]).append(dict(start=start,end=last,reason="track changed"))
+                                if attempt<a.track_retries:
+                                    print("Track changed; retrying this weather only",flush=True)
+                                    continue
+                                f.append("no stable track window after retries")
+                            break
+                        if not matches(last,weather,period,a.require_pcl3):
                             f.append("effect no longer applied")
-                        elapsed = (last["header"]["uptime_us"] - start["header"]["uptime_us"])/1e6
-                        if elapsed <= 0 or last["THEME"]["switches"] != first["THEME"]["switches"]:
+                        elapsed=(last["header"]["uptime_us"]-start["header"]["uptime_us"])/1e6
+                        if elapsed<=0 or any(s["THEME"]["switches"]!=first["THEME"]["switches"] for s in (start,last)):
                             f.append("uptime reset or theme switched")
                         else:
-                            case["environment_fps"] = delta32(start["ENV"]["updates"], last["ENV"]["updates"])/elapsed
-                            if case["environment_fps"] <= 0:
-                                f.append("environment did not update")
-                            case["actor_fps"] = {}
-                            for k in ("person_frames", "pet_frames"):
-                                x,y = start["SCENE"].get(k),last["SCENE"].get(k)
-                                if isinstance(x,int) and isinstance(y,int) and y>=x:
-                                    case["actor_fps"][k] = (y-x)/elapsed
-                        f.extend(audio_findings(first, last, a.expect_rate))
+                            render_findings(case,start,last,elapsed,a)
+                        f.extend(audio_findings(start,last,a.expect_rate,a.max_progress_gap_ms))
                         case["result"] = "PASS" if not f else "REVIEW"
                         print(f"{case['result']}: {period}/{weather}", flush=True)
                         a.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
